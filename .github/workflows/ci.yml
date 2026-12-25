@@ -20,3 +20,23 @@ jobs:
       - run: cmake -S . -B build
       - run: cmake --build build --config Release
       - run: ctest --test-dir build -C Release -V
+      # Only when started by hand: try the action and pack the download.
+      - if: github.event_name == 'workflow_dispatch'
+        id: action
+        continue-on-error: true
+        uses: ./
+        with:
+          command: build\Release\sample.exe
+          options: --runs 1
+      - if: github.event_name == 'workflow_dispatch'
+        run: |
+          if ('${{ steps.action.outputs.exit-code }}' -ne '1') { throw 'the action did not report the failures in the sample' }
+          mkdir dist | Out-Null
+          Copy-Item build\Release\rsheldfile.exe, LICENSE, NOTICE, README.md dist
+      - if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rsheldfile-windows-x64
+          path: dist
+          if-no-files-found: error
+          retention-days: 5
