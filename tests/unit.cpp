@@ -144,6 +144,19 @@ ok 3 - skipped # SKIP
     CHECK(contains(m.find("M bad")->detail, "EBUSY"));
 }
 
+// Whose lines are they? Text that a test prints comes before its result.
+static void tapOutput() {
+    // Mocha: the error follows the result and is indented, console.log is not
+    Results r = readTap("ok 1 first\nusing C:\\t\\second-1\nnot ok 2 second\n  Error: got 500\n      at Context.<anonymous> (test/a.js:3:9)\nusing C:\\t\\third-2\nok 3 third\n# tests 3\n");
+    CHECK(r.tests.size() == 3 && r.tests[0].detail.empty());
+    CHECK(contains(r.tests[1].detail, "second-1") && contains(r.tests[1].detail, "got 500") && !contains(r.tests[1].detail, "third-2"));
+    CHECK(contains(r.tests[2].detail, "third-2"));
+    // Node: a comment may come from this test or from the next one, so it belongs to none
+    r = readTap("TAP version 13\n# Subtest: a\n# log-a\nok 1 - a\n  ---\n  duration_ms: 1.5\n  ...\n# note-a\n# Subtest: b\n# log-b\nnot ok 2 - b\n  ---\n  error: 'x'\n  ...\n1..2\n");
+    CHECK(r.tests.size() == 2 && !contains(r.tests[0].detail, "note-a") && !contains(r.tests[0].detail, "log-b"));
+    CHECK(contains(r.tests[1].detail, "error: 'x'") && !contains(r.tests[1].detail, "note-a"));
+}
+
 static void cargo() {
     Results r = readOutput("auto", R"(running 3 tests
 test tests::good ... ok
@@ -471,6 +484,12 @@ static void hidden() {
     // the same error with every rename done has another cause
     v = compare(plain, {run("shared", {{"a", F, five}, {"b", P, ""}}, {})}, src);
     CHECK(v.findings.empty() && v.unclear.size() == 1 && contains(v.unclear[0].hint, "code: 5"));
+    // in the plain runs one such file is never renamed, so one of the blocked renames may be that file's
+    std::vector<Run> idle = plain;
+    idle[0].record.events.push_back({E::Added, 20, "C:\\t\\1\\one\\db.json.tmp-6", {}});
+    CHECK(compare(idle, {run("shared", {{"a", F, five}, {"b", P, ""}}, {"one"})}, src).findings.empty());
+    CHECK(compare(idle, {run("shared", {{"a", F, five}, {"b", P, ""}}, {"one", "two"})}, src).findings.size() == 1);
+    CHECK(compare(idle, {run("shared", {{"a", F, five}, {"b", F, five}}, {"one", "two"})}, src).findings.empty());
     // two such tests and one blocked rename: no telling which
     v = compare(plain, {run("shared", {{"a", F, five}, {"b", F, five}}, {"one"})}, src);
     CHECK(v.findings.empty() && v.unclear.size() == 2);
@@ -482,10 +501,30 @@ static void hidden() {
     v = compare(plain, {run("shared", {{"a", P, ""}, {"b", P, ""}, {"pkg TestSave/web", F, "    web_test.go:40: got 500, want 200\n"}}, {"TestSaveAll123\\001"})}, src);
     CHECK(v.findings.empty() && v.unclear.size() == 1 && v.unclear[0].moved.empty() && v.blocked.size() == 1);
 
+    Run tap = run("shared", {{"a", P, ""}, {"b", P, ""}, {"pkg TestSave/web", F, "got 500"}}, {"store-x1y2z3w4"});
+    std::vector<Run> tapBefore = plain;
+    tap.results.format = tapBefore[0].results.format = "tap";
+    CHECK(contains(report({}, tapBefore, compare(tapBefore, {tap}, src)), "TAP does not say which folder a test uses"));
+
     // a subtest has a folder of its own
     std::vector<TestResult> web = {{"a", P, ""}, {"b", P, ""}, {"pkg TestSave/web", F, "    web_test.go:40: got 500, want 200\n"}};
     v = compare(plain, {run("shared", web, {"TestSaveweb7\\001"})}, src);
     CHECK(v.findings.size() == 1);
+    // the same folders with the names from JUnit XML: Go, then pytest
+    auto junit = [&](const char* cls, const char* name, const char* folder, const char* more) {
+        std::string head = std::string("<testsuite><testcase classname=\"") + cls + "\" name=\"" + name + "\">";
+        std::vector<Run> before = {run("", {}, {"one"})};
+        before[0].results = readJunit(head + "</testcase>" + more + "</testsuite>");
+        Run after = run("shared", {}, {folder});
+        after.results = readJunit(head + "<failure message=\"got 500\"/></testcase>" + more + "</testsuite>");
+        return compare(before, {after}, src).findings.size();
+    };
+    CHECK(junit("example.com/web", "TestPut/web", "TestPutweb7\\001", "") == 1);
+    CHECK(junit("example.com/web", "TestPut/web", "TestPut123\\001", "") == 1);
+    CHECK(junit("example.com/web", "TestPut", "TestPut123\\001", "<testcase classname=\"example.com/api\" name=\"TestPut\"/>") == 0);
+    CHECK(junit("tests.test_web", "test_put[a.b]", "test_put_a_b_0", "") == 1);
+    CHECK(junit("tests.test_web", "test_put[a.b]", "test_put_a_c_0", "") == 0);
+    CHECK(junit("WebTest", "put", "junit123", "") == 0);
     // two packages have a test with this name
     std::vector<TestResult> twice = web;
     twice.push_back({"other TestSave", P, ""});
@@ -556,6 +595,17 @@ static void hidden() {
     CHECK(rust("fn help(p: &Path) -> R {\n    fs::rename(p, q)?;\n}", {"one"}).findings.empty());
     CHECK(rust("#[test]\nfn b() -> R {\n    fs::rename(p, q)?;\n}", {}).findings.size() == 1);
 
+    // the reported line is the last one of a longer statement
+    auto spread = [&](const char* body) {   // line 9 has the unwrap()
+        std::ofstream(dir / "tests" / "roll.rs") << "#[test]\nfn a() {\n" << body;
+        Sources fresh(dir.string());
+        return compare(plain, {run("shared", {{"a", F, busy}, {"b", P, ""}}, {})}, fresh).findings.size();
+    };
+    CHECK(spread("    log.write(1);\n    std::fs::rename(\n        &from,\n        &to,\n    )\n\n    .unwrap();\n}\n") == 0);
+    CHECK(spread("    fs::write(&from, b\"1\").unwrap();\n    log.rename(\n        &from,\n        &to,\n    )\n\n    .unwrap();\n}\n") == 1);
+    CHECK(spread("    run(|| {\n        fs::remove_file(&from)?;\n        n += 1;\n        Ok(())\n    })\n\n    .unwrap();\n}\n") == 0);
+    CHECK(spread("    fs::write(&from, b\"1\").unwrap();\n    log.update(|v| {\n        n += 1;\n        Ok(())\n    })\n\n    .unwrap();\n}\n") == 1);
+
     // only a clue: the output names a held file
     v = compare(plain, {run("shared", {{"a", F, "expected C:\\t\\3 to have no db.json\n"}, {"b", P, ""}}, {})}, src);
     CHECK(v.unclear.size() == 1 && v.unclear[0].clue.empty());
@@ -571,6 +621,7 @@ int main() {
     goJson();
     pytest();
     tap();
+    tapOutput();
     cargo();
     junit();
     wholeCommand();

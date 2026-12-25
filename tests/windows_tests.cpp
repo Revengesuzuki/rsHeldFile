@@ -224,6 +224,9 @@ int wmain(int argc, wchar_t** argv) {
     fs::create_directories(project);
     std::wstring in = L"--dir \"" + project.wstring() + L"\" ";
 
+    std::wstring first = work / L"new", second = first;   // a killed run may have left the first name behind
+    CHECK(makeNewFolder(first) && makeNewFolder(second) && second == first + L"-2");
+
     Answer a = call(L"check " + in, L"");
     CHECK(a.code == 0);
     CHECK(a.has("Holding files works on"));
