@@ -28,6 +28,7 @@ Measured on Windows Server 2025 with NTFS. The tool holds files in two ways: `sh
 |---|---|---|
 | renames it | works | error 32 |
 | renames another file onto it | error 5 | error 5 |
+| the same with POSIX semantics, as Rust's `fs::rename` does since 1.85 | works | error 5 |
 | renames the folder it is in | error 5 | error 5 |
 | deletes it | works | error 32 |
 | deletes it, then removes its folder | works | error 145 |
@@ -56,7 +57,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: Revengesuzuki/rsHeldFile@v0.4.0
+      - uses: Revengesuzuki/rsHeldFile@v0.5.0
         with:
           command: go test -v ./...
 ```
@@ -87,7 +88,7 @@ New files are held in the project folder and in a new temp folder that the tests
 The tests run twice as usual, then twice with each kind of holder. A test is listed under "FAILS ONLY WHILE A FILE IS HELD" if it passes in every plain run, fails in every run of one holder, and one of these is true:
 
 - Its output shows error 5, 32, 33 or 145 for a file that was held.
-- Its output shows no file, but a rename that happens in the plain runs did not happen because a held file was in the way. The file must be this test's own: it is in the test's temp folder, or the output gives its path or the path of its folder.
+- Its output shows no file, but a rename that happens in the plain runs did not happen because a held file was in the way. The file must be this test's own: it is in the test's temp folder, or the output gives its path or the path of its folder. The name alone is enough only if no other file of that name was left alone in the run.
 - It is a Rust test that shows error 32, 33 or 5. Rust does not name the file, so the tool reads the source line that reported the error. If the test made the file call itself, it does not count. Error 5 has many causes, so it also needs a blocked rename for each test that shows it.
 
 Then one more plain run checks that the test still passes.
@@ -105,11 +106,12 @@ Tests that changed for another reason, or for one the output does not show, are 
 | Version | Tried on | Failures it reported | False alarms |
 |---|---|---|---|
 | 0.1.0 | 20 projects drawn at random from package lists, on Windows | 124 in 7 projects | none |
-| 0.4.0, only Rust's error 5 | 51 Rust crates that replace files, under Wine | 48 in 10 crates | none |
+| 0.5.0 | 10 projects that save files by renaming, on Windows: 7 Rust, 2 Go, 1 Python | 287 in all 10 | none |
+| 0.5.0 | 31 Rust crates that replace files, under Wine | 564 in 21 crates | none |
 
-Every failure in the table was compared with the source. The second row was partly computed from the saved output of runs with 0.3.0. No later version has run on the 20 projects again.
+Every failure in the table was compared with the source. In the last two rows a build close to 0.5.0 made the runs, and 0.5.0 computed the result from their saved output. The 20 projects of the first row have not been run again.
 
-Wine is not Windows, and the crates were picked because they replace files, so the second row says nothing about crates in general. [PLAN.md](PLAN.md) has the details, and the false alarms of versions 0.2.0 and 0.3.0 that were found and fixed on the way.
+Only the first row was drawn at random. The other projects were picked because they rename files, so their numbers say nothing about projects in general. Wine also has no POSIX rename, and Rust programs fail there more often than on Windows. [PLAN.md](PLAN.md) has the details, and the false alarms of versions 0.2.0 to 0.4.0 that were found and fixed on the way.
 
 ## Before you trust it
 
