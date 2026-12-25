@@ -21,15 +21,19 @@ static mutex logM;
 static int holdMs = 200;
 static DWORD shareMode = FILE_SHARE_READ | FILE_SHARE_WRITE;
 static bool holdRenamed = false;
-static atomic<int> nHeld, nGone, nBusy, nOther, nOverflow, nEvents;
+static atomic<int> nHeld, nGone, nBusy, nOther, nOverflow, nEvents, nSkipped;
 static atomic<bool> stop;
 
 struct Hold { HANDLE h; wstring path; double t; };
-static mutex seenM; static map<wstring, double> seen;
+static mutex seenM; static map<wstring, double> seen; static map<wstring, int> tries;
 
 static void hold(wstring path, const wchar_t* why) {
     { lock_guard g(seenM); auto [it, fresh] = seen.emplace(path, nowMs());
-      if (!fresh) return; }
+      if (!fresh) return;
+      // a program that retries with a new random name must get through in the end
+      size_t cut = path.rfind(L'\\'), dot = path.rfind(L'.');
+      wstring shape = path.substr(0, cut) + L"|" + to_wstring(path.size() - cut) + L"|" + (dot != wstring::npos && dot > cut ? path.substr(dot) : L"");
+      if (++tries[shape] > 3) { nSkipped++; return; } }
     HANDLE h; DWORD e = 0; double t = nowMs();
     for (int i = 0;; i++) {
         h = CreateFileW(path.c_str(), GENERIC_READ, shareMode, 0, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, 0);
@@ -101,6 +105,6 @@ int wmain(int argc, wchar_t** argv) {
     DWORD code; GetExitCodeProcess(pi.hProcess, &code);
     stop = true; for (auto& t : ts) t.join(); Sleep(holdMs + 50);
     { lock_guard g(logM); fflush(logf_); }
-    fprintf(stderr, "[holder] exit=%lu events=%d held=%d gone=%d busy=%d other=%d overflow=%d\n", code, +nEvents, +nHeld, +nGone, +nBusy, +nOther, +nOverflow);
+    fprintf(stderr, "[holder] exit=%lu events=%d held=%d gone=%d busy=%d other=%d overflow=%d skipped=%d\n", code, +nEvents, +nHeld, +nGone, +nBusy, +nOther, +nOverflow, +nSkipped);
     return (int)code;
 }

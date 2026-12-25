@@ -4,7 +4,7 @@ import collections, gzip, json, os, re, shutil, subprocess, sys, time
 ev = json.load(open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8"))["inputs"]
 KEY, HERE, ROOT = ev["key"], os.getcwd(), "D:\\p"
 os.makedirs(ROOT, exist_ok=True)
-ERR = re.compile(r"Access is denied|being used by another|EPERM|EBUSY|EACCES|ENOTEMPTY|WinError \d+|not empty|cannot create a file when", re.I)
+ERR = re.compile(r"^panic:|Access is denied|being used by another|EPERM|EBUSY|EACCES|ENOTEMPTY|WinError \d+|not empty|cannot create a file when", re.I)
 out = []
 
 def sh(cmd, cwd, env=None, t=300):
@@ -47,15 +47,16 @@ def trial(n, line):
     rows.append(f"## {repo}/{sub}: stable {len(ok)} basefail {sum(v == 'FAIL' for v in base[0][1].values())} exit {base[0][0]} {base[0][3]}")
     if not ok: return rows + [base[0][2][-600:]]
     for mode in "polite", "strict":
-        cnt, lines, infos = collections.Counter(), collections.Counter(), []
+        cnt, lines, infos, lost = collections.Counter(), collections.Counter(), [], collections.Counter()
         for _ in range(2):
             c, st, text, info = once(mode); infos.append(info)
             for t in ok:
                 if st.get(t) == "FAIL": cnt[t] += 1
+                elif t not in st: lost[t] += 1
             for l in text.splitlines():
                 if ERR.search(l): lines[re.sub(r"\d{3,}", "#", l.strip())[:230]] += 1
-        rows.append(f" {mode}: fail2={sorted(t for t in cnt if cnt[t] == 2)[:14]} n2={sum(v == 2 for v in cnt.values())} n1={sum(v == 1 for v in cnt.values())} | {infos}")
-        rows += [f"   {k}x {l}" for l, k in lines.most_common(9)]
+        rows.append(f" {mode}: fail2={sorted(t for t in cnt if cnt[t] == 2)[:14]} n2={sum(v == 2 for v in cnt.values())} n1={sum(v == 1 for v in cnt.values())} lost={len(lost)} | {infos}")
+        rows += [f"   {k}x {l}" for l, k in lines.most_common(5)]
     return rows
 
 for n, line in enumerate(l for l in ev["targets"].split(";") if l.strip()):
