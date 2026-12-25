@@ -4,11 +4,12 @@
 
 namespace {
 
-// Caches and build folders. The project's own code does not write these.
+// Caches and build folders of the test runners. The project's own code does not write these.
 bool ignored(const std::wstring& path) {
     size_t build = path.find(L"\\go-build");
     if (build != std::wstring::npos && build + 9 < path.size() && iswdigit(path[build + 9])) return true;
-    for (const wchar_t* part : {L"\\.git\\", L"\\__pycache__\\", L"\\.pytest_cache\\"})
+    for (const wchar_t* part : {L"\\.git\\", L"\\__pycache__\\", L"\\.pytest_cache\\", L"\\node-compile-cache\\", L"\\rustdoctest", L"\\jest\\haste-map-",
+                                L"\\jest\\jest-transform-cache-", L"\\jest\\perf-cache-"})
         if (path.find(part) != std::wstring::npos) return true;
     return false;
 }

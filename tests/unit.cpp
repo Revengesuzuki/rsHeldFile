@@ -104,6 +104,10 @@ FAILED test_a.py::test_p[c - d] - AssertionError: no
     CHECK(statusOf(v, "test_a.py::TestC::test_in") == Status::Fail);
     CHECK(statusOf(v, "test_a.py::test_p[a b]") == Status::Pass);
     CHECK(statusOf(v, "test_a.py::test_s") == Status::Skip);
+
+    // a long name leaves one underscore on each side, and "_ _ _" only separates frames
+    r = readPytest("_ ERROR at teardown of TestPaths.test_a_very_long_name _\n_ _ _ _ _ _\ntests\\test_x.py:3: PermissionError\n==== short ====\nERROR tests/test_x.py::TestPaths::test_a_very_long_name - x\n");
+    CHECK(r.tests.size() == 1 && contains(r.tests[0].detail, "test_x.py:3"));
 }
 
 static void tap() {
@@ -230,6 +234,42 @@ static void evidence() {
     CHECK(findEvidence("    store_test.go:11: rename C:\\Temp\\r1\\db\\LOG C:\\Temp\\r1\\db\\LOG.old: Access is denied.\n", {"C:\\Temp\\r1\\db\\LOG"}, src));
 
     // an error about some other file proves nothing
+    // a test that panics with an error the project returned, and one that made the call itself
+    std::string panic = "panic: cannot save: unlinkat C:\\Temp\\r1\\TestSave1\\001\\data.db: The process cannot access the file because it is being used by another process.\n\ngoroutine 7 [running]:\nstore.TestSave(0x1)\n\t" + (dir / "store_test.go").generic_string();
+    CHECK(findCrash(panic + ":11 +0x125\n", held, src).origin == Origin::Project);
+    CHECK(findCrash(panic + ":5 +0x125\n", held, src).origin == Origin::Test);
+
+    // Node's util.inspect puts the call on a line of its own
+    e = findEvidence("  Error {\n    code: 'EBUSY',\n    dest: 'D:\\\\w\\\\test.db',\n    path: 'C:\\\\Temp\\\\r1\\\\TestSave1\\\\001\\\\data.db',\n    syscall: 'rename',\n  }\n", held, src);
+    CHECK(e.code == "32" && e.operation == "rename");
+
+    // Rust names no file. The source line tells the project's call from the test's own.
+    std::filesystem::create_directories(dir / "src");
+    std::ofstream(dir / "src" / "disk.rs") << "fn a() {\n    save(&p).unwrap();\n}\n\nfn b() {\n    std::fs::write(&p, \"x\").unwrap();\n}\n";
+    Sources rust(dir.string());
+    std::string os32 = ":15:\ncalled `Result::unwrap()` on an `Err` value: Os { code: 32, kind: Uncategorized, message: \"The process cannot access the file because it is being used by another process.\" }\n";
+    e = findEvidence("thread 'a' panicked at src\\disk.rs:2" + os32, held, rust);
+    CHECK(e.countsAsFinding() && e.heldPath.empty() && e.code == "32");
+    e = findEvidence("thread 'b' panicked at src\\disk.rs:6" + os32, held, rust);
+    CHECK(e && !e.countsAsFinding() && e.origin == Origin::Test);
+    CHECK(!findEvidence("thread 'c' panicked at src\\gone.rs:6" + os32, held, rust).countsAsFinding());
+    CHECK(!findEvidence("thread 'a' panicked at src\\disk.rs:2:15:\nOs { code: 5, kind: PermissionDenied, message: \"Access is denied.\" }\n", held, rust));
+
+    // testify prints the error in Go syntax
+    e = findEvidence("    move_test.go:68: \n        \tError:      \tExpected nil, but got: &os.LinkError{Op:\"rename\", Old:\"C:/Temp/r1/TestSave1/001/data.db\", New:\"C:/x\", Err:0x20}\n", held, src);
+    CHECK(e.code == "32" && e.operation == "rename" && e.countsAsFinding());
+    std::string trace = "        \tError Trace:\t" + (dir / "store_test.go").generic_string() + ":", received = "\n        \tError:      \tReceived unexpected error:\n        \t            \trename C:\\Temp\\r1\\TestSave1\\001\\data.db C:\\x: Access is denied.\n";
+    CHECK(findEvidence(trace + "11" + received, held, src).where.ends_with("store_test.go:11"));
+    CHECK(findEvidence(trace + "11" + received, held, src).countsAsFinding());
+    std::ofstream(dir / "move_test.go") << "package store\n\nfunc TestMove(t *testing.T) {\n\trequire.NoError(t, os.Rename(a, b))\n}\n";
+    Sources moved(dir.string());
+    trace = "        \tError Trace:\t" + (dir / "move_test.go").generic_string() + ":4";
+    CHECK(findEvidence(trace + received, held, moved).origin == Origin::Test);
+    CHECK(errorCode("Err:0x2}") == "" && errorCode("Err:0x5}") == "5" && errorCode("Err:0x91}") == "145" && errorCode("Err:0x200}") == "");
+
+    // a relative path, as the program was given it
+    CHECK(findEvidence("    store_test.go:11: remove test/1: The process cannot access the file because it is being used by another process.\n", {"D:\\w\\p\\test\\1"}, src));
+    CHECK(!findEvidence("    store_test.go:11: remove test/1: The process cannot access the file because it is being used by another process.\n", {"D:\\w\\p\\mytest\\1", "D:\\w\\1"}, src));
     CHECK(!findEvidence("    store_test.go:11: rename C:\\Temp\\r1\\other.tmp C:\\Temp\\r1\\other: Access is denied.\n", held, src));
     CHECK(!findEvidence("    store_test.go:11: open C:\\Temp\\r1\\TestSave1\\001\\data.db.bak: Access is denied.\n", held, src));
 

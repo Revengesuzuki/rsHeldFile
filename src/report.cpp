@@ -69,11 +69,20 @@ void list(string& out, const Setup& s, const std::vector<Change>& items, const s
             continue;
         }
         out += "    " + c.evidence.operation + " failed with error " + c.evidence.code + ", " + c.holder + " holder\n";
-        out += "    held file  " + shorten(c.evidence.heldPath, s) + "\n";
+        out += "    held file  " + (c.evidence.heldPath.empty() ? "not named in the output" : shorten(c.evidence.heldPath, s)) + "\n";
         out += "    output     " + cut(shorten(c.evidence.line, s), 300) + "\n";
         if (!c.evidence.where.empty()) out += "    seen at    " + shorten(c.evidence.where, s) + "\n";
     }
     if (max < items.size()) out += "\n  and " + std::to_string(items.size() - max) + " more, shown with --all\n";
+}
+
+string lastLines(const Run& r, const string& name) {
+    std::vector<string> lines = splitLines(r.output);
+    while (!lines.empty() && trim(lines.back()).empty()) lines.pop_back();
+    if (lines.empty()) return name + " (exit code " + std::to_string(r.exitCode) + ") printed nothing.\n";
+    string out = name + " (exit code " + std::to_string(r.exitCode) + ") ended with:\n";
+    for (size_t i = lines.size() > 12 ? lines.size() - 12 : 0; i < lines.size(); i++) out += "    " + cut(lines[i], 200) + "\n";
+    return out;
 }
 
 }   // namespace
@@ -124,16 +133,19 @@ string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {
     list(out, s, v.unclear, "Changed, cause not shown", "Failed in every held run and in no plain run, but the output does not name a held file or whose code failed.");
     list(out, s, v.unsteady, "Failed in some held runs only", "Not counted.");
     list(out, s, v.unfinished, "Did not finish", "Passed without a holder and gave no result with one. Not tested.");
+    if (!v.unfinished.empty())
+        for (const Run& r : runs)
+            if (r.holder == v.unfinished[0].holder) {
+                out += "\n" + lastLines(r, "The first run with the " + r.holder + " holder");
+                break;
+            }
     list(out, s, v.stillFailing, "Still fails without a holder", "Something an earlier run left behind may be the cause. Not counted.");
 
     out += "\n";
     for (const string& h : v.notTested) out += "NOT TESTED with the " + h + " holder: no file was held.\n";
     if (v.stable == 0) {
         out += "NOT TESTED: no test passed in every plain run.\n";
-        std::vector<string> lines = runs.empty() ? std::vector<string>() : splitLines(runs[0].output);
-        while (!lines.empty() && trim(lines.back()).empty()) lines.pop_back();
-        if (!lines.empty()) out += "The first plain run (exit code " + std::to_string(runs[0].exitCode) + ") ended with:\n";
-        for (size_t i = lines.size() > 12 ? lines.size() - 12 : 0; i < lines.size(); i++) out += "    " + cut(lines[i], 200) + "\n";
+        if (!runs.empty()) out += lastLines(runs[0], "The first plain run");
     } else if (!v.findings.empty()) {
         out += plural(v.findings.size(), "failure") + " out of " + plural(v.stable, "steady test") + " appeared only while a file was held.\n";
     } else if (v.exitCode() == 2) {
