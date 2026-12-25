@@ -89,7 +89,7 @@ Projects came from package lists: the file, cache, configuration, database and l
 - Two of the nine calls are in a library the project uses, not in the project.
 - "Changed, cause not shown" appeared in 5 projects, "own setup or cleanup" in 4. The second list was right each time.
 - In one project a held file broke the import of the test files, so the `strict` run gave no answer.
-- The runs took 63 Windows minutes in four jobs. Later changes were tried on the saved output, without new runs.
+- The runs took about 62 Windows minutes in four jobs. Later changes were tried on the saved output, without new runs.
 
 What it showed, and what changed:
 
