@@ -208,6 +208,8 @@ void findOrigin(Evidence& e, const std::vector<string>& lines, size_t at, Source
         return;
     }
     if (originFromReport(e, lines[at], sources, {".go"})) return;
+    for (size_t i = at; i-- > 0 && i + 8 > at;)   // testify puts the place a few lines above the error
+        if (contains(lines[i], "Error Trace:") && originFromReport(e, lines[i], sources, {".go"})) return;
     if (originFromPython(e, lines)) return;
     if (originFromNode(e, lines, at)) return;
     for (size_t i = at + 1; i-- > 0 && i + 4 > at;)
