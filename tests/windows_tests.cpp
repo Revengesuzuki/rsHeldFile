@@ -1,0 +1,216 @@
+// Runs the real program against the sample tests.
+// windows_tests <rsheldfile.exe> <sample.exe>
+#include "../src/windows_util.hpp"
+
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+#include "check.hpp"
+
+namespace fs = std::filesystem;
+
+static fs::path work;
+static std::wstring tool, sample;
+
+struct Answer {
+    int code;
+    std::string text;
+    bool has(const char* s) const { return text.find(s) != std::string::npos; }
+};
+
+static Answer call(const std::wstring& options, const std::wstring& test) {
+    fs::path out = work / L"out.txt";
+    std::wstring line = L"\"\"" + tool + L"\" " + options + (test.empty() ? L"" : L" -- " + test) + L" > \"" + out.wstring() + L"\" 2>&1\"";
+    int code = _wsystem(line.c_str());
+    std::ifstream in(out, std::ios::binary);
+    std::stringstream s;
+    s << in.rdbuf();
+    std::string text;
+    for (char c : s.str())
+        if (c != '\r') text += c;
+    printf("\n> rsheldfile %ls -- %ls (exit %d)\n%s", options.c_str(), test.c_str(), code, text.c_str());
+    return {code, text};
+}
+
+// The part of the report under one heading
+static std::string section(const std::string& text, const std::string& title) {
+    size_t at = text.find("\n" + title);
+    if (at == std::string::npos) return {};
+    size_t end = at + 1;
+    for (;;) {   // up to the next line that starts at the left edge
+        end = text.find('\n', end);
+        if (end == std::string::npos) return text.substr(at);
+        end++;
+        if (end < text.size() && text[end] != ' ' && text[end] != '\n') return text.substr(at, end - at);
+    }
+}
+
+static int count(const std::string& in, const std::string& what) {
+    int n = 0;
+    for (size_t at = 0; (at = in.find(what, at)) != std::string::npos; at++) n++;
+    return n;
+}
+
+static void write(const fs::path& p, const char* text) {
+    fs::create_directories(p.parent_path());
+    std::ofstream(p, std::ios::binary) << text;
+}
+
+static bool have(const wchar_t* program, const wchar_t* probe) {
+    std::wstring line = std::wstring(program) + L" " + probe + L" >nul 2>&1";
+    bool ok = _wsystem(line.c_str()) == 0;
+    if (!ok) printf("\nskipped: %ls does not run here\n", program);
+    return ok;
+}
+
+// The same three tests in every language: the project saves a file without a retry, the test
+// deletes its own file, and one test touches nothing.
+static void checkLanguage(const fs::path& dir, const std::wstring& command, const char* save, const char* clean, const char* plain, const char* savedAt) {
+    Answer a = call(L"run --holder strict --dir \"" + dir.wstring() + L"\" ", command);
+    CHECK(a.code == 1);
+    std::string found = section(a.text, "FAILS ONLY WHILE A FILE IS HELD"), own = section(a.text, "The test's own setup or cleanup failed");
+    CHECK(count(found, save) == 1 && count(found, savedAt) > 0);
+    CHECK(count(found, clean) == 0 && count(own, clean) == 1);
+    CHECK(count(found, plain) == 0 && count(own, plain) == 0);
+}
+
+static void languages() {
+    if (have(L"go", L"version")) {
+        fs::path p = work / L"go";
+        write(p / "go.mod", "module example.com/store\n\ngo 1.21\n");
+        write(p / "store.go", "package store\n\nimport (\n\t\"os\"\n\t\"time\"\n)\n\nfunc Save(path string) error {\n\tif err := os.WriteFile(path+\".tmp\", []byte(\"x\"), 0o644); err != nil {\n\t\treturn err\n\t}\n\ttime.Sleep(20 * time.Millisecond)\n\treturn os.Rename(path+\".tmp\", path)\n}\n");
+        write(p / "store_test.go",
+              "package store\n\nimport (\n\t\"os\"\n\t\"path/filepath\"\n\t\"testing\"\n\t\"time\"\n)\n\n"
+              "func TestSave(t *testing.T) {\n\tif err := Save(filepath.Join(t.TempDir(), \"data.db\")); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n\n"
+              "func TestClean(t *testing.T) {\n\tp := filepath.Join(t.TempDir(), \"old.db\")\n\tos.WriteFile(p, nil, 0o644)\n\ttime.Sleep(20 * time.Millisecond)\n\tif err := os.Remove(p); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n\n"
+              "func TestNothing(t *testing.T) {}\n");
+        checkLanguage(p, L"go test -v ./...", "example.com/store TestSave\n", "example.com/store TestClean\n", "TestNothing", "store_test.go:12");
+        checkLanguage(p, L"go test -json ./...", "example.com/store TestSave\n", "example.com/store TestClean\n", "TestNothing", "store_test.go:12");
+    }
+    if (have(L"python", L"-m pytest --version")) {
+        fs::path p = work / L"python";
+        write(p / "store.py", "import os\nimport time\n\n\ndef save(path):\n    with open(path + '.tmp', 'w') as f:\n        f.write('x')\n    time.sleep(0.02)\n    os.replace(path + '.tmp', path)\n");
+        write(p / "conftest.py", "");
+        write(p / "tests" / "test_store.py",
+              "import os\nimport time\n\nimport store\n\n\ndef test_save(tmp_path):\n    store.save(str(tmp_path / 'data.db'))\n\n\n"
+              "def test_clean(tmp_path):\n    p = tmp_path / 'old.db'\n    p.write_text('x')\n    time.sleep(0.02)\n    os.unlink(p)\n\n\ndef test_nothing():\n    pass\n");
+        checkLanguage(p, L"python -m pytest -rA", "tests/test_store.py::test_save\n", "tests/test_store.py::test_clean\n", "test_nothing", "store.py:9");
+        checkLanguage(p, L"python -m pytest -v", "tests/test_store.py::test_save\n", "tests/test_store.py::test_clean\n", "test_nothing", "store.py:9");
+    }
+    if (have(L"node", L"--version")) {
+        fs::path p = work / L"node";
+        write(p / "lib" / "store.mjs", "import fs from 'node:fs';\n\nexport async function save(path) {\n  fs.writeFileSync(path + '.tmp', 'x');\n  await new Promise((r) => setTimeout(r, 20));\n  fs.renameSync(path + '.tmp', path);\n}\n");
+        write(p / "test" / "store.test.mjs",
+              "import test from 'node:test';\nimport fs from 'node:fs';\nimport os from 'node:os';\nimport path from 'node:path';\nimport { save } from '../lib/store.mjs';\n\n"
+              "const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'store-'));\n"
+              "test('save', async () => { await save(path.join(dir, 'data.db')); });\n"
+              "test('clean', async () => {\n  const p = path.join(dir, 'old.txt');\n  fs.writeFileSync(p, 'x');\n  await new Promise((r) => setTimeout(r, 20));\n  fs.unlinkSync(p);\n});\n"
+              "test('nothing', () => {});\n");
+        checkLanguage(p, L"node --test --test-reporter=tap test/store.test.mjs", "  save\n", "  clean\n", "  nothing\n", "lib/store.mjs:6");
+    }
+    if (have(L"cargo", L"--version")) {
+        fs::path p = work / L"rust";
+        write(p / "Cargo.toml", "[package]\nname = \"store\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+        write(p / "src" / "lib.rs",
+              "#[cfg(test)]\nmod tests {\n    #[test]\n    fn save() {\n        let p = std::env::temp_dir().join(\"data.tmp\");\n        std::fs::write(&p, \"x\").unwrap();\n"
+              "        std::thread::sleep(std::time::Duration::from_millis(20));\n        std::fs::rename(&p, p.with_extension(\"db\")).unwrap();\n    }\n    #[test]\n    fn nothing() {}\n}\n");
+        // Rust's own error names no file, so the tool must not claim to know the cause
+        Answer a = call(L"run --holder strict --dir \"" + p.wstring() + L"\" ", L"cargo test");
+        CHECK(a.code == 0);
+        std::string unclear = section(a.text, "Changed, cause not shown");
+        CHECK(count(unclear, "  tests::save\n") == 1 && count(unclear, "code: 32") == 1);
+        CHECK(count(unclear, "tests::nothing") == 0);
+    }
+}
+
+int wmain(int argc, wchar_t** argv) {
+    if (argc != 3) return 2;
+    tool = fullPath(argv[1]);
+    sample = L"\"" + fullPath(argv[2]) + L"\"";
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    work = fs::path(temp) / (L"rsheldfile-tests-" + std::to_wstring(GetCurrentProcessId()));
+    fs::path project = work / L"project";
+    fs::create_directories(project);
+    std::wstring in = L"--dir \"" + project.wstring() + L"\" ";
+
+    Answer a = call(L"check " + in, L"");
+    CHECK(a.code == 0);
+    CHECK(a.has("Holding files works on"));
+
+    a = call(L"run " + in, sample);
+    CHECK(a.code == 1);
+    std::string found = section(a.text, "FAILS ONLY WHILE A FILE IS HELD");
+    CHECK(count(found, "  rename without retry") == 1);                       // strict only
+    CHECK(count(found, "  replace without retry") == 2);                      // both holders
+    CHECK(count(found, "error 5, shared holder") == 1);
+    CHECK(count(found, "error 32, strict holder") + count(found, "error 5, strict holder") == 2);
+    CHECK(count(found, "retry with new names") == 0 && count(found, "replace with retry") == 0 && count(found, "no files") == 0);
+    CHECK(count(found, "cleanup in the test") == 0);
+    CHECK(count(section(a.text, "The test's own setup or cleanup failed"), "  cleanup in the test") == 1);
+    CHECK(count(a.text, "Did not finish") == 0);
+
+    // only the test's own cleanup fails: no finding
+    a = call(L"run --holder shared " + in, sample);
+    CHECK(a.code == 1);
+    CHECK(!a.has("strict"));
+
+    a = call(L"run " + in, sample + L" quiet");
+    CHECK(a.code == 2);
+    CHECK(a.has("NOT TESTED with the shared holder: no file was held."));
+    CHECK(a.has("NOT TESTED with the strict holder: no file was held."));
+
+    a = call(L"run " + in, sample + L" broken");
+    CHECK(a.code == 2);
+    CHECK(a.has("NOT TESTED: no test passed in every plain run."));
+
+    a = call(L"run --holder strict " + in, sample + L" crash");
+    CHECK(a.code == 1);
+    CHECK(a.has("(the test process crashed)"));
+    CHECK(count(section(a.text, "Did not finish"), "  after") == 1);
+
+    a = call(L"run --holder strict --junit out.xml " + in, sample + L" junit out.xml");
+    CHECK(a.code == 1);
+    CHECK(count(section(a.text, "FAILS ONLY WHILE A FILE IS HELD"), "  S.save") == 1);
+
+    // a report from an earlier run must not be read again
+    a = call(L"run --holder strict --junit out.xml " + in, sample);
+    CHECK(a.code == 2);
+
+    a = call(L"run --timeout 1 " + in, sample + L" sleep");
+    CHECK(a.code == 2);
+    CHECK(a.has("timed out"));
+
+    a = call(L"run --format command --holder strict " + in, sample);
+    CHECK(a.code == 1);
+    CHECK(a.has("(whole command)"));
+
+    a = call(L"run " + in, L"no-such-program-here");
+    CHECK(a.code == 2);
+    a = call(L"run " + in, L"");
+    CHECK(a.code == 2);
+    a = call(L"run --hold zero " + in, sample);
+    CHECK(a.code == 2);
+
+    // the run leaves a link to a folder outside; only the link may be removed
+    fs::path outside = work / L"outside";
+    fs::create_directories(outside);
+    std::ofstream(outside / L"keep.txt") << "keep";
+    a = call(L"run --runs 1 --keep \"" + (work / L"logs").wstring() + L"\" " + in, L"cmd /c \"mklink /J %^TEMP%\\link \"" + outside.wstring() + L"\"\"");
+    CHECK(fs::exists(outside / L"keep.txt"));
+    CHECK(fs::exists(work / L"logs" / L"1-plain-output.txt"));
+
+    languages();
+
+    // nothing of ours stays behind
+    for (auto& e : fs::directory_iterator(temp)) {
+        std::wstring name = e.path().filename().wstring();
+        bool ours = name.starts_with(L"rsheldfile-") && !name.starts_with(L"rsheldfile-tests-");
+        if (ours) printf("left behind: %ls\n", name.c_str());
+        CHECK(!ours);
+    }
+    removeTree(work.wstring());
+    puts(failures ? "\nwindows tests FAILED" : "\nwindows tests passed");
+    return failures != 0;
+}
