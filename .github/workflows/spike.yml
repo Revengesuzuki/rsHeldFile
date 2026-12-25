@@ -1,0 +1,34 @@
+name: spike
+on:
+  push:
+    branches: [spike]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          cmd /c ver
+          Get-MpComputerStatus -ErrorAction SilentlyContinue | Select-Object AMServiceEnabled, RealTimeProtectionEnabled, OnAccessProtectionEnabled | Format-List
+          (Get-MpPreference -ErrorAction SilentlyContinue).ExclusionPath
+          Get-Service WSearch, WinDefend -ErrorAction SilentlyContinue | Format-Table Name, Status
+          "TEMP=$env:TEMP  WORKSPACE=$env:GITHUB_WORKSPACE"
+          foreach ($p in 'holder', 'writer', 'matrix') { g++ -std=c++20 -O2 -municode -D_WIN32_WINNT=0x0A00 -static "$p.cpp" -o "$p.exe"; if ($LASTEXITCODE) { exit 1 } }
+          Get-Volume -ErrorAction SilentlyContinue | Format-Table DriveLetter, FileSystemType
+          mkdir t, C:\rshf | Out-Null
+          "matrix on the workspace drive"; ./matrix.exe t
+          "matrix on C:"; ./matrix.exe C:\rshf
+          foreach ($m in 'rename', 'replace', 'delete') { foreach ($b in 10, 100000) {
+            foreach ($mode in 'off', 'on') {
+              Remove-Item -Recurse -Force t -ErrorAction SilentlyContinue; mkdir t -Force | Out-Null
+              $extra = if ($mode -eq 'off') { @('--off') } else { @() }
+              "--- $mode"
+              ./holder.exe @extra --log "h_$m`_$b.log" --dir t -- ./writer.exe t 300 $b $m
+            } } }
+          Get-Content h_rename_10.log -TotalCount 8
+          Get-Content h_delete_100000.log -TotalCount 8
+          exit 0
