@@ -409,16 +409,29 @@ static void blocked() {
     CHECK(b.size() == 1 && !b[0].onto);
 
     // a folder with a held file in it
-    Record folder{{added(1, "C:\\t\\1\\snap.12"), renamed(4, "C:\\t\\1\\snap.12", "C:\\t\\1\\snap")}, {}, true};
-    b = blockedRenames({&folder}, {{added(1, "C:\\t\\3\\snap.77")}, {{"C:\\t\\3\\snap.77\\meta", 2, 202}}, true});
+    auto asFolder = [](E e) { e.folder = true; return e; };
+    Record folder{{asFolder(added(1, "C:\\t\\1\\snap.12")), asFolder(renamed(4, "C:\\t\\1\\snap.12", "C:\\t\\1\\snap"))}, {}, true};
+    Record stays{{asFolder(added(1, "C:\\t\\3\\snap.77"))}, {{"C:\\t\\3\\snap.77\\meta", 2, 202}}, true};
+    b = blockedRenames({&folder}, stays);
     CHECK(b.size() == 1 && b[0].blocker == "C:\\t\\3\\snap.77\\meta" && b[0].targets.empty());
+    // files with such a name are renamed, folders are not
+    for (E& e : folder.events) e.folder = false;
+    CHECK(blockedRenames({&folder}, stays).empty());
 
     // a log that is renamed now and then: worth showing, no proof
     Record log{{added(1, "C:\\p\\a.log"), renamed(4, "C:\\p\\a.log", "C:\\p\\a.1.log"), added(5, "C:\\p\\b.log")}, {}, true};
     b = blockedRenames({&log}, {{added(1, "C:\\p\\a.log")}, {{"C:\\p\\a.log", 1, 201}}, false});
     CHECK(b.size() == 1 && b[0].sure && b[0].targets.size() == 1 && b[0].targets[0] == "a.1.log");
-    log.events.push_back(added(9, "C:\\q\\a.log"));
+    log.events.push_back(added(9, "C:\\p\\a.log"));
     b = blockedRenames({&log}, {{added(1, "C:\\p\\a.log")}, {{"C:\\p\\a.log", 1, 201}}, false});
+    CHECK(b.size() == 1 && !b[0].sure);
+
+    // the same name in a folder where the plain runs never rename it, and in one they do not know
+    log.events.back() = added(9, "C:\\q\\a.log");
+    CHECK(blockedRenames({&log}, {{added(1, "C:\\q\\a.log")}, {{"C:\\q\\a.log", 1, 201}}, false}).empty());
+    b = blockedRenames({&log}, {{added(1, "C:\\p\\a.log")}, {{"C:\\p\\a.log", 1, 201}}, false});
+    CHECK(b.size() == 1 && b[0].sure);
+    b = blockedRenames({&log}, {{added(1, "C:\\new\\a.log")}, {{"C:\\new\\a.log", 1, 201}}, false});
     CHECK(b.size() == 1 && !b[0].sure);
 }
 
@@ -468,6 +481,80 @@ static void hidden() {
     CHECK(contains(report({}, plain, v), "a rename did not happen, shared holder"));
     v = compare(plain, {run("shared", {{"a", P, ""}, {"b", P, ""}, {"pkg TestSave/web", F, "    web_test.go:40: got 500, want 200\n"}}, {"TestSaveAll123\\001"})}, src);
     CHECK(v.findings.empty() && v.unclear.size() == 1 && v.unclear[0].moved.empty() && v.blocked.size() == 1);
+
+    // a subtest has a folder of its own
+    std::vector<TestResult> web = {{"a", P, ""}, {"b", P, ""}, {"pkg TestSave/web", F, "    web_test.go:40: got 500, want 200\n"}};
+    v = compare(plain, {run("shared", web, {"TestSaveweb7\\001"})}, src);
+    CHECK(v.findings.size() == 1);
+    // two packages have a test with this name
+    std::vector<TestResult> twice = web;
+    twice.push_back({"other TestSave", P, ""});
+    CHECK(compare(plain, {run("shared", twice, {"TestSave123\\001"})}, src).findings.empty());
+    // pytest puts the parameters into the folder name and cuts it after 30 characters
+    std::vector<Run> py = {run("", {{"t.py::test_set_options[auto]", P, ""}, {"t.py::test_set_options[always]", P, ""}}, {"one"})};
+    std::vector<TestResult> set = {{"t.py::test_set_options[auto]", F, "assert 1 == 0"}, {"t.py::test_set_options[always]", F, "assert 1 == 0"}};
+    v = compare(py, {run("shared", set, {"test_set_options_always_0"})}, src);
+    CHECK(v.findings.size() == 1 && v.findings[0].test == "t.py::test_set_options[always]");
+    py[0].results.tests = {{"t.py::test_set_options_with_a_long_name_1", P, ""}, {"t.py::test_set_options_with_a_long_name_2", P, ""}};
+    set[0].name = py[0].results.tests[0].name;
+    set[1].name = py[0].results.tests[1].name;
+    CHECK(compare(py, {run("shared", set, {"test_set_options_with_a_long_n0"})}, src).findings.empty());
+    // a folder that only happens to have the test's name may belong to any test
+    v = compare(plain, {run("shared", web, {"testsave\\cache"})}, src);
+    CHECK(v.findings.empty() && v.unclear.size() == 1);
+    // a lost notice may be the missing rename
+    Run lossy = run("shared", web, {"TestSave123\\001"});
+    lossy.lostEvents = 1;
+    v = compare(plain, {lossy}, src);
+    CHECK(v.findings.empty() && v.unclear.size() == 1 && !v.unclear[0].moved.empty());
+    // the test renames the file itself
+    std::ofstream(dir / "src" / "web_test.go") << "func TestOther(t *testing.T) {\n\tos.Rename(a, b)\n}\n\nfunc TestSave(t *testing.T) {\n\tSave(a)\n}\n";
+    {
+        Sources fresh(dir.string());
+        CHECK(compare(plain, {run("shared", web, {"TestSave123\\001"})}, fresh).findings.size() == 1);
+    }
+    std::ofstream(dir / "src" / "web_test.go") << "func TestSave(t *testing.T) {\n\tt.Run(\"web\", func(t *testing.T) {\n\t\tos.Rename(a, b)\n\t})\n}\n";
+    {
+        Sources fresh(dir.string());
+        v = compare(plain, {run("shared", web, {"TestSave123\\001"})}, fresh);
+        CHECK(v.findings.empty() && v.unclear.size() == 1);
+    }
+
+    // not every such file is renamed in the plain runs, but the output has an error without a file name
+    std::vector<Run> mixed = {run("", {{"a", P, ""}, {"b", P, ""}, {"pkg TestSave/web", P, ""}}, {"one"})};
+    mixed[0].record.events.push_back({E::Added, 20, "C:\\t\\1\\one\\db.json.tmp-6", {}});
+    web[2].detail = "    web_test.go:40: got 500\n";
+    CHECK(compare(mixed, {run("shared", web, {"TestSave123\\001"})}, src).findings.empty());
+    web[2].detail += "    save failed: Access is denied.\n";
+    CHECK(compare(mixed, {run("shared", web, {"TestSave123\\001"})}, src).findings.size() == 1);
+
+    // the output names the file: with its folder, with another folder, and without one
+    auto says = [&](const char* text, std::vector<std::string> folders) { return compare(plain, {run("shared", {{"a", F, text}, {"b", P, ""}}, folders)}, src); };
+    CHECK(says("lost C:\\t\\3\\one\\db.json", {"one", "two"}).findings.size() == 1);
+    CHECK(says("lost one/db.json, sorry", {"one", "two"}).findings.size() == 1);
+    CHECK(says("lost C:\\t\\3\\six\\db.json", {"one", "two"}).findings.empty());
+    CHECK(says("nothing in C:\\t\\3\\one", {"one"}).findings.empty());
+    CHECK(says("using C:\\t\\3\\db-7731, failed", {"db-7731", "db-77312"}).findings.size() == 1);
+    CHECK(says("using C:\\t\\3\\db-7731, failed", {"db-77312"}).findings.empty());
+    v = compare(plain, {run("shared", {{"a", F, "using C:\\t\\3\\db-7731"}, {"b", P, "using C:\\t\\3\\db-7731"}}, {"db-7731"})}, src);
+    CHECK(v.findings.empty() && v.unclear.size() == 1);
+    CHECK(says("lost db.json", {"one", "two"}).findings.size() == 1);
+    v = compare(plain, {run("shared", {{"a", F, "lost db.json"}, {"b", F, "db.json is old"}}, {"one"})}, src);
+    CHECK(v.findings.empty() && v.unclear.size() == 2);
+
+    // error 32 without a file name, in a file whose helper deletes files and returns the error
+    const char* busy = "thread 'x' panicked at tests\\roll.rs:9:15:\ncalled `Result::unwrap()` on an `Err` value: Os { code: 32, kind: Uncategorized, message: \"used by another process\" }\n";
+    std::filesystem::create_directories(dir / "tests");
+    auto rust = [&](const char* helper, std::vector<std::string> folders) {
+        std::ofstream(dir / "tests" / "roll.rs") << helper << "\n\n#[test]\nfn a() {\n    log.write(1);\n    log.write(2).unwrap();\n}\n";
+        Sources fresh(dir.string());
+        return compare(plain, {run("shared", {{"a", F, busy}, {"b", P, ""}}, folders)}, fresh);
+    };
+    CHECK(rust("fn help(p: &Path) {\n    fs::remove_file(p).unwrap();\n}", {}).findings.size() == 1);   // would fail on its own line
+    CHECK(rust("fn help(p: &Path) -> R {\n    fs::remove_file(p)?;\n}", {}).findings.empty());
+    CHECK(rust("fn help(p: &Path) -> R {\n    fs::remove_file(p)?;\n}", {"one"}).unclear.size() == 1);
+    CHECK(rust("fn help(p: &Path) -> R {\n    fs::rename(p, q)?;\n}", {"one"}).findings.empty());
+    CHECK(rust("#[test]\nfn b() -> R {\n    fs::rename(p, q)?;\n}", {}).findings.size() == 1);
 
     // only a clue: the output names a held file
     v = compare(plain, {run("shared", {{"a", F, "expected C:\\t\\3 to have no db.json\n"}, {"b", P, ""}}, {})}, src);

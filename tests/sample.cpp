@@ -73,7 +73,23 @@ int wmain(int argc, wchar_t** argv) {
         put(temp + L"TestHidden7\\data.json.tmp-" + std::to_wstring(GetCurrentProcessId()));
         bool failed = move(temp + L"TestHidden7\\data.json.tmp-" + std::to_wstring(GetCurrentProcessId()), temp + L"TestHidden7\\data.json") != 0;
         printf(failed ? "not ok 1 - TestHidden\n  got status 500, want 200\n" : "ok 1 - TestHidden\n");
-        return failed;
+
+        // a folder with a held file in it
+        wstring next = temp + L"TestFolder8\\snap.tmp-" + std::to_wstring(GetCurrentProcessId());
+        CreateDirectoryW((temp + L"TestFolder8").c_str(), nullptr);
+        CreateDirectoryW(next.c_str(), nullptr);
+        put(next + L"\\meta.json");
+        bool stuck = move(next, temp + L"TestFolder8\\snap") != 0;
+        printf(stuck ? "not ok 2 - TestFolder\n  no snapshot found\n" : "ok 2 - TestFolder\n");
+
+        // fails for another reason, and its output has the name of the file that TestHidden renames
+        CreateDirectoryW((temp + L"other").c_str(), nullptr);
+        put(temp + L"other\\data.json");
+        HANDLE h = CreateFileW((temp + L"other\\data.json").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        bool busy = h == INVALID_HANDLE_VALUE;
+        CloseHandle(h);
+        printf(busy ? "not ok 3 - TestOther\n  no lock on data.json\n" : "ok 3 - TestOther\n");
+        return failed || stuck || busy;
     }
     if (mode == L"elsewhere") {   // sample elsewhere <folder>
         wstring a = argv[2] + wstring(L"\\e.tmp"), b = argv[2] + wstring(L"\\e.txt");
