@@ -1,6 +1,6 @@
 # rsHeldFile plan
 
-Written 25 December 2026, after a first experiment. Updated the same day after the field test and again before version 0.3.0. Final release is due 23 January 2027.
+Written 25 December 2026, after a first experiment. Updated the same day after the field test and before versions 0.3.0 and 0.4.0. Final release is due 23 January 2027.
 
 ## What it does
 
@@ -159,8 +159,34 @@ Wine differs from Windows here: a folder can be renamed while a file in it is he
 - When a line fits several held files, the one with the most similar path is shown.
 - `--keep` writes the time of each hold next to the path, so that saved runs can be compared again later.
 
+## Rust's error 5 on more projects, 25 December 2026
+
+6807 crates came from crates.io lists about files, configuration, caches and storage. 938 of them have tests and seem to replace files. Crates that call `MoveFileEx` or `ReplaceFile` themselves were taken first, then the ones with the fewest dependencies. Each had 150 seconds to build and 20 seconds per test run under Wine. 36 crates gave a result. With the 15 from the day before that makes 51.
+
+- 48 findings with error 5 and no file name, in 10 crates. All 48 lines were compared with the source: each calls the project, and the project replaces a file there. No false alarm.
+- The 31 new ones also ran alone, one test at a time, so that no other test could cause the blocked rename. 22 showed error 5 again. The other 9 are all with the `strict` holder and showed error 32 at the same line, because the temp file itself was held.
+- 84 more failures show error 5 and stay under "Changed, cause not shown", in 8 crates. Most come from one crate where many tests fail at once and fewer blocked renames were seen than failures. That is the price of the rule.
+
+What it showed, and what changed:
+
+1. A test opened its own file over several lines and unwrapped the error at the end. The tool looked at two lines only and counted the test. It now reads the whole Rust statement. This was a false alarm of the rule for error 32.
+2. If some files of a kind keep their name in the plain runs too, blocked renames of that kind used to prove nothing. Now that number is taken off, and only the rest counts.
+3. A killed run left its temp folder behind, and a later run with the same process number stopped. It takes another name now.
+
+Windows needed no run of its own for this. The Rust project in `tests/windows_tests.cpp` covers error 5 there.
+
+## Test folders in TAP and JUnit XML
+
+- Node has no temp folder per test, and its TAP output prints what tests write as comments before or between results. Nothing says which test wrote them. Such comments are not used any more.
+- Mocha prints what a test writes just before its result. The tool used to give those lines to the test before. A test that prints its folder can be tied to it now.
+- JUnit XML from Go or pytest has the test's name, and both use it for the folder. This works now.
+- JUnit 5 names its folders `junit-<number>`. Nothing ties them to a test.
+- Times were considered: a rename belongs to the test that was running. Output arrives late and tests run in parallel, so this would tie renames to the wrong test. Not done.
+
+Where a rename stays without a test, the report says that the format does not name the folder, and that a path in the error message helps.
+
 ## Next
 
-1. The rule for error 5 has been seen in one real project only. Look at more Rust projects that replace files with their own `MoveFileExW` call, or whose crates do.
-2. JUnit XML and TAP give no test folder, so hidden renames there depend on the output naming the path. See whether that is enough in Node projects.
+1. Until 20 January: look at the 84 failures with error 5 that were not counted. More of them could be tied if the tool knew why fewer blocked renames were seen.
+2. Run the final version once on a few projects on Windows, not under Wine, before 23 January.
 3. From 21 January: audits and fixes only.

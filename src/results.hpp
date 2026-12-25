@@ -10,6 +10,7 @@ struct TestResult {
     std::string name;
     Status status = Status::Started;
     std::string detail;   // the output that belongs to this test
+    std::string own = {};   // JUnit XML: the name without the class
 };
 
 struct Results {

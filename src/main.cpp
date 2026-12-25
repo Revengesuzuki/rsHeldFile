@@ -174,7 +174,7 @@ private:
 
 string Session::prepare() {
     if (!fs::is_directory(project)) return "no such folder: " + utf8(project);
-    if (!CreateDirectoryW(work.c_str(), nullptr)) return "cannot create " + utf8(work) + ": " + systemText(GetLastError());
+    if (!makeNewFolder(work)) return "cannot create " + utf8(work) + ": " + systemText(GetLastError());
     made = true;
     if (!keep.empty()) {
         std::error_code ec;

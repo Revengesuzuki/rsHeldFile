@@ -214,7 +214,8 @@ Results readPytest(string_view output) {
 Results readTap(string_view output) {
     Builder b;
     std::vector<string> path;   // enclosing subtests, one per four spaces of indent
-    string current;
+    string current, before;     // "before" has what Mocha tests print, which comes ahead of their result
+    size_t at = 0;              // indent of the last result
     for (const string& line : splitLines(output)) {
         size_t depth = indentOf(line) / 4;
         string_view rest = trim(line);
@@ -242,8 +243,14 @@ Results readTap(string_view output) {
             for (size_t i = 0; i < depth && i < path.size(); i++) name += path[i] + " > ";
             current = b.unique(name + string(trim(rest)));
             b.set(current, s);
-        } else if (!current.empty()) {
+            b.at(current).detail += before;
+            before.clear();
+            at = indentOf(line);
+        } else if (!current.empty() && indentOf(line) > at) {
             addLine(b.at(current).detail, line);
+        } else if (!rest.starts_with("#")) {
+            // Node prints output as comments. They may belong to the test before or after them.
+            addLine(before, line);
         }
     }
     b.out.format = "tap";
@@ -345,6 +352,7 @@ Results readJunit(string_view xml) {
         if (word == "testcase") {
             string cls = xmlAttribute(tag, "classname"), name = xmlAttribute(tag, "name");
             current = b.unique(cls.empty() ? name : cls + "." + name);
+            b.at(current).own = name;
             b.set(current, xmlAttribute(tag, "status") == "notrun" ? Status::Skip : Status::Pass);
             if (closed) current.clear();
         } else if (word == "/testcase") {

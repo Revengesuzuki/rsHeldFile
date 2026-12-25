@@ -182,7 +182,7 @@ void decide(Evidence& e, Origin o, const Place& p) {
 bool originFromReport(Evidence& e, string_view line, Sources& sources, std::initializer_list<string_view> extensions) {
     auto place = placeIn(line, extensions);
     if (!place) return false;
-    auto found = sources.around(place->path, place->line - 2, place->line);
+    auto found = sources.around(place->path, place->line);
     if (found.empty()) return false;
     bool own = std::any_of(found.begin(), found.end(), [&](auto& code) { return callsFiles(code, e); });
     decide(e, own ? Origin::Test : Origin::Project, *place);
@@ -340,11 +340,25 @@ std::vector<std::vector<string>> Sources::files(string_view path) {
     return out;
 }
 
-std::vector<std::vector<string>> Sources::around(string_view path, int first, int last) {
+// Where does the statement start that ends in this line? Brackets that close must open again.
+size_t statementStart(const std::vector<string>& lines, size_t last) {
+    int open = 0;
+    for (size_t i = last;; i--) {
+        for (char c : lines[i]) open += contains(")]}", string_view(&c, 1)) - contains("([{", string_view(&c, 1));
+        if (i == 0 || last - i > 60) return i;
+        string_view above = trim(lines[i - 1]);
+        if (open <= 0 && !above.empty() && contains(";{}", above.substr(above.size() - 1))) return i;
+    }
+}
+
+std::vector<std::vector<string>> Sources::around(string_view path, int line) {
     auto out = files(path);
     for (auto& lines : out) {
-        lines.resize(std::min(lines.size(), (size_t)std::max(last, 0)));
-        lines.erase(lines.begin(), lines.begin() + std::min(lines.size(), (size_t)std::max(first - 1, 0)));
+        lines.resize(std::min(lines.size(), (size_t)std::max(line, 0)));
+        if (lines.empty()) continue;
+        size_t from = lines.size() - std::min<size_t>(lines.size(), 3);
+        if (path.ends_with(".rs")) from = std::min(from, statementStart(lines, lines.size() - 1));
+        lines.erase(lines.begin(), lines.begin() + from);
     }
     return out;
 }
