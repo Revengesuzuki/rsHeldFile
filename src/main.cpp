@@ -241,6 +241,8 @@ bool Session::run(int holderIndex, Run& r, string& error) {
     }
     r.record.events = std::move(holder.events);
     r.record.allowDelete = holderIndex >= 0 && o.holders[holderIndex];
+    followRenames(r.record);
+    for (size_t i = holder.files.size(); i < r.record.holds.size(); i++) r.heldPaths.push_back(r.record.holds[i].path);
     for (const wstring& f : folders) r.roots.push_back(utf8(f));
     r.held = (int)holder.files.size();
     r.missed = holder.missed;

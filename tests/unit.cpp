@@ -1,5 +1,6 @@
 // Tests for the parts that need no Windows. The runner output below was copied from real runs
 // of small sample suites; the Windows error lines are in the form those runners print them.
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 
@@ -104,6 +105,9 @@ FAILED test_a.py::test_p[c - d] - AssertionError: no
     CHECK(statusOf(v, "test_a.py::TestC::test_in") == Status::Fail);
     CHECK(statusOf(v, "test_a.py::test_p[a b]") == Status::Pass);
     CHECK(statusOf(v, "test_a.py::test_s") == Status::Skip);
+    // a bracket in the message is not a parameter
+    v = readPytest("FAILED test_a.py::test_l - AssertionError: assert not [1, 2]\nFAILED test_a.py::test_p[a - b] - assert [1] == [2]\n");
+    CHECK(v.tests.size() == 2 && statusOf(v, "test_a.py::test_l") == Status::Fail && statusOf(v, "test_a.py::test_p[a - b]") == Status::Fail);
 
     // a long name leaves one underscore on each side, and "_ _ _" only separates frames
     r = readPytest("_ ERROR at teardown of TestPaths.test_a_very_long_name _\n_ _ _ _ _ _\ntests\\test_x.py:3: PermissionError\n==== short ====\nERROR tests/test_x.py::TestPaths::test_a_very_long_name - x\n");
@@ -180,6 +184,24 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; 
     CHECK(statusOf(r, "tests::good") == Status::Pass);
     CHECK(statusOf(r, "tests::ign") == Status::Skip);
     CHECK(contains(r.find("tests::bad")->detail, "code: 32"));
+
+    // two test programs with a test of the same name: each keeps its own output
+    r = readCargo("     Running tests/a.rs (target/a)\nrunning 1 test\ntest save ... ok\n\ntest result: ok. 1 passed; 0 failed\n"
+                  "     Running tests/b.rs (target/b)\nrunning 1 test\ntest save ... FAILED\n\nfailures:\n\n---- save stdout ----\nos error 5\n\nfailures:\n    save\n\ntest result: FAILED. 0 passed; 1 failed\n");
+    CHECK(r.tests.size() == 2 && r.tests[0].detail.empty() && r.tests[1].status == Status::Fail && contains(r.tests[1].detail, "os error 5"));
+    // a program that the test starts prints between the name and the result
+    const char* noisy = "running 3 tests\ntest a ... running 1 test\ntest child ... ok\n\ntest result: ok. 1 passed; 0 failed\n\nok\n"
+                        "test b ... noise\nFAILED\ntest c ... noise\n";
+    r = readCargo(string(noisy) + "ok\n\nfailures:\n\n---- b stdout ----\nlost\n\nfailures:\n    b\n\ntest result: FAILED. 2 passed; 1 failed\n");
+    CHECK(r.find("a")->status == Status::Pass && r.find("b")->status == Status::Fail && r.find("c")->status == Status::Pass && contains(r.find("b")->detail, "lost"));
+    CHECK(readCargo(noisy).find("c")->status == Status::Started);   // the program died
+    // what a project prints is not a new program, and a test that should panic is listed by its name alone
+    r = readCargo("running 1 test\ntest a - should panic ... FAILED\n\nfailures:\n\n---- a stdout ----\n     Running late\nlost\n\nfailures:\n    a\n\ntest result: FAILED. 0 passed; 1 failed\n");
+    CHECK(contains(r.find("a - should panic")->detail, "lost"));
+    // a program that a failed test started
+    r = readCargo("running 2 tests\ntest a ... FAILED\ntest b ... FAILED\n\nfailures:\n\n---- a stdout ----\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed\n\nleft\n"
+                  "---- b stdout ----\nlost\n\nfailures:\n    a\n    b\n\ntest result: FAILED. 0 passed; 2 failed\n");
+    CHECK(contains(r.find("a")->detail, "left") && contains(r.find("b")->detail, "lost"));
 }
 
 static void junit() {
@@ -258,7 +280,8 @@ static void evidence() {
 
     // Rust names no file. The source line tells the project's call from the test's own.
     std::filesystem::create_directories(dir / "src");
-    std::ofstream(dir / "src" / "disk.rs") << "fn a() {\n    save(&p).unwrap();\n}\n\nfn b() {\n    std::fs::write(&p, \"x\").unwrap();\n}\n";
+    std::ofstream(dir / "src" / "disk.rs") << "fn a() {\n    save(&p).unwrap();\n}\n\nfn b() {\n    std::fs::write(&p, \"x\").unwrap();\n}\n\n"
+        "fn c() {\n    std::fs::write(&p, \"x\").unwrap();\n    save(&p).unwrap();\n}\n\nfn d() {\n    let r = std::fs::rename(&p, &q);\n    r.unwrap();\n}\n";
     Sources rust(dir.string());
     std::string os32 = ":15:\ncalled `Result::unwrap()` on an `Err` value: Os { code: 32, kind: Uncategorized, message: \"The process cannot access the file because it is being used by another process.\" }\n";
     e = findEvidence("thread 'a' panicked at src\\disk.rs:2" + os32, held, rust);
@@ -266,6 +289,9 @@ static void evidence() {
     e = findEvidence("thread 'b' panicked at src\\disk.rs:6" + os32, held, rust);
     CHECK(e && !e.countsAsFinding() && e.origin == Origin::Test);
     CHECK(!findEvidence("thread 'c' panicked at src\\gone.rs:6" + os32, held, rust).countsAsFinding());
+    // a file call above that handles its own error is not the one that failed
+    CHECK(findEvidence("thread 'c' panicked at src\\disk.rs:11" + os32, held, rust).countsAsFinding());
+    CHECK(!findEvidence("thread 'd' panicked at src\\disk.rs:16" + os32, held, rust).countsAsFinding());
     e = findEvidence("thread 'a' panicked at src\\disk.rs:2:15:\nOs { code: 5, kind: PermissionDenied, message: \"Access is denied.\" }\n", held, rust);
     CHECK(e.code == "5" && !e.countsAsFinding());   // compare() looks for the blocked rename
 
@@ -383,6 +409,13 @@ static void blocked() {
     CHECK(nameShape("data.tmp-20413") == nameShape("DATA.tmp-7"));
     CHECK(nameShape(".tmpAbCdEf") == nameShape(".tmpzzzzzz") && nameShape("tmpav40crtq.txt") == nameShape("tmp_b3dkqxz.txt"));
     CHECK(nameShape("3f2a9c1be0.json") == nameShape("77aa01c9ff2.json"));
+    // a time in hexadecimal digits: long or short, and sometimes without a letter
+    CHECK(nameShape(".s.json.tmp-1432-2-14484b58-0") == nameShape(".s.json.tmp-1432-11-2e5d88-0") && nameShape("s.tmp-2e5d88") == nameShape("s.tmp-14484958"));
+    // six random letters and digits, as Rust's tempfile puts between a prefix and a suffix
+    CHECK(nameShape(".test.txt.1J0uZS.tmp") == nameShape(".test.txt.xUjkfK.tmp") && nameShape("save-3zHnkH") == nameShape("save-oxym8e"));
+    CHECK(nameShape("config.tmp") != nameShape("backup.tmp") && nameShape(".config.json") != nameShape(".backup.json"));
+    CHECK(nameShape(".x-tmp-7e0-973659f9b202e7e7.a") == nameShape(".x-tmp-814-2bff4acebd5112fb.a"));   // a process number
+    CHECK(nameShape("sha256.txt") != nameShape("sha.txt") && nameShape("v2.tmp") != nameShape("14.tmp"));
     CHECK(nameShape("template.txt") != nameShape("tempfile.txt") && nameShape("tmpl.c") != nameShape("tmpx.c"));
 
     using E = FileEvent;
@@ -420,6 +453,20 @@ static void blocked() {
     r.allowDelete = false;
     b = blockedRenames({&plain}, r);
     CHECK(b.size() == 1 && !b[0].onto);
+
+    // the first temp file is held, gets its final name and is in the way of the second one
+    r = held;
+    r.holds = {{"C:\\t\\3\\x\\db.json.tmp-28", 1, 201}};
+    r.events = {added(1, "C:\\t\\3\\x\\db.json.tmp-28"), renamed(2, "C:\\t\\3\\x\\db.json.tmp-28", "C:\\t\\3\\x\\db.json"), added(5, "C:\\t\\3\\x\\db.json.tmp-29")};
+    CHECK(blockedRenames({&plain}, r).empty());
+    followRenames(r);
+    b = blockedRenames({&plain}, r);
+    CHECK(b.size() == 1 && b[0].onto && b[0].blocker == "C:\\t\\3\\x\\db.json");
+    CHECK(r.holds.size() == 2 && r.holds[1].from == 2 && r.holds[1].to == 201);
+    r.holds.resize(1);
+    r.holds[0].to = 1;   // let go before the rename
+    followRenames(r);
+    CHECK(r.holds.size() == 1);
 
     // a folder with a held file in it
     auto asFolder = [](E e) { e.folder = true; return e; };
@@ -580,6 +627,10 @@ static void hidden() {
     CHECK(says("lost db.json", {"one", "two"}).findings.size() == 1);
     v = compare(plain, {run("shared", {{"a", F, "lost db.json"}, {"b", F, "db.json is old"}}, {"one"})}, src);
     CHECK(v.findings.empty() && v.unclear.size() == 2);
+    // a third test has a file of that name too, and nothing happened to it: the output may mean that one
+    Run third = run("shared", {{"a", F, "expected no lock, found db.json"}, {"b", P, ""}}, {"one"});
+    third.record.events.push_back({E::Added, 3, "C:\\t\\3\\three\\db.json", {}});
+    CHECK(compare(plain, {third}, src).findings.empty());
 
     // error 32 without a file name, in a file whose helper deletes files and returns the error
     const char* busy = "thread 'x' panicked at tests\\roll.rs:9:15:\ncalled `Result::unwrap()` on an `Err` value: Os { code: 32, kind: Uncategorized, message: \"used by another process\" }\n";
@@ -594,6 +645,18 @@ static void hidden() {
     CHECK(rust("fn help(p: &Path) -> R {\n    fs::remove_file(p)?;\n}", {"one"}).unclear.size() == 1);
     CHECK(rust("fn help(p: &Path) -> R {\n    fs::rename(p, q)?;\n}", {"one"}).findings.empty());
     CHECK(rust("#[test]\nfn b() -> R {\n    fs::rename(p, q)?;\n}", {}).findings.size() == 1);
+
+    // in a file with code and tests, only what is compiled for tests alone can be such a helper
+    auto inCode = [&](const string& code) {
+        std::ofstream(dir / "src" / "mix.rs") << code << "\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn a() {\n        log.write(1);\n        log.write(2).unwrap();\n    }\n}\n";
+        Sources fresh(dir.string());
+        auto line = std::to_string(std::count(code.begin(), code.end(), '\n') + 8);
+        return findEvidence("thread 'x' panicked at src\\mix.rs:" + line + ":15:\nOs { code: 32, kind: Uncategorized }\n", {}, fresh).countsAsFinding();
+    };
+    CHECK(inCode("fn save() -> R {\n    #[cfg(test)]\n    if fault() {\n        return Err(e);\n    }\n    fs::rename(p, q)\n}"));
+    CHECK(inCode("#[cfg(test)]\nfn fault() {}\nfn save() -> R {\n    fs::rename(p, q)\n}\n"));
+    CHECK(!inCode("#[cfg(test)]\nfn help() -> R {\n    fs::rename(p, q)\n}\n"));
+    CHECK(!inCode("#[cfg(test)]\nimpl Store {\n    fn move(&self) -> R { fs::rename(p, q) }\n}"));
 
     // the reported line is the last one of a longer statement
     auto spread = [&](const char* body) {   // line 9 has the unwrap()

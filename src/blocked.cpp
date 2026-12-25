@@ -4,6 +4,7 @@
 #include <cctype>
 #include <map>
 #include <set>
+#include <unordered_map>
 
 #include "text.hpp"
 
@@ -71,12 +72,16 @@ string nameShape(string_view name) {
         string_view word = string_view(s).substr(i, end - i);
         bool digits = std::any_of(word.begin(), word.end(), [](unsigned char c) { return isdigit(c); });
         bool letters = std::any_of(word.begin(), word.end(), [](unsigned char c) { return isalpha(c); });
+        bool hex = std::all_of(word.begin(), word.end(), [](unsigned char c) { return isxdigit(c); });
         // ".tmpAb3dEf" (Rust) and "tmpab_c3d9x" (Python) may have no digit at all
         bool rust = word.starts_with("tmp") && word.size() == 9 && i == 1 && s[0] == '.';
         bool python = i == 0 && s.starts_with("tmp") && s.find_first_of(".-") >= 11 && s.size() >= 11 && (s.size() == 11 || s[11] == '.');
         if (python) { out += "tmp*"; i = 11; continue; }
+        // ".data.txt.xUjkfK.tmp" (Rust again) can have six letters and no digit
+        bool hidden = s[0] == '.' && word.size() == 6 && i > 1 && string_view(s).substr(end) == ".tmp";
         if (rust) out += "tmp*";
-        else if (digits && letters && word.size() >= 8) out += '*';
+        else if (hidden) out += '*';
+        else if (digits && (!letters || word.size() >= (hex ? 3 : 6))) out += '*';   // a hexadecimal number may have no letter
         else
             for (size_t k = 0; k < word.size(); k++) {
                 if (!isdigit((unsigned char)word[k])) out += word[k];
@@ -85,6 +90,20 @@ string nameShape(string_view name) {
         i = end;
     }
     return out;
+}
+
+void followRenames(Record& r) {
+    std::unordered_map<string, std::vector<size_t>> byPath;
+    for (size_t i = 0; i < r.holds.size(); i++) byPath[normalPath(r.holds[i].path)].push_back(i);
+    for (const FileEvent& e : r.events) {
+        if (e.kind != FileEvent::Renamed) continue;
+        std::vector<size_t> held = byPath[normalPath(e.path)];
+        for (size_t i : held)
+            if (r.holds[i].from <= e.ms && e.ms <= r.holds[i].to) {
+                r.holds.push_back({e.to, e.ms, r.holds[i].to});
+                byPath[normalPath(e.to)].push_back(r.holds.size() - 1);
+            }
+    }
 }
 
 std::vector<BlockedRename> blockedRenames(const std::vector<const Record*>& plain, const Record& held) {

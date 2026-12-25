@@ -22,6 +22,25 @@ static HANDLE hold(const wstring& path, bool allowDelete) {
 
 static DWORD result(BOOL ok) { return ok ? 0 : GetLastError(); }
 
+// What Rust's standard library does since version 1.85: when a plain replace is denied, it asks with POSIX
+// semantics, which NTFS allows as long as every open handle shares delete.
+static DWORD renameAsRust(const wstring& from, const wstring& to) {
+    DWORD first = result(MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING));
+    if (first != ERROR_ACCESS_DENIED) return first;
+    HANDLE h = CreateFileW(from.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return first;
+    struct {   // FILE_RENAME_INFO with room for the name
+        DWORD flags;
+        HANDLE root;
+        DWORD bytes;
+        wchar_t name[MAX_PATH];
+    } info{3, nullptr, (DWORD)(to.size() * sizeof(wchar_t)), {}};   // replace, POSIX
+    to.copy(info.name, MAX_PATH - 1);
+    BOOL ok = SetFileInformationByHandle(h, (FILE_INFO_BY_HANDLE_CLASS)22, &info, sizeof info);   // FileRenameInfoEx
+    CloseHandle(h);
+    return ok ? 0 : first;
+}
+
 // Each call gets a new folder with the held file "held" and a second file "other".
 using Call = DWORD (*)(const wstring& dir);
 
@@ -34,6 +53,7 @@ struct Row {
 static const Row rows[] = {
     {"rename the held file", [](const wstring& d) { return result(MoveFileExW((d + L"\\held").c_str(), (d + L"\\new").c_str(), 0)); }, 0, 32},
     {"rename another file onto it", [](const wstring& d) { return result(MoveFileExW((d + L"\\other").c_str(), (d + L"\\held").c_str(), MOVEFILE_REPLACE_EXISTING)); }, 5, 5},
+    {"rename another file onto it, as Rust does", [](const wstring& d) { return renameAsRust(d + L"\\other", d + L"\\held"); }, 0, 5},
     {"rename its folder", [](const wstring& d) { return result(MoveFileExW(d.c_str(), (d + L"-new").c_str(), 0)); }, 5, 5},
     {"delete it", [](const wstring& d) { return result(DeleteFileW((d + L"\\held").c_str())); }, 0, 32},
     {"delete it, then remove its folder", [](const wstring& d) {

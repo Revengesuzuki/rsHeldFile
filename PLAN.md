@@ -1,6 +1,6 @@
 # rsHeldFile plan
 
-Written 25 December 2026, after a first experiment. Updated the same day after the field test and before versions 0.3.0 and 0.4.0. Final release is due 23 January 2027.
+Written 25 December 2026, after a first experiment. Updated the same day after the field test and before versions 0.3.0 to 0.5.0. Final release is due 23 January 2027.
 
 ## What it does
 
@@ -185,8 +185,39 @@ Windows needed no run of its own for this. The Rust project in `tests/windows_te
 
 Where a rename stays without a test, the report says that the format does not name the folder, and that a path in the error message helps.
 
+## Why fewer blocked renames were seen, 25 December 2026
+
+The crates with most of the 84 uncounted failures ran again, together with new ones: 31 crates under Wine, 95 such failures in 10 of them. All were followed to the file notices. The rule counts nothing when one blocked rename is missing, so a single unrecognised file could hide 20 tests.
+
+| Cause | Where it mattered | What the tool does now |
+|---|---|---|
+| Temp names with a time or process number in hexadecimal digits (`tmp-7e0-2e5d88`) looked like different kinds of file | Most of the 84 | Any word of digits, and a hexadecimal one of three or more characters, is one kind |
+| Six random letters between a prefix and a suffix, as Rust's `tempfile` makes them | One crate | One kind as well |
+| A held temp file gets its final name and stays held, but the tool knew it only by the first name | All 20 on Windows in one project | The hold follows the rename |
+| A line above the reported one makes a file call and unwraps its own error | Two crates | Such a line is left out |
+| `#[cfg(test)]` before a single statement made the rest of the file look like test code | One crate | It only counts before a module, an `impl` or a function |
+
+16 of the 95 are left. Ten failed in only some of the held runs. Three are renames in the tests' own code. In two, files of the same kind keep their name in the plain runs too. In the last one, several threads write one file and another thread's rename worked.
+
+False alarm of 0.4.0: a test printed the name of its data file, and the tool blamed a blocked rename onto a file of that name in another test's folder. The test had failed because a held lock file could not be deleted. A bare name proves nothing now if the run has another file of that name that no blocked rename touched.
+
+Two readers were wrong as well:
+
+- Cargo: tests with the same name in two test programs shared one output, and a result was lost when a child process printed between the name and the result.
+- pytest: a failure message with brackets, such as `assert not [1, 2]`, was read as part of the test's name. The test ended up in "Did not finish".
+
+86 of the new findings were also run alone, one test at a time. All of them failed with error 5 or 32 again, one of them only in one of four tries.
+
+## The last version on Windows, 25 December 2026
+
+One run of 11 minutes: 7 Rust crates from the list above, 3 Go and 2 Python projects known for renaming files. Two gave no answer, one because it has no tests and one because its pytest options need a plugin.
+
+- 287 findings in 10 projects. Every one was compared with the source. No false alarm.
+- Rust's own rename passes with the `shared` holder. Since version 1.85 it asks again with POSIX semantics when the first try gives error 5, and NTFS then replaces a file that is open with shared delete. Wine does not support that. So most error 5 results of Rust crates under Wine do not happen on Windows. The ones that do come from crates that call `MoveFileEx` themselves, or through another crate. `matrix.cpp` measures this, and the README's table has a row for it.
+- The hold that follows a rename was found here. In one project 20 failures were not counted because the tool saw 19 blocked renames in one run.
+- The project names went in and the results came out encrypted. The branch with the script was deleted afterwards.
+
 ## Next
 
-1. Until 20 January: look at the 84 failures with error 5 that were not counted. More of them could be tied if the tool knew why fewer blocked renames were seen.
-2. Run the final version once on a few projects on Windows, not under Wine, before 23 January.
-3. From 21 January: audits and fixes only.
+1. Until 20 January: only what turns up in use. The planned work is done.
+2. From 21 January: audits and fixes only. If the comparison or the holder changes before 23 January, repeat a short Windows run.

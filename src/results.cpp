@@ -1,7 +1,9 @@
 #include "results.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <map>
+#include <set>
 #include <unordered_map>
 
 #include "text.hpp"
@@ -188,9 +190,12 @@ Results readPytest(string_view output) {
             string id;
             if (line.starts_with(string(word) + " ")) {   // summary: "FAILED path::name - message"
                 id = line.substr(word.size() + 1);
-                size_t from = contains(id, "[") ? id.find("] - ") : string::npos;
-                size_t cut = from != string::npos ? from + 1 : id.find(" - ");
-                if (contains(id, "[") && from == string::npos && id.ends_with("]")) cut = string::npos;
+                size_t cut = id.find(" - ");
+                if (id.find('[') < cut) {   // a parameter may contain " - " itself
+                    size_t end = id.find("] - ");
+                    if (end != string::npos) cut = end + 1;
+                    else if (id.ends_with("]")) cut = string::npos;
+                }
                 if (cut != string::npos) id.resize(cut);
             } else if (size_t at = line.find(" " + string(word)); at != string::npos && line.find("::") < at) {   // -v: "path::name PASSED [ 10%]"
                 id = line.substr(0, at);
@@ -257,25 +262,55 @@ Results readTap(string_view output) {
     return b.out;
 }
 
+// Several test programs run one after the other, and a test may start another one. The names in a
+// block belong to the program that prints it.
 Results readCargo(string_view output) {
+    auto starts = [](string_view s) {   // "running 3 tests"
+        if (!s.starts_with("running ")) return false;
+        size_t end = s.find_first_not_of("0123456789", 8);
+        return end != string_view::npos && end > 8 && (s.substr(end) == " test" || s.substr(end) == " tests");
+    };
+    struct Program {
+        std::map<string, string> names;   // as printed, and in the results
+        std::set<string> failed;
+        bool list = false;                // inside the last "failures:"
+        string block;                     // the test whose output is being read
+    };
     Builder b;
-    string block;
+    std::vector<Program> open(1);
     for (const string& line : splitLines(output)) {
-        if (line.starts_with("test ") && !line.starts_with("test result:")) {
-            size_t at = line.rfind(" ... ");
-            if (at == string::npos) continue;
-            string_view word = string_view(line).substr(at + 5);
-            Status s = word.starts_with("ok") ? Status::Pass : word.starts_with("FAILED") ? Status::Fail : word.starts_with("ignored") ? Status::Skip : Status::Started;
-            b.set(b.unique(line.substr(5, at - 5)), s);
+        string_view text = trim(line), rest = line;
+        size_t at = line.rfind(" ... ");
+        if (line.starts_with("test ") && !line.starts_with("test result:") && at != string::npos) {
+            rest = rest.substr(at + 5);
+            Status s = rest.starts_with("ok") ? Status::Pass : rest.starts_with("FAILED") ? Status::Fail : rest.starts_with("ignored") ? Status::Skip : Status::Started;
+            string name = line.substr(5, at - 5), listed = name;
+            for (string_view tail : {" - should panic", " - compile", " - compile fail"})   // left out in the lists
+                if (listed.ends_with(tail)) listed.resize(listed.size() - tail.size());
+            b.set(open.back().names[listed] = b.unique(name), s);
+        }
+        if ((line.starts_with("     Running ") && line.ends_with(")")) || line.starts_with("   Doc-tests ")) {
+            open.assign(1, {});
+        } else if (starts(rest)) {
+            open.emplace_back();
         } else if (line.starts_with("---- ") && line.ends_with(" ----")) {
-            block = line.substr(5, line.size() - 10);
+            string name = line.substr(5, line.size() - 10);
             for (string_view tail : {" stdout", " stderr"})
-                if (block.ends_with(tail)) block.resize(block.size() - tail.size());
-        } else if (line == "failures:" || line.starts_with("test result:")) {
-            block.clear();
-        } else if (!block.empty()) {
-            for (TestResult& t : b.out.tests)
-                if (t.name == block) addLine(t.detail, line);
+                if (name.ends_with(tail)) name.resize(name.size() - tail.size());
+            open.back().block = open.back().names[name];
+        } else if (line == "failures:") {
+            open.back().list = true;
+            open.back().block.clear();
+        } else if (line.starts_with("test result:")) {
+            // What a test prints can stand between its name and its result
+            for (auto& [name, own] : open.back().names)
+                if (!own.empty() && b.at(own).status == Status::Started) b.set(own, open.back().failed.contains(name) ? Status::Fail : Status::Pass);
+            open.pop_back();
+            if (open.empty()) open.emplace_back();
+        } else if (auto p = std::find_if(open.rbegin(), open.rend(), [](const Program& x) { return !x.block.empty(); }); p != open.rend()) {
+            addLine(b.at(p->block).detail, line);
+        } else if (open.back().list) {
+            open.back().failed.emplace(text);
         }
     }
     b.out.format = "cargo";
