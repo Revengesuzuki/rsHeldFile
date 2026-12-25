@@ -236,7 +236,49 @@ What is counted, by reading the source of every changed test:
 - Missed: a test that failed in every held run for that reason and is not a finding.
 - Reader error: the number of tests that passed and failed differs from what the runner itself prints.
 
+### Results so far, 26 December 2026
+
+14 of the 16 were measured: 4 Go, 3 Python, 4 Node and 3 Rust. The second JUnit XML project of Python and the `unittest` one are missing. The numbers are from 0.5.0.
+
+| Pool | Findings | Projects with findings | False alarms |
+|---|---|---|---|
+| Go | 342 | 3 of 4 | 128, all in one project |
+| Python | 51 | 3 of 3 | none |
+| Node | 139 | 1 of 4 | none |
+| Rust | 0 | 0 of 3 | none |
+
+Exceptions to the rules above: one Go project took 62 seconds for a plain run and was kept. One Python project got 75 seconds, one run per holder and a longer limit. One Mocha project ran into the limit of 90 seconds in the held runs, and another did not finish with the `strict` holder. Neither gave a full answer.
+
+The number of tests matched the runner's own total for the Python and Node projects where it was checked. Go and Cargo were not compared yet.
+
+What it showed. Each point has a test that failed before the change:
+
+1. False alarm: Go reports the line that called a test helper. The helper deleted the held file itself, and the tool took it for the project. It now reads the helpers in the test files of that folder and compares their message.
+2. Wrong operation: a Go library words its rename as `replace a b`. The report called it an open or a delete.
+3. Missed in 3 projects: the program could not delete its temp file and said nothing, and the test found the file. This counts now if the output names the file, with the `strict` holder only.
+4. Missed in 2 Rust projects: the test returned its error, so no line was printed. The tool now reads the test function.
+5. Missed in Node: an assertion that quotes an error was taken for the place of the call.
+6. The report showed `duration_ms` as the output of Node tests, and nothing at all for a test that printed nothing.
+
+The earlier runs were computed again with these changes: 7 projects from Windows and 31 crates under Wine. They gave 7 new findings, no finding was lost, and each new one is right by its source.
+
+Still open:
+
+1. pytest: `assert 1 == 0`, where the 1 is the exit code of a result that holds the error, has the same problem as point 5. 13 tests of one project are in "own setup or cleanup" and belong to the findings.
+2. 478 tests of that project fail with the `shared` holder and give no reason. They use SQLite. Wine keeps a deleted file's name until it is closed and Windows does not, so this may be Wine alone. Check it in the next Windows run.
+3. Node: a program that answers "500" for a failed rename stays unexplained, as the README says.
+
+## Failures that come and go
+
+"Failed in some held runs only" said nothing but "Not counted". It now says how many runs failed, shows the output, and explains that a held file and timing are behind it where an error is shown. The last lines of the report count these tests. Whether a longer `--hold` makes them steady has not been tried.
+
+## What is left on the spike branch
+
+Nothing that main needs. `matrix.cpp` lives in `tests` in a newer form. `holder.cpp`, `writer.cpp`, `trial.py` and `spike.yml` are the first experiment, and its numbers are in this file. The branch stays because the owner asked for it.
+
 ## Next
 
-1. Until 20 January: only what turns up in use. The planned work is done.
-2. From 21 January: audits and fixes only. If the comparison or the holder changes before 23 January, repeat a short Windows run.
+1. Finish the measurement: one more Python project with JUnit XML, one with `unittest`, and the open points above.
+2. Version 0.6.0: pull request, Windows tests, package.
+3. Try the GitHub Action from a clean workflow with that version, together with the package from the release page. This run can also answer the question about SQLite.
+4. From 21 January: audits and fixes only. If the comparison or the holder changes before 23 January, repeat a short Windows run.

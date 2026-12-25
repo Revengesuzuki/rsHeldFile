@@ -1,0 +1,71 @@
+# Changelog
+
+Dates are the release dates. Every version runs on 64-bit Windows only.
+
+## 0.6.0 (unreleased)
+
+### Changed
+
+- "Failed in some held runs only" says how many runs failed, what the test printed and what that means. The last lines of the report count these tests too.
+- A temp file that the program could not delete, and did not say so, counts if the test's output names it.
+- A Rust test that returns its error counts if the test does not rename or delete files itself.
+- The report shows the message of a failed Node test instead of its duration, and says when a test printed nothing.
+
+### Fixed
+
+- Go: a helper of the tests that deletes files was taken for the project.
+- Go: `replace a b` in an error is a rename, not an open or a delete.
+- Node: an assertion that quotes a file error was taken for the place of the call.
+
+## 0.5.0 (25 December 2026)
+
+### Changed
+
+- Temp files with a hexadecimal number or six random letters in their name are recognised as one kind.
+- A held file that gets a new name is still known to be held. Before, one such file could hide all error 5 failures of a run.
+- A file call above the reported Rust line no longer counts when it handles its own error.
+
+### Fixed
+
+- A test whose output only gave a file name could be blamed on a file of the same name in another test's folder.
+- Cargo: two test programs with a test of the same name shared one output, and results were lost when a child process printed in between.
+- pytest: a failure message that ends in a bracket put the test in "Did not finish".
+
+## 0.4.0 (25 December 2026)
+
+### Changed
+
+- Rust's error 5 also counts when some files of the same kind keep their name in the plain runs. Those are taken off first.
+- Hidden renames are tied to tests in JUnit XML from Go and pytest. For TAP, Cargo and JUnit XML the report says when it cannot tell which folder a test uses.
+
+### Fixed
+
+- A Rust test that makes its own file call over several lines was counted as the project's failure.
+- What a Mocha test prints went to the test before it.
+- A temp folder left behind by a killed run stopped a later one.
+
+## 0.3.0 (25 December 2026)
+
+### Added
+
+- The report says how many files each `--skip` left out, or that it matched none.
+- `--keep` saves the time of each hold.
+
+### Fixed
+
+- Hidden renames were often tied to another test that used the same file name.
+- Rust's error 32 without a file name counted when a helper of the tests had caused it.
+- When several held files fit an error, the report shows the one with the closest path.
+
+## 0.2.0 (25 December 2026)
+
+### Added
+
+- A rename that did not happen because of a held file counts, even if the program hides the error.
+- Rust's error 5, which names no file, counts when a rename onto a held file was blocked.
+- `--skip <name>` leaves files or folders alone, `--watch <folder>` adds a folder.
+- Tests without a shown cause name a held file to look at, when there is one.
+
+## 0.1.0 (25 December 2026)
+
+First version. It reads the output of Go, pytest, TAP, Cargo and JUnit XML, and compares the exit code of any other command.

@@ -57,7 +57,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: Revengesuzuki/rsHeldFile@v0.5.0
+      - uses: Revengesuzuki/rsHeldFile@v0.6.0
         with:
           command: go test -v ./...
 ```
@@ -87,13 +87,14 @@ New files are held in the project folder and in a new temp folder that the tests
 
 The tests run twice as usual, then twice with each kind of holder. A test is listed under "FAILS ONLY WHILE A FILE IS HELD" if it passes in every plain run, fails in every run of one holder, and one of these is true:
 
-- Its output shows error 5, 32, 33 or 145 for a file that was held.
+- Its output shows error 5, 32, 33 or 145 for a file that was held, and the call is not the test's own setup or cleanup.
 - Its output shows no file, but a rename that happens in the plain runs did not happen because a held file was in the way. The file must be this test's own: it is in the test's temp folder, or the output gives its path or the path of its folder. The name alone is enough only if no other file of that name was left alone in the run.
-- It is a Rust test that shows error 32, 33 or 5. Rust does not name the file, so the tool reads the source line that reported the error. If the test made the file call itself, it does not count. Error 5 has many causes, so it also needs a blocked rename for each test that shows it.
+- Its output names a temp file that was held, and the plain runs always delete or rename files of that kind. The program could not delete it and did not say so. Only the `strict` holder can cause this.
+- It is a Rust test that shows error 32, 33 or 5. Rust does not name the file, so the tool reads the source line that reported the error, or the whole test function if the test returned the error. If the test made the file call itself, it does not count. Error 5 has many causes, so it also needs a blocked rename for each test that shows it.
 
 Then one more plain run checks that the test still passes.
 
-Tests that changed for another reason, or for one the output does not show, are in lists of their own. They do not change the exit code to 1.
+Tests that changed for another reason, or for one the output does not show, are in lists of their own. So are tests that failed in only some of the held runs. The report shows the held file for those too, if there is one, but they do not change the exit code to 1.
 
 | Exit code | Meaning |
 |---|---|
@@ -119,7 +120,7 @@ Only the first row was drawn at random. The other projects were picked because t
 - Tests often rewrite a file they created a moment earlier, so they meet a held file far more often than your users do.
 - After three similar file names in quick succession the tool lets the next ones pass, so that a program that retries with new names can succeed. The report counts them as "let through".
 - A program can be faster than the tool. The report counts files that were gone too soon as "missed".
-- When a program hides the error of a delete, or of a move into another folder, the tool cannot tell. Such a test is listed under "Changed, cause not shown".
+- When a program hides the error of a delete, the tool finds out only if the test's output names the file that stayed. It never finds out about a hidden move into another folder. Such tests are listed under "Changed, cause not shown".
 - Node, Cargo and most JUnit XML files do not say which folder a test uses. A hidden rename is tied to such a test only if its error message contains the path. With Mocha, printing the path in the test is enough.
 - If a helper in your tests renames or deletes files, a failure can land in the wrong list.
 - Tests run up to seven times. Whatever they do outside their temp folder happens seven times too.
