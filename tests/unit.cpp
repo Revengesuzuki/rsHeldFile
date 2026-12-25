@@ -258,6 +258,23 @@ static void evidence() {
     e = findEvidence("    testing.go:1369: TempDir RemoveAll cleanup: unlinkat C:\\Temp\\r1\\TestSave1\\001\\data.db: The process cannot access the file because it is being used by another process.\n", held, src);
     CHECK(e && e.origin == Origin::Test);
 
+    // The line that Go reports calls a helper of the tests, and the helper deletes files itself
+    std::filesystem::create_directories(dir / "kv");
+    std::ofstream(dir / "kv" / "kv.go") << "package kv\n\nfunc Drop(p string) error {\n\tif err := os.Remove(p); err != nil {\n\t\treturn fmt.Errorf(\"drop: %w\", err)\n\t}\n\treturn nil\n}\n";
+    std::ofstream(dir / "kv" / "kv_test.go") << "package kv\n\nfunc TestDrop(t *testing.T) {\n\ts := open(t)\n\tcheck(t, s)\n\tcheck(t, s)\n\tif err := Drop(s.path); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n";
+    auto dropped = [&](const char* helper, const char* message) {
+        std::ofstream(dir / "kv" / "helper_test.go") << "package kv\n\nfunc open(t *testing.T) *Store {\n\tt.Helper()\n" << helper << "\treturn New(p)\n}\n";
+        Sources fresh(dir.string());
+        return findEvidence(string("    kv_test.go:8: ") + message + "remove C:\\Temp\\r1\\TestSave1\\001\\data.db: The process cannot access the file because it is being used by another process.\n", held, fresh).countsAsFinding();
+    };
+    const char* wrapped = "\tif err := os.RemoveAll(p); err != nil {\n\t\tt.Fatalf(\"clean up: %s\", err)\n\t}\n";
+    CHECK(!dropped(wrapped, "clean up: ") && dropped(wrapped, "drop: ") && dropped(wrapped, ""));
+    CHECK(!dropped("\tif err := os.RemoveAll(p); err != nil {\n\t\tt.Fatal(err)\n\t}\n", "") && dropped("\tif err := os.RemoveAll(p); err != nil {\n\t\tt.Fatal(err)\n\t}\n", "drop: "));
+    CHECK(dropped("\tdefer os.RemoveAll(p)\n\t_ = os.Remove(q)\n", ""));
+    // "replace a b" is how a library may word its rename
+    e = findEvidence("    kv_test.go:8: open store: replace C:\\Temp\\r1\\TestSave1\\001\\data.db C:\\x: Access is denied.\n", held, src);
+    CHECK(e.operation == "rename");
+
     // "remove" is not "move", and a helper file outside *_test.go is read as well
     std::ofstream(dir / "helpers.go") << "package store\n\nfunc check(t *testing.T, err error) {\n\tif err != nil {\n\t\tt.Fatalf(\"err: %v\", err)\n\t}\n}\n";
     Sources src2(dir.string());
@@ -334,6 +351,20 @@ C:\Python312\Lib\shutil.py:666: PermissionError
 )", held, src);
     CHECK(e.operation == "delete" && e.origin == Origin::Test);
 
+    std::filesystem::create_directories(dir / "tests");
+    // a Rust test that returns its error: no line is printed, so the whole test function is read
+    std::ofstream(dir / "tests" / "returns.rs") << "#[test]\nfn stores() -> R {\n    fs::write(&p, b\"x\")?;\n    store.put(&p)?;\n    Ok(())\n}\n\n#[test]\nfn moves() -> R {\n    fs::rename(&p, &q)?;\n    store.put(&p)?;\n    Ok(())\n}\n";
+    Sources returns(dir.string());
+    const string plain32 = "Error: Os { code: 32, kind: Uncategorized, message: \"used by another process\" }\n";
+    CHECK(findEvidence(plain32, {}, returns, "stores").countsAsFinding() && !findEvidence(plain32, {}, returns, "moves").countsAsFinding());
+    CHECK(!findEvidence(plain32, {}, returns, "elsewhere").countsAsFinding() && !findEvidence(plain32, {}, returns).countsAsFinding());
+    const string plain5 = "Error: IOError(Os { code: 5, kind: PermissionDenied, message: \"Access is denied.\" })\n";
+    CHECK(findEvidence(plain5, {}, returns, "stores").origin == Origin::Project && !findEvidence(plain5, {}, returns, "moves"));
+
+    // An assertion that prints an error object: its place says nothing about the call
+    e = findEvidence("  expected [Error: EPERM: operation not permitted, rename 'C:\\Temp\\r1\\TestSave1\\001\\data.db' -> 'b'] to be falsy\n      at Context.<anonymous> (test/expect.js:96:13)\n", {"C:\\Temp\\r1\\TestSave1\\001\\data.db"}, src);
+    CHECK(e.countsAsFinding() && e.origin == Origin::Unknown);
+
     // Node: file URLs and the deepest frame first
     held = {"D:\\w\\test.db"};
     e = findEvidence(R"(      error: "EPERM: operation not permitted, rename 'D:\\w\\test.db~' -> 'D:\\w\\test.db'"
@@ -364,6 +395,9 @@ static Run run(const string& holder, std::vector<TestResult> tests, int held = 1
 }
 
 static void comparing() {
+    // Node's details start with the time and the kind of the test
+    CHECK(bestHint("  ---\n  duration_ms: 8.1\n  type: 'test'\n  location: 'C:\\a.cjs:66:3'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    \n    true !== false\n    \n  code: 'ERR_ASSERTION'\n") == "Expected values to be strictly equal: true !== false");
+    CHECK(bestHint("  ---\n  duration_ms: 8.1\n  failureType: 'testCodeFailure'\n  error: 'removal failed'\n  code: 'X'\n") == "removal failed");
     Sources src("does-not-exist");
     const string bad = "  Error: EBUSY: resource busy or locked, rename 'C:\\t\\one\\two\\a.dat' -> 'b'\n";
     const Status P = Status::Pass, F = Status::Fail;
@@ -376,6 +410,16 @@ static void comparing() {
     CHECK(v.findings.size() == 2 && v.findings[0].test == "a" && v.findings[1].test == "p/x");
     CHECK(v.unclear.size() == 1 && v.unclear[0].test == "b");
     CHECK(v.unsteady.size() == 1 && v.unsteady[0].test == "c");
+    string text = report({}, plain, v);
+    CHECK(contains(text, "  c\n    failed in  1 of 2 runs\n") && contains(text, "that file made it fail"));
+    CHECK(contains(text, "2 of 5 steady tests failed only while a file was held.\n1 more failed in some held runs and passed in others.\n"));
+    // what such a test printed is shown, and a test that printed nothing says so
+    std::vector<Run> now = {run("strict", {{"a", F, ""}, {"b", F, "expected 1, got 2"}}), run("strict", {{"a", F, ""}, {"b", P, ""}})};
+    text = report({}, plain, compare({run("", {{"a", P, ""}, {"b", P, ""}})}, now, src));
+    CHECK(contains(text, "output     expected 1, got 2\n") && contains(text, "  a\n    holder     strict\n    output     none for this test\n"));
+    Verdict none = v;
+    none.findings.clear();
+    CHECK(contains(report({}, plain, none), "No failure was tied to a held file in every run in 5 steady tests."));
     CHECK(v.exitCode() == 1);
 
     // a mess left behind is not a finding
@@ -645,6 +689,28 @@ static void hidden() {
     CHECK(rust("fn help(p: &Path) -> R {\n    fs::remove_file(p)?;\n}", {"one"}).unclear.size() == 1);
     CHECK(rust("fn help(p: &Path) -> R {\n    fs::rename(p, q)?;\n}", {"one"}).findings.empty());
     CHECK(rust("#[test]\nfn b() -> R {\n    fs::rename(p, q)?;\n}", {}).findings.size() == 1);
+
+    // the program hides that it could not delete its temp file, and the test finds the file
+    auto left = [&](const char* holder, const char* text, bool stays, const char* body) {
+        std::ofstream(dir / "src" / "left_test.go") << "package a\n\nfunc TestLeft(t *testing.T) {\n" << body << "\tSave(p)\n}\n";
+        Run before = run("", {{"pkg TestLeft", P, ""}}, {}), now = run(holder, {{"pkg TestLeft", F, text}}, {});
+        before.record.events = {{E::Added, 5, "C:\\t\\1\\x\\.state-3511", {}}};
+        if (!stays) before.record.events.push_back({E::Removed, 6, "C:\\t\\1\\x\\.state-3511", {}});
+        now.record.events = {{E::Added, 5, "C:\\t\\3\\x\\.state-97", {}}, {E::Removed, 300, "C:\\t\\3\\x\\.state-97", {}}};
+        now.record.holds = {{"C:\\t\\3\\x\\.state-97", 5, 205}};
+        now.heldPaths = {"C:\\t\\3\\x\\.state-97"};
+        now.held = 1;
+        now.record.allowDelete = now.holder == "shared";
+        Sources fresh(dir.string());
+        Verdict r = compare({before}, {now}, fresh);
+        CHECK(r.findings.empty() || contains(report({}, {before}, r), "a delete did not happen, strict holder\n    held file  C:\\t\\3\\x\\.state-97\n"));
+        return r.findings.size() == 1;
+    };
+    CHECK(left("strict", "temp file leaked: [- .state-97 - a.json]", false, ""));
+    CHECK(!left("shared", "temp file leaked: [- .state-97 - a.json]", false, ""));   // this holder lets it delete
+    CHECK(!left("strict", "temp file leaked", false, "") && !left("strict", "found .state-98", false, ""));
+    CHECK(!left("strict", "temp file leaked: [- .state-97 - a.json]", true, ""));   // stays in the plain runs too
+    CHECK(!left("strict", "temp file leaked: [- .state-97 - a.json]", false, "\tos.Remove(q)\n"));   // the test may have done it
 
     // in a file with code and tests, only what is compiled for tests alone can be such a helper
     auto inCode = [&](const string& code) {
