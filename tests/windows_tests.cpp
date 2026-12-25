@@ -194,7 +194,7 @@ static void languages() {
               "        let old = fs::read_to_string(\"runs.txt\").unwrap_or_default();\n"
               "        fs::write(\"runs.txt\", old.clone() + \"x\").unwrap();\n"
               "        if old.len() == 2 || old.len() == 3 {\n"
-              "            let folder = std::env::temp_dir();\n"
+              "            let folder = std::env::current_dir().unwrap();\n"
               "\n"
               "            load(&folder).unwrap();\n"
               "        }\n"
@@ -208,7 +208,8 @@ static void languages() {
         fs::remove(p / "runs.txt");
         a = call(L"run --holder shared --dir \"" + p.wstring() + L"\" ", L"cargo test -- --exact tests::denied tests::publishing");
         CHECK(a.code == 0);
-        CHECK(count(section(a.text, "Changed, cause not shown"), "  tests::denied\n") == 1);
+        std::string denied = section(a.text, "Changed, cause not shown");
+        CHECK(count(denied, "  tests::denied\n") == 1 && count(denied, "code: 5") == 1);
     }
 }
 
