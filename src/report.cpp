@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdarg>
 #include <cstdio>
+#include <set>
 
 #include "text.hpp"
 
@@ -158,7 +159,9 @@ string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {
         out += "NOT TESTED: no test passed in every plain run.\n";
         if (!runs.empty()) out += lastLines(runs[0], "The first plain run");
     } else if (!v.findings.empty()) {
-        out += plural(v.findings.size(), "failure") + " out of " + plural(v.stable, "steady test") + " appeared only while a file was held.\n";
+        std::set<string> tests;   // one test may be listed for both holders
+        for (const Change& c : v.findings) tests.insert(c.test);
+        out += std::to_string(tests.size()) + " of " + plural(v.stable, "steady test") + " failed only while a file was held.\n";
     } else if (v.exitCode() == 2) {
         out += "No full answer. See above for what was not tested.\n";
     } else {
