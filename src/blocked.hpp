@@ -36,6 +36,9 @@ struct Record {
     bool allowDelete = false;
 };
 
+// A file that is held under its first name stays held when it gets another one. Adds those holds.
+void followRenames(Record& r);
+
 std::vector<BlockedRename> blockedRenames(const std::vector<const Record*>& plain, const Record& held);
 
 // The same name for files that differ only in a number or a random part, as temp files do.

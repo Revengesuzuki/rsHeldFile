@@ -161,6 +161,11 @@ bool containsAny(string_view s, const std::vector<string_view>& parts) {
     return std::any_of(parts.begin(), parts.end(), [&](string_view p) { return contains(s, p); });
 }
 
+// Rust: the error of this line ends here and is not passed on.
+bool handlesError(string_view line) {
+    return containsAny(lower(line), {"let _ =", ".ok()", ".unwrap()", ".expect("});
+}
+
 // Does the source line itself make this kind of file call? Any kind counts when the file is not known.
 bool callsFiles(const std::vector<string>& code, const Evidence& e) {
     bool any = e.heldPath.empty();
@@ -356,8 +361,15 @@ std::vector<std::vector<string>> Sources::around(string_view path, int line) {
     for (auto& lines : out) {
         lines.resize(std::min(lines.size(), (size_t)std::max(line, 0)));
         if (lines.empty()) continue;
-        size_t from = lines.size() - std::min<size_t>(lines.size(), 3);
-        if (path.ends_with(".rs")) from = std::min(from, statementStart(lines, lines.size() - 1));
+        size_t top = lines.size() - std::min<size_t>(lines.size(), 3), from = top;
+        if (path.ends_with(".rs")) {
+            from = statementStart(lines, lines.size() - 1);
+            while (from > top) {   // the statements above, unless they deal with their own error
+                size_t start = statementStart(lines, from - 1);
+                if (std::any_of(lines.begin() + start, lines.begin() + from, [](const string& l) { return handlesError(l); })) lines.erase(lines.begin() + start, lines.begin() + from);
+                from = start;
+            }
+        }
         lines.erase(lines.begin(), lines.begin() + from);
     }
     return out;
@@ -366,18 +378,24 @@ std::vector<std::vector<string>> Sources::around(string_view path, int line) {
 bool Sources::hasFileHelper(string_view path) {
     for (const auto& lines : files(path)) {
         bool tests = isTestFile(path), marked = false, helper = true;
+        bool onlyNext = false, onlyThis = false;   // #[cfg(test)] stood before the next item, or before this function
         for (const string& line : lines) {
             string l = lower(trim(line));
-            if (l.starts_with("//")) continue;
+            if (l.empty() || l.starts_with("//")) continue;
             if (l.starts_with("#[cfg(") && contains(l, "test")) {
-                tests = true;
+                onlyNext = true;
             } else if (l.starts_with("#[")) {
                 marked = marked || contains(l, "test");
             } else if (contains(" " + l, " fn ")) {
                 helper = !marked;
                 marked = false;
+                onlyThis = onlyNext;
+                onlyNext = false;
+            } else if (onlyNext) {   // a module or an impl; a single statement says nothing
+                tests = tests || (l.ends_with("{") && (contains(" " + l, " mod ") || contains(" " + l, " impl")));
+                onlyNext = false;
             }
-            if (!tests || !helper || containsAny(l, {"let _ =", ".ok()", ".unwrap()", ".expect("})) continue;   // does not pass it on
+            if ((!tests && !onlyThis) || !helper || handlesError(l)) continue;
             if (containsAny(l, ::renames) || containsAny(l, deletes) || contains(l, ".persist(")) return true;
         }
     }

@@ -54,6 +54,19 @@ public:
         return (t && named(normalPath(file), *t)) || mentioned(normalPath(file.substr(0, file.rfind('\\'))), test);
     }
 
+    // Is there another file with this name in the run, which no blocked rename has to do with?
+    bool elsewhere(const string& name, const std::vector<BlockedRename>& blocked) {
+        auto [it, fresh] = others.try_emplace(name);
+        if (!fresh) return it->second;
+        std::set<string> all;
+        for (const FileEvent& e : run.record.events) {
+            string p = normalPath(e.kind == FileEvent::Renamed ? e.to : e.path);
+            if (e.kind != FileEvent::Removed && !e.folder && baseName(p) == name) all.insert(p.substr(0, p.rfind('\\')));
+        }
+        for (const BlockedRename& b : blocked) all.erase(normalPath(b.path.substr(0, b.path.rfind('\\'))));
+        return it->second = !all.empty();
+    }
+
 private:
     // Go and pytest name a test's temp folder after the test and add a number: "TestSave123",
     // "TestSaveweb7" for "TestSave/web", and "test_save_a_0" for "test_save[a]".
@@ -113,6 +126,7 @@ private:
     const Run& run;
     std::vector<std::pair<string, string>> texts;       // test, output
     std::map<string, std::set<string>> users, mentions;   // folder name or folder, tests
+    std::map<string, bool> others;                        // file name, answer of elsewhere
 };
 
 // The output shows no error, so look for a rename that did not happen and belongs to this test:
@@ -128,7 +142,10 @@ Tie renameOf(const string& test, const string& detail, const std::vector<Blocked
         Naming naming = folders.ownedBy(b.path, test) ? Naming::Exact : Naming::No;
         std::vector<string> names = {b.path, b.blocker};
         for (const string& t : b.targets) names.push_back(b.path.substr(0, b.path.rfind('\\') + 1) + t);
-        for (size_t i = 0; i < names.size() && naming != Naming::Exact; i++) naming = std::max(naming, namesFile(detail, names[i]));
+        for (size_t i = 0; i < names.size() && naming != Naming::Exact; i++) {
+            Naming n = namesFile(detail, names[i]);
+            if (n != Naming::Loose || !folders.elsewhere(baseName(normalPath(names[i])), blocked)) naming = std::max(naming, n);
+        }
         if (naming == Naming::No) continue;
         Tie t{&b, naming == Naming::Loose};
         auto worth = [](const Tie& x) { return x.rename->sure + !x.loose * 2; };
