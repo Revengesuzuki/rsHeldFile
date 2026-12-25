@@ -25,7 +25,9 @@ def trial(n, line):
     # kind | repo | folder | setup | command
     kind, repo, sub, setup, cmd = [x.strip() for x in line.split("|")]
     src = f"{ROOT}\\{n}"
-    c, t = sh(["git", "clone", "-q", "--depth", "1", "https://github.com/" + repo, src], ROOT)
+    name, _, rev = repo.partition("@")
+    c, t = sh(["git", "clone", "-q", *([] if rev else ["--depth", "1"]), "https://github.com/" + name, src], ROOT)
+    if not c and rev: c, t = sh(["git", "checkout", "-q", rev], src)
     if c: return [f"{repo}: clone failed {t[-200:]}"]
     cwd = os.path.join(src, sub)
     if setup:
