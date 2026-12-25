@@ -75,19 +75,36 @@ string heldPathIn(string_view line, const std::vector<string>& held, bool fullOn
         if (namesPath(text, p)) return path;
     }
     if (fullOnly) return {};
-    for (const string& path : held) {
-        string p = normalPath(path);
+    auto named = [&](const string& p) {
         size_t cut = p.rfind('\\');
         string name = p.substr(cut + 1);
-        if ((contains(name, ".") && name.size() >= 3 && namesPath(text, name)) || namesPath(text, "\\" + name)) return path;
+        if ((contains(name, ".") && name.size() >= 3 && namesPath(text, name)) || namesPath(text, "\\" + name)) return true;
         // a relative path, such as test/1
         for (size_t at = p.rfind('\\', cut - 1), n = 0; n < 8 && at != string::npos && at > 2; at = p.rfind('\\', at - 1), n++)
-            if (namesPath(text, string_view(p).substr(at + 1))) return path;
+            if (namesPath(text, string_view(p).substr(at + 1))) return true;
         // parents, but not the drive or the first folders on it
         for (int i = 0; i < 6 && (cut = p.rfind('\\', cut)) != string::npos && std::count(p.begin(), p.begin() + cut, '\\') >= 3; i++, cut--)
-            if (namesPath(text, string_view(p).substr(0, cut))) return path;
+            if (namesPath(text, string_view(p).substr(0, cut))) return true;
+        return false;
+    };
+    // Several tests may have a file with this name. Take the one whose folders fit the line best.
+    string best;
+    size_t most = 0;
+    for (const string& path : held) {
+        string p = normalPath(path);
+        if (!named(p)) continue;
+        size_t fit = 1;
+        for (size_t at = 0; p.size() > 3 && (at = text.find(p.substr(0, 3), at)) != string::npos; at++) {
+            size_t n = 0;
+            while (n < p.size() && at + n < text.size() && p[n] == text[at + n]) n++;
+            fit = std::max(fit, n);
+        }
+        if (fit > most) {
+            most = fit;
+            best = path;
+        }
     }
-    return {};
+    return best;
 }
 
 // Paths often contain words like "test_remove_dir", so they are left out before looking for the verb.
@@ -111,6 +128,7 @@ string operationIn(string_view line) {
 bool isTestFile(string_view path) {
     string p = normalPath(path), name = baseName(p);
     if (contains(name, "_test.") || contains(name, ".test.") || contains(name, ".spec.") || name.starts_with("test_") || name.starts_with("conftest")) return true;
+    if (name == "tests.rs" || name == "test.rs") return true;
     for (string_view dir : {"test\\", "tests\\", "__tests__\\", "spec\\"})
         if (p.starts_with(dir) || contains(p, "\\" + string(dir))) return true;
     return false;
@@ -135,18 +153,22 @@ std::optional<Place> placeIn(string_view line, std::initializer_list<string_view
 
 string placeText(const Place& p) { return p.path + ":" + std::to_string(p.line); }
 
+const std::vector<string_view> renames = {"os.rename(", "os.replace(", "fs::rename(", "shutil.move("};
+const std::vector<string_view> deletes = {"os.remove(", "os.removeall(", "fs::remove_file(", "fs::remove_dir", "fs::remove(", "fs::remove_all(", "os.unlink(", "shutil.rmtree("};
+const std::vector<string_view> others = {"fs::", " file::", "openoptions", ".persist(", "os.open", "os.create", "os.writefile("};
+
+bool containsAny(string_view s, const std::vector<string_view>& parts) {
+    return std::any_of(parts.begin(), parts.end(), [&](string_view p) { return contains(s, p); });
+}
+
 // Does the source line itself make this kind of file call? Any kind counts when the file is not known.
 bool callsFiles(const std::vector<string>& code, const Evidence& e) {
-    static const std::vector<string_view> renames = {"os.rename(", "os.replace(", "fs::rename(", "shutil.move("};
-    static const std::vector<string_view> deletes = {"os.remove(", "os.removeall(", "fs::remove_file(", "fs::remove_dir", "fs::remove(", "fs::remove_all(", "os.unlink(", "shutil.rmtree("};
-    static const std::vector<string_view> others = {"fs::", " file::", "openoptions", ".persist(", "os.open", "os.create", "os.writefile("};
     bool any = e.heldPath.empty();
     for (const string& line : code) {
         string l = lower(line);
         for (const auto* list : {&renames, &deletes, &others})
             if (any || (list != &others && (e.operation == "file access" || (list == &renames) == (e.operation == "rename"))))
-                for (string_view call : *list)
-                    if (contains(l, call)) return true;
+                if (containsAny(l, *list)) return true;
     }
     return false;
 }
@@ -164,6 +186,7 @@ bool originFromReport(Evidence& e, string_view line, Sources& sources, std::init
     if (found.empty()) return false;
     bool own = std::any_of(found.begin(), found.end(), [&](auto& code) { return callsFiles(code, e); });
     decide(e, own ? Origin::Test : Origin::Project, *place);
+    if (!own && e.heldPath.empty() && sources.hasFileHelper(place->path)) e.origin = Origin::Unknown;
     return true;
 }
 
@@ -293,28 +316,82 @@ void Sources::index() {
             if (name == ".git" || name == "node_modules" || it->is_symlink(ec)) it.disable_recursion_pending();
             continue;
         }
-        if (name.ends_with(".go") || name.ends_with(".rs")) {
+        if (name.ends_with(".go") || name.ends_with(".rs") || name.ends_with(".py")) {
             auto full = it->path().u8string();
             byName.emplace(name, string(full.begin(), full.end()));
         }
     }
 }
 
-std::vector<std::vector<string>> Sources::around(string_view path, int first, int last) {
+std::vector<string> readLines(const string& path) {
+    std::ifstream in(fs::path(std::u8string(path.begin(), path.end())));
+    std::vector<string> lines;
+    for (string line; std::getline(in, line);) lines.push_back(line);
+    return lines;
+}
+
+std::vector<std::vector<string>> Sources::files(string_view path) {
     if (!indexed) index();
     std::vector<std::vector<string>> out;
     string wanted = normalPath(path);
     auto [a, b] = byName.equal_range(baseName(wanted));
-    for (; a != b; ++a) {
-        if (!normalPath(a->second).ends_with(wanted)) continue;
-        std::ifstream in(fs::path(std::u8string(a->second.begin(), a->second.end())));
-        std::vector<string> lines;
-        string line;
-        for (int n = 1; n <= last && std::getline(in, line); n++)
-            if (n >= first) lines.push_back(line);
-        out.push_back(std::move(lines));
+    for (; a != b; ++a)
+        if (normalPath(a->second).ends_with(wanted)) out.push_back(readLines(a->second));
+    return out;
+}
+
+std::vector<std::vector<string>> Sources::around(string_view path, int first, int last) {
+    auto out = files(path);
+    for (auto& lines : out) {
+        lines.resize(std::min(lines.size(), (size_t)std::max(last, 0)));
+        lines.erase(lines.begin(), lines.begin() + std::min(lines.size(), (size_t)std::max(first - 1, 0)));
     }
     return out;
+}
+
+bool Sources::hasFileHelper(string_view path) {
+    for (const auto& lines : files(path)) {
+        bool tests = isTestFile(path), marked = false, helper = true;
+        for (const string& line : lines) {
+            string l = lower(trim(line));
+            if (l.starts_with("//")) continue;
+            if (l.starts_with("#[cfg(") && contains(l, "test")) {
+                tests = true;
+            } else if (l.starts_with("#[")) {
+                marked = marked || contains(l, "test");
+            } else if (contains(" " + l, " fn ")) {
+                helper = !marked;
+                marked = false;
+            }
+            if (!tests || !helper || containsAny(l, {"let _ =", ".ok()", ".unwrap()", ".expect("})) continue;   // does not pass it on
+            if (containsAny(l, ::renames) || containsAny(l, deletes) || contains(l, ".persist(")) return true;
+        }
+    }
+    return false;
+}
+
+bool Sources::testRenames(const string& name) {
+    if (!indexed) index();
+    if (auto known = renames.find(name); known != renames.end()) return known->second;
+    bool& found = renames[name];
+    for (auto& [file, path] : byName) {
+        if (!file.ends_with(".rs") && !isTestFile(path)) continue;
+        size_t inside = string::npos;   // indent of the function, while we are in it
+        for (const string& line : readLines(path)) {
+            string l = lower(line);
+            size_t indent = l.find_first_not_of(" \t");
+            if (indent == string::npos) continue;
+            for (string_view word : {"func ", "def ", "fn "}) {
+                size_t at = l.find(word);
+                if (at == string::npos || (at > 0 && isWord(l[at - 1])) || l.find('(', at) == string::npos) continue;
+                if (l.substr(at + word.size()).starts_with(name + "(")) inside = indent;
+                else if (inside != string::npos && indent <= inside) inside = string::npos;
+                break;
+            }
+            if (inside != string::npos && (containsAny(l, ::renames) || contains(l, ".rename(") || contains(l, ".persist("))) return found = true;
+        }
+    }
+    return false;
 }
 
 string namedIn(string_view text, const std::vector<string>& paths, const std::vector<string>& roots) {
@@ -328,6 +405,31 @@ string namedIn(string_view text, const std::vector<string>& paths, const std::ve
         if (string p = heldPathIn(l, paths, false); !p.empty()) return p;
     }
     return {};
+}
+
+Naming namesFile(string_view text, const string& path) {
+    string p = normalPath(path), name = baseName(p);
+    if (name.size() < 3) return Naming::No;
+    Naming best = Naming::No;
+    int left = 300;
+    for (const string& line : splitLines(text)) {
+        if (left-- == 0) break;
+        string l = normalPath(line);
+        for (size_t at = 0; (at = l.find(name, at)) != string::npos; at++) {
+            size_t end = at + name.size();
+            if (!namesPath(l.substr(at ? at - 1 : 0, end + 2 - (at ? at - 1 : 0)), name)) continue;
+            size_t from = at;   // back to the start of the path
+            while (from > 0 && !contains(" \t'\"()[]{}<>|,;=", string_view(l).substr(from - 1, 1)) && (l[from - 1] != ':' || l[from] == '\\')) from--;
+            string whole = l.substr(from, end - from);
+            while (whole.starts_with(".\\")) whole.erase(0, 2);
+            if (whole == name) {
+                if (best == Naming::No && contains(name, ".")) best = Naming::Loose;
+            } else if (p.ends_with(whole) && (p.size() == whole.size() || whole[0] == '\\' || contains("\\ ", string_view(p).substr(p.size() - whole.size() - 1, 1)))) {
+                return Naming::Exact;
+            }
+        }
+    }
+    return best;
 }
 
 Evidence findEvidence(string_view detail, const std::vector<string>& held, Sources& sources) {

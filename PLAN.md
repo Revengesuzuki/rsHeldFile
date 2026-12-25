@@ -1,6 +1,6 @@
 # rsHeldFile plan
 
-Written 25 December 2026, after a first experiment. Updated the same day after the field test. Final release is due 23 January 2027.
+Written 25 December 2026, after a first experiment. Updated the same day after the field test and again before version 0.3.0. Final release is due 23 January 2027.
 
 ## What it does
 
@@ -128,7 +128,39 @@ The first three were run again under Wine with the new version, the others on th
 - `matrix.cpp` from the first experiment lives in `tests` and checks the README's table on every Windows run. The `spike` branch stays, as the owner asked.
 - A blocked rename counts only if every file of that kind was renamed in every plain run, the held file overlaps with it in time, and no later rename of the same kind worked in that folder.
 
+## False alarms in the two new rules, 25 December 2026
+
+45 projects that rename files (23 Go, 15 Rust, 4 Node, 3 Python) ran under Wine with version 0.2.0 or a build close to it. Their test programs were built on Linux. Changed rules were tried on the saved output of the same runs. No Windows minutes were spent on this.
+
+| Rule | Version 0.2.0 | Version 0.3.0 |
+|---|---|---|
+| Hidden rename | 38 findings, 31 of them with a rename of another test | 50 findings, each with a file of its own test |
+| Rust's error 32 without a file name | 48 findings, 3 caused by a helper in the test file | 45 findings, no false alarm |
+| Rust's error 5 without a file name | 17 findings in one project, all right | the same 17 |
+
+Most of the 31 tests had a blocked rename of their own, so the verdict was right and the file was wrong. Every finding of the two Rust rules was compared with the source line it names.
+
+What was wrong, and the rule now:
+
+1. The output named a file such as `000003.dat`, and a test in another folder had one too. A path in the output now has to fit the file. A bare name counts only if there are at least as many blocked renames of such a file as tests that name one.
+2. A folder called `testlog` was taken for the temp folder of `TestLog`. A test's folder now needs the number that Go and pytest add, and no second test may have the same folder name. pytest cuts names after 30 characters, so parametrised tests often share one.
+3. A generated folder belongs to a test if its output names the folder and no other output does. This found 17 more tests in one project.
+4. If the output shows error 5 or 32 without a file and the blocked rename is surely the test's own, the rename no longer has to happen every time in the plain runs.
+5. Files were judged by name alone. Now the folder counts too, and files and folders are kept apart: a folder `001` is not a temp file `1082232272`.
+6. Lost file notices can look like a rename that did not happen. If Windows dropped any, hidden renames are only a place to look.
+7. A Go, Rust or Python test that renames files in its own code is not counted under this rule.
+8. A Rust test file with a helper that renames or deletes files and returns the error proves nothing with an error that names no file.
+
+Wine differs from Windows here: a folder can be renamed while a file in it is held. The sample tests cover that case on Windows.
+
+## Decisions for 0.3.0
+
+- The report says how many different files each `--skip` left out per held run, or that it matched none. A mistyped name shows up that way.
+- When a line fits several held files, the one with the most similar path is shown.
+- `--keep` writes the time of each hold next to the path, so that saved runs can be compared again later.
+
 ## Next
 
-1. Watch how error 5 and hidden renames behave on real projects before the final release. A false alarm there weighs more than a missed case.
-2. Say in the report how many files a `--skip` pattern left out, if someone uses it.
+1. The rule for error 5 has been seen in one real project only. Look at more Rust projects that replace files with their own `MoveFileExW` call, or whose crates do.
+2. JUnit XML and TAP give no test folder, so hidden renames there depend on the output naming the path. See whether that is enough in Node projects.
+3. From 21 January: audits and fixes only.

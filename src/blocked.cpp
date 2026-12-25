@@ -14,7 +14,7 @@ namespace {
 
 string folderOf(const string& normal) { return normal.substr(0, normal.rfind('\\')); }
 
-// What happened to files with one name shape in one run
+// What happened in one run to the files of one shape
 struct Fate {
     bool renamed = false, always = true;          // some of them, all of them
     std::map<string, std::set<string>> targets;   // old name, new names
@@ -34,6 +34,7 @@ std::map<string, size_t> lastRenames(const Record& r) {
     return last;
 }
 
+// By name, and by name and folder. "log" may be renamed in one folder and never in another.
 std::map<string, Fate> fates(const Record& r) {
     std::map<string, Fate> out;
     std::map<string, size_t> last = lastRenames(r);
@@ -41,13 +42,15 @@ std::map<string, Fate> fates(const Record& r) {
         const FileEvent& e = r.events[i];
         if (e.kind == FileEvent::Removed) continue;
         string p = normalPath(e.path), name = baseName(p);
-        Fate& f = out[nameShape(name)];
-        if (e.kind == FileEvent::Added) {
-            f.always = f.always && renamedLater(r.events, last, i, p);
-        } else {
-            f.renamed = true;
-            f.targets[name].insert(baseName(e.to));
-            f.targetShapes.insert(nameShape(baseName(e.to)));
+        for (const string& key : {nameShape(name), nameShape(p)}) {
+            Fate& f = out[(e.folder ? "folder " : "") + key];
+            if (e.kind == FileEvent::Added) {
+                f.always = f.always && renamedLater(r.events, last, i, p);
+            } else {
+                f.renamed = true;
+                f.targets[name].insert(baseName(e.to));
+                f.targetShapes.insert(nameShape(baseName(e.to)));
+            }
         }
     }
     return out;
@@ -56,6 +59,7 @@ std::map<string, Fate> fates(const Record& r) {
 }   // namespace
 
 string nameShape(string_view name) {
+    if (size_t cut = name.rfind('\\'); cut != string_view::npos) return nameShape(name.substr(0, cut)) + '\\' + nameShape(name.substr(cut + 1));
     string s = lower(name), out;
     for (size_t i = 0; i < s.size();) {
         if (!isalnum((unsigned char)s[i])) { out += s[i++]; continue; }
@@ -104,8 +108,10 @@ std::vector<BlockedRename> blockedRenames(const std::vector<const Record*>& plai
         std::set<string> shapes, names;
         BlockedRename b{e.path, {}, false, true, {}, {}};
         bool usual = true;
+        string place = (e.folder ? "folder " : "") + nameShape(path);
+        const string key = std::all_of(before.begin(), before.end(), [&](auto& run) { return run.contains(place); }) ? place : (e.folder ? "folder " : "") + shape;
         for (auto& run : before) {
-            auto it = run.find(shape);
+            auto it = run.find(key);
             if (it == run.end() || !it->second.renamed) { usual = false; break; }
             const Fate& f = it->second;
             b.sure = b.sure && f.always;
@@ -120,7 +126,7 @@ std::vector<BlockedRename> blockedRenames(const std::vector<const Record*>& plai
         for (const Hold& h : held.holds) {
             string p = normalPath(h.path);
             bool itself = p == path && !held.allowDelete;
-            bool inside = p.size() > path.size() + 1 && p.starts_with(path) && p[path.size()] == '\\';
+            bool inside = e.folder && p.size() > path.size() + 1 && p.starts_with(path) && p[path.size()] == '\\';
             bool target = p != path && folderOf(p) == folderOf(path) && h.to >= e.ms && shapes.contains(nameShape(baseName(p)));
             if (!itself && !inside && !target) continue;
             if (b.blocker.empty() || (b.onto && !target)) {

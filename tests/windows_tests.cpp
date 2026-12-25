@@ -270,11 +270,18 @@ int wmain(int argc, wchar_t** argv) {
     a = call(L"run " + in, sample + L" hidden");
     CHECK(a.code == 1);
     found = section(a.text, "FAILS ONLY WHILE A FILE IS HELD");
-    CHECK(count(found, "  TestHidden") == 2 && count(found, "a rename did not happen, shared holder") == 1 && count(found, "a rename did not happen, strict holder") == 1);
+    CHECK(count(found, "  TestHidden\n") == 2 && count(found, "a rename did not happen, shared holder") == 2 && count(found, "a rename did not happen, strict holder") == 2);
+    CHECK(count(found, "  TestFolder\n") == 2 && count(found, "meta.json") == 2);   // not under Wine, which can rename the folder
+    std::string unclear = section(a.text, "Changed, cause not shown");
+    CHECK(count(found, "  TestOther\n") == 0 && count(unclear, "  TestOther\n") == 2 && count(unclear, "a rename did not happen") == 0);
 
     a = call(L"run --holder strict --skip A.t?t --skip r " + in, sample);
     CHECK(a.code == 0);
     CHECK(!a.has("rename without retry") && !a.has("replace without retry") && a.has("cleanup in the test"));
+    CHECK(a.has("--skip A.t?t left out 1 file in every held run.\n"));
+    CHECK(a.has("--skip r left out 2 files in every held run.\n"));
+    a = call(L"run --holder strict --skip nowhere " + in, sample);
+    CHECK(a.code == 1 && a.has("--skip nowhere matched no new file.\n"));
     a = call(L"run --skip a\\b " + in, sample);
     CHECK(a.code == 2);
 
