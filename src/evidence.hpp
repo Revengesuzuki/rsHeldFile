@@ -47,4 +47,4 @@ std::string bestHint(std::string_view detail);        // a line worth showing wh
 Evidence findEvidence(std::string_view detail, const std::vector<std::string>& heldPaths, Sources& sources);
 
 // The line a crashed test process left behind, if a held file caused the crash.
-Evidence findCrash(std::string_view output, const std::vector<std::string>& heldPaths);
+Evidence findCrash(std::string_view output, const std::vector<std::string>& heldPaths, Sources& sources);

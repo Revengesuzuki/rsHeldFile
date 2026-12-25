@@ -8,7 +8,7 @@ namespace {
 bool ignored(const std::wstring& path) {
     size_t build = path.find(L"\\go-build");
     if (build != std::wstring::npos && build + 9 < path.size() && iswdigit(path[build + 9])) return true;
-    for (const wchar_t* part : {L"\\.git\\", L"\\__pycache__\\", L"\\.pytest_cache\\"})
+    for (const wchar_t* part : {L"\\.git\\", L"\\__pycache__\\", L"\\.pytest_cache\\", L"\\node-compile-cache\\"})
         if (path.find(part) != std::wstring::npos) return true;
     return false;
 }

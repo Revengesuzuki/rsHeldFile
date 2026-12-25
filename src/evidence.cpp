@@ -71,6 +71,9 @@ string heldPathIn(string_view line, const std::vector<string>& held, bool fullOn
         size_t cut = p.rfind('\\');
         string name = p.substr(cut + 1);
         if ((contains(name, ".") && name.size() >= 3 && namesPath(text, name)) || namesPath(text, "\\" + name)) return path;
+        // a relative path, such as test/1
+        for (size_t at = p.rfind('\\', cut - 1), n = 0; n < 8 && at != string::npos && at > 2; at = p.rfind('\\', at - 1), n++)
+            if (namesPath(text, string_view(p).substr(at + 1))) return path;
         // parents, but not the drive or the first folders on it
         for (int i = 0; i < 6 && (cut = p.rfind('\\', cut)) != string::npos && std::count(p.begin(), p.begin() + cut, '\\') >= 3; i++, cut--)
             if (namesPath(text, string_view(p).substr(0, cut))) return path;
@@ -300,7 +303,7 @@ Evidence findEvidence(string_view detail, const std::vector<string>& held, Sourc
     return best;
 }
 
-Evidence findCrash(string_view output, const std::vector<string>& held) {
+Evidence findCrash(string_view output, const std::vector<string>& held, Sources& sources) {
     std::vector<string> lines = splitLines(output);
     for (size_t i = 0; i < lines.size(); i++) {
         if (!lines[i].starts_with("panic:") && !contains(lines[i], "terminate called") && !contains(lines[i], "what():") && !contains(lines[i], "Unhandled")) continue;
@@ -311,7 +314,9 @@ Evidence findCrash(string_view output, const std::vector<string>& held) {
             if (!p || lines[j][0] != '\t') continue;
             string path = normalPath(p->path);
             if (contains(path, "\\src\\runtime\\") || contains(path, "\\src\\testing\\")) continue;
-            decide(e, path.ends_with("_test.go") ? Origin::Test : Origin::Project, *p);
+            // A test may panic with an error that the project returned, so its source decides.
+            if (!path.ends_with("_test.go")) decide(e, Origin::Project, *p);
+            else if (!originFromReport(e, lines[j], sources, {".go"})) decide(e, Origin::Test, *p);
             break;
         }
         return e;

@@ -98,7 +98,7 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
             Evidence crash;
             size_t crashed = 0;
             for (const Run* r : runs)
-                if (Evidence e = findCrash(r->output, r->heldPaths)) {
+                if (Evidence e = findCrash(r->output, r->heldPaths, sources)) {
                     crashed++;
                     if (!crash || e.countsAsFinding()) crash = e;
                 }
