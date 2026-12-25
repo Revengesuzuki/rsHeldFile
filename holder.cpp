@@ -1,6 +1,7 @@
 // holder.exe [--hold ms] [--log file] [--share-delete] [--renamed] --dir D [--dir D2] -- command...
 // Runs the command while holding every new file under the given folders open for a short time.
 #include <windows.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <map>
@@ -21,33 +22,20 @@ static mutex logM;
 static int holdMs = 200;
 static DWORD shareMode = FILE_SHARE_READ | FILE_SHARE_WRITE;
 static bool holdRenamed = false;
-static atomic<int> nHeld, nGone, nBusy, nOther, nOverflow, nEvents, nSkipped;
+static atomic<int> nHeld, nGone, nBusy, nOther, nOverflow, nEvents, nSkipped, nWaited;
 static atomic<bool> stop;
 
 struct Hold { HANDLE h; wstring path; double t; };
 static mutex seenM; static map<wstring, double> seen; static map<wstring, int> tries;
 
-static void hold(wstring path, const wchar_t* why) {
-    { lock_guard g(seenM); auto [it, fresh] = seen.emplace(path, nowMs());
-      if (!fresh) return;
-      // a program that retries with a new random name must get through in the end
-      size_t cut = path.rfind(L'\\'), dot = path.rfind(L'.');
-      wstring shape = path.substr(0, cut) + L"|" + to_wstring(path.size() - cut) + L"|" + (dot != wstring::npos && dot > cut ? path.substr(dot) : L"");
-      if (++tries[shape] > 3) { nSkipped++; return; } }
-    HANDLE h; DWORD e = 0; double t = nowMs();
-    for (int i = 0;; i++) {
-        h = CreateFileW(path.c_str(), GENERIC_READ, shareMode, 0, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, 0);
-        if (h != INVALID_HANDLE_VALUE) break;
-        e = GetLastError();
-        if (e != ERROR_SHARING_VIOLATION || i > 2000) break;   // the writer may forbid sharing until it closes
-        if (i > 50) Sleep(1); else YieldProcessor();
-    }
-    if (h == INVALID_HANDLE_VALUE) {
-        if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) nGone++;
-        else if (e == ERROR_SHARING_VIOLATION) nBusy++;
-        else if (GetFileAttributesW(path.c_str()) & FILE_ATTRIBUTE_DIRECTORY) {}   // folders are skipped
-        else nOther++;
-        lock_guard g(seenM); seen.erase(path); return;
+static void forget(const wstring& path) { lock_guard g(seenM); seen.erase(path); }
+static mutex lagM; static vector<double> lags;
+
+static void keep(HANDLE h, wstring path, const wchar_t* why, double t) {
+    BY_HANDLE_FILE_INFORMATION fi; FILETIME now; GetSystemTimePreciseAsFileTime(&now);
+    if (GetFileInformationByHandle(h, &fi)) {
+        auto q = [](FILETIME f) { return (long long)f.dwHighDateTime << 32 | f.dwLowDateTime; };
+        lock_guard g(lagM); lags.push_back((q(now) - q(fi.ftCreationTime)) / 1e4);
     }
     nHeld++;
     double got = nowMs();
@@ -59,6 +47,37 @@ static void hold(wstring path, const wchar_t* why) {
         delete H;
     }).detach();
 }
+
+static void hold(wstring path, const wchar_t* why) {
+    { lock_guard g(seenM); auto [it, fresh] = seen.emplace(path, nowMs());
+      if (!fresh) return;
+      // a program that retries with a new random name must get through in the end
+      size_t cut = path.rfind(L'\\'), dot = path.rfind(L'.');
+      wstring shape = path.substr(0, cut) + L"|" + to_wstring(path.size() - cut) + L"|" + (dot != wstring::npos && dot > cut ? path.substr(dot) : L"");
+      if (++tries[shape] > 3) { nSkipped++; return; } }
+    double t = nowMs(); DWORD e = 0;
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, shareMode, 0, OPEN_EXISTING, 0, 0);
+    if (h != INVALID_HANDLE_VALUE) { keep(h, path, why, t); return; }
+    e = GetLastError();
+    if (e == ERROR_SHARING_VIOLATION) {
+        // someone has it open in a way that shuts us out; wait elsewhere so the watcher keeps up
+        nWaited++;
+        thread([path, why, t] {
+            for (int i = 0; i < 2000 && !stop; i++) {
+                HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, shareMode, 0, OPEN_EXISTING, 0, 0);
+                if (h != INVALID_HANDLE_VALUE) { keep(h, path, why, t); return; }
+                if (GetLastError() != ERROR_SHARING_VIOLATION) { nGone++; forget(path); return; }
+                Sleep(1);
+            }
+            nBusy++; forget(path);
+        }).detach();
+        return;
+    }
+    if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) nGone++;
+    else if (!(GetFileAttributesW(path.c_str()) & FILE_ATTRIBUTE_DIRECTORY)) nOther++;   // folders are skipped
+    forget(path);
+}
+
 
 static void watch(wstring dir, HANDLE ready) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
@@ -105,6 +124,8 @@ int wmain(int argc, wchar_t** argv) {
     DWORD code; GetExitCodeProcess(pi.hProcess, &code);
     stop = true; for (auto& t : ts) t.join(); Sleep(holdMs + 50);
     { lock_guard g(logM); fflush(logf_); }
-    fprintf(stderr, "[holder] exit=%lu events=%d held=%d gone=%d busy=%d other=%d overflow=%d skipped=%d\n", code, +nEvents, +nHeld, +nGone, +nBusy, +nOther, +nOverflow, +nSkipped);
+    lock_guard lg(lagM); sort(lags.begin(), lags.end());
+    auto pct = [](int p) { return lags.empty() ? 0.0 : lags[(lags.size() - 1) * p / 100]; };
+    fprintf(stderr, "[holder] exit=%lu events=%d held=%d gone=%d busy=%d other=%d overflow=%d skipped=%d waited=%d lag_ms p50=%.2f p95=%.2f\n", code, +nEvents, +nHeld, +nGone, +nBusy, +nOther, +nOverflow, +nSkipped, +nWaited, pct(50), pct(95));
     return (int)code;
 }
