@@ -153,7 +153,11 @@ string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {
     list(out, s, v.testOwn, "The test's own setup or cleanup failed", "Not counted. The project's code was not shown to fail here.");
     list(out, s, v.unclear, "Changed, cause not shown", "Failed in every held run and in no plain run, but the output does not name a held file or whose code failed.");
     if (!v.blocked.empty()) {
-        out += "\nRenames that did not happen while a file was held (" + std::to_string(v.blocked.size()) + ")\n  They work in the plain runs. The output does not show which test they belong to.\n\n";
+        out += "\nRenames that did not happen while a file was held (" + std::to_string(v.blocked.size()) + ")\n  They work in the plain runs. The output does not show which test they belong to.\n";
+        const string& reader = runs[0].results.format;
+        if (reader == "tap" || reader == "cargo" || reader == "junit")
+            out += string("  ") + (reader == "tap" ? "TAP" : reader == "cargo" ? "Cargo" : "JUnit XML") + " does not say which folder a test uses. If the error message of a test contains the path of\n  its temp folder, the next report can tie the rename to it.\n";
+        out += "\n";
         for (size_t i = 0; i < v.blocked.size() && (s.showAll || i < 10); i++) out += "  " + shorten(v.blocked[i], s) + "\n";
     }
     list(out, s, v.unsteady, "Failed in some held runs only", "Not counted.");

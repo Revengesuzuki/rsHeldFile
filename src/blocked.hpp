@@ -24,6 +24,8 @@ struct BlockedRename {
     std::string blocker;   // the held file: path itself, a file in it, or the one it should have replaced
     bool onto = false;     // the blocker is the file that should have been replaced
     bool sure = false;     // in the plain runs every such file was renamed
+    std::string kind;      // the shape of its name
+    int idle = 0;          // how many files of this kind kept their name in a plain run, at most
     std::vector<std::string> targets;   // names it got in the plain runs
     std::string example;                // a name that a file like it got there
 };

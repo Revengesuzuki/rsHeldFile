@@ -17,6 +17,7 @@ string folderOf(const string& normal) { return normal.substr(0, normal.rfind('\\
 // What happened in one run to the files of one shape
 struct Fate {
     bool renamed = false, always = true;          // some of them, all of them
+    int idle = 0;                                 // how many were not
     std::map<string, std::set<string>> targets;   // old name, new names
     std::set<string> targetShapes;
 };
@@ -45,7 +46,9 @@ std::map<string, Fate> fates(const Record& r) {
         for (const string& key : {nameShape(name), nameShape(p)}) {
             Fate& f = out[(e.folder ? "folder " : "") + key];
             if (e.kind == FileEvent::Added) {
-                f.always = f.always && renamedLater(r.events, last, i, p);
+                bool moved = renamedLater(r.events, last, i, p);
+                f.always = f.always && moved;
+                f.idle += !moved;
             } else {
                 f.renamed = true;
                 f.targets[name].insert(baseName(e.to));
@@ -106,15 +109,17 @@ std::vector<BlockedRename> blockedRenames(const std::vector<const Record*>& plai
         if (!seen.insert(path).second) continue;
 
         std::set<string> shapes, names;
-        BlockedRename b{e.path, {}, false, true, {}, {}};
+        BlockedRename b{e.path, {}, false, true, {}, 0, {}, {}};
         bool usual = true;
         string place = (e.folder ? "folder " : "") + nameShape(path);
         const string key = std::all_of(before.begin(), before.end(), [&](auto& run) { return run.contains(place); }) ? place : (e.folder ? "folder " : "") + shape;
+        b.kind = (e.folder ? "folder " : "") + shape;
         for (auto& run : before) {
             auto it = run.find(key);
             if (it == run.end() || !it->second.renamed) { usual = false; break; }
             const Fate& f = it->second;
             b.sure = b.sure && f.always;
+            b.idle = std::max(b.idle, run[b.kind].idle);
             shapes.insert(f.targetShapes.begin(), f.targetShapes.end());
             b.example = *f.targets.begin()->second.begin();
             if (auto t = f.targets.find(name); t != f.targets.end()) names.insert(t->second.begin(), t->second.end());

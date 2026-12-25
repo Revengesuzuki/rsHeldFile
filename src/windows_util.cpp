@@ -73,3 +73,12 @@ bool removeTree(const std::wstring& dir) {
     }
     return RemoveDirectoryW(dir.c_str());
 }
+
+bool makeNewFolder(std::wstring& path) {
+    std::wstring first = path;
+    for (int n = 2; !CreateDirectoryW(path.c_str(), nullptr); n++) {
+        if (GetLastError() != ERROR_ALREADY_EXISTS || n > 1000) return false;
+        path = first + L"-" + std::to_wstring(n);
+    }
+    return true;
+}

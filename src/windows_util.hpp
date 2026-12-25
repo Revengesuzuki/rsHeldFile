@@ -16,4 +16,6 @@ bool sameDrive(const std::wstring& a, const std::wstring& b);
 std::string windowsVersion();
 
 // Deletes a folder this program made. Links inside it are removed, never followed.
+// Makes the folder, or one with "-2", "-3" ... behind the name when a killed run left the first one.
+bool makeNewFolder(std::wstring& path);
 bool removeTree(const std::wstring& dir);

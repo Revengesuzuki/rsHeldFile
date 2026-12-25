@@ -31,8 +31,9 @@ struct Evidence {
 class Sources {
 public:
     explicit Sources(std::string root) : root(std::move(root)) {}
-    // Lines first..last (1-based) of every project file that matches the path from the output.
-    std::vector<std::vector<std::string>> around(std::string_view path, int first, int last);
+    // The source line (1-based) and the two above it, from every project file that matches the
+    // path from the output. In Rust the whole statement that ends there, if that is longer.
+    std::vector<std::vector<std::string>> around(std::string_view path, int line);
 
     // Does a helper in this Rust file's tests rename or delete files and pass the error on? Then
     // an error that names no file may be the helper's.

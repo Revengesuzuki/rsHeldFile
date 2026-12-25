@@ -48,30 +48,36 @@ public:
         if (texts.empty())
             for (const TestResult& t : run.results.tests) {
                 texts.emplace_back(t.name, normalPath(t.detail));
-                for (const string& name : folderNames(t.name)) users[name].insert(family(t.name));
+                for (const string& name : folderNames(t)) users[name].insert(family(t));
             }
-        return named(normalPath(file), test) || mentioned(normalPath(file.substr(0, file.rfind('\\'))), test);
+        const TestResult* t = run.results.find(test);
+        return (t && named(normalPath(file), *t)) || mentioned(normalPath(file.substr(0, file.rfind('\\'))), test);
     }
 
 private:
     // Go and pytest name a test's temp folder after the test and add a number: "TestSave123",
     // "TestSaveweb7" for "TestSave/web", and "test_save_a_0" for "test_save[a]".
-    static std::vector<string> folderNames(const string& test) {
-        size_t colons = test.rfind("::");
-        string full;
-        for (char c : lower(test.substr(colons == string::npos ? test.rfind(' ') + 1 : colons + 2)))
-            if (colons != string::npos) full += isalnum((unsigned char)c) ? c : '_';
-            else if (c != '/') full += c;
-        if (!full.starts_with("test") || full.size() < 5) return {};
-        if (colons != string::npos) return {full.substr(0, 30)};   // pytest cuts it there
-        return {full, shortName(test)};
+    static std::vector<string> folderNames(const TestResult& t) {
+        size_t colons = t.name.rfind("::");
+        bool pytest = colons != string::npos || !t.own.empty(), go = colons == string::npos;   // JUnit XML may come from either
+        string name = lower(!t.own.empty() ? t.own : t.name.substr(pytest ? colons + 2 : t.name.rfind(' ') + 1)), word, joined;
+        if (!name.starts_with("test") || name.size() < 5) return {};
+        for (char c : name) {
+            word += isalnum((unsigned char)c) ? c : '_';
+            if (c != '/') joined += c;
+        }
+        std::vector<string> out;
+        if (pytest) out.push_back(word.substr(0, 30));   // pytest cuts it there
+        if (go) out.insert(out.end(), {joined, name.substr(0, name.find('/'))});
+        return out;
     }
-    static string family(const string& test) {   // a Go test and its subtests, or one pytest test
-        return test.substr(0, contains(test, "::") ? string::npos : test.find('/', test.rfind(' ') + 1));
+    static string family(const TestResult& t) {   // a Go test and its subtests, or one pytest test
+        size_t from = !t.own.empty() ? t.name.size() - std::min(t.name.size(), t.own.size()) : t.name.rfind(' ') + 1;
+        return t.name.substr(0, contains(t.name, "::") ? string::npos : t.name.find('/', from));
     }
 
     // Is it in a folder with this test's name, which no other test has?
-    bool named(const string& path, const string& test) {
+    bool named(const string& path, const TestResult& test) {
         for (const string& name : folderNames(test))
             for (size_t at = 0; users[name].size() == 1 && (at = path.find("\\" + name, at)) != string::npos; at++) {
                 size_t digits = at + 1 + name.size(), end = digits;
@@ -87,7 +93,8 @@ private:
         if (fresh && generated(folder))
             for (auto& [name, text] : texts)
                 if (names(text, folder)) it->second.insert(name);
-        return it->second.contains(test) && std::all_of(it->second.begin(), it->second.end(), [&](const string& t) { return family(t) == family(test); });
+        auto familyOf = [&](const string& name) { return family(*run.results.find(name)); };
+        return it->second.contains(test) && std::all_of(it->second.begin(), it->second.end(), [&](const string& t) { return familyOf(t) == familyOf(test); });
     }
     bool generated(const string& folder) const {   // has a number or a random part below the watched folder
         string below;
@@ -175,7 +182,7 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
             blocked.push_back(blockedRenames(before, r->record));
             // A lost notice may be the missing rename.
             if (r->lostEvents || std::any_of(plain.begin(), plain.end(), [](const Run& p) { return p.lostEvents > 0; }))
-                for (BlockedRename& b : blocked.back()) b.sure = false;
+                for (BlockedRename& b : blocked.back()) b.sure = false, b.idle = 1 << 20;
         }
         std::vector<Change> fives;   // Rust's error 5, which names no file
         std::vector<Change> loose;   // the output gives only the name of the file
@@ -221,7 +228,7 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                         if (tie.loose) c.shape = nameShape(baseName(b->path));
                         else files.push_back(b->path);
                     }
-                    sure = sure && !(all && sources.testRenames(shortName(name)));
+                    sure = sure && !(all && sources.testRenames(shortName(sample->own.empty() ? name : sample->own)));
                     if (!all || (!sure && !c.shape.empty())) {
                         c.moved.clear();
                         std::vector<string> own;
@@ -266,21 +273,26 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                 if (std::any_of(loose.begin(), loose.end(), [&](const Change& c) { return nameShape(baseName(b.path)) == c.shape; })) tied.insert(b.path);
 
         // Rust's error 5 has many causes. It counts when every run has at least one blocked rename
-        // for each test that shows it. With fewer, there is no telling which test was hit.
+        // for each test that shows it. With fewer, there is no telling which test was hit. Files
+        // that keep their name in the plain runs as well are taken off.
         std::vector<const BlockedRename*> shown;
         for (auto& list : blocked) {
-            size_t n = 0;
+            std::map<string, int> left;
+            const BlockedRename* one = nullptr;
+            int n = 0;
             for (const BlockedRename& b : list)
-                if (b.sure && !tied.contains(b.path)) {
-                    if (n++ == 0) shown.push_back(&b);
-                }
-            if (n < fives.size()) shown.clear();
-            if (shown.empty()) break;
+                if (!tied.contains(b.path) && ((b.sure && ++n) || left.try_emplace(b.kind, -b.idle).first->second++ >= 0)) one = &b;
+            for (auto& [kind, more] : left) n += std::max(more, 0);
+            if (!one || n < (int)fives.size()) {
+                shown.clear();
+                break;
+            }
+            shown.push_back(one);
         }
         for (Change& c : fives) {
             if (shown.size() == runs.size()) {
                 c.evidence.operation = "rename";
-                if (fives.size() == 1) c.evidence.heldPath = shown.back()->blocker;
+                if (fives.size() == 1 && shown.back()->sure) c.evidence.heldPath = shown.back()->blocker;
                 v.findings.push_back(c);
             } else {
                 c.hint = c.evidence.line;
