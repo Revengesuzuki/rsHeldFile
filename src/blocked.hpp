@@ -1,0 +1,39 @@
+// Finds renames that work in the plain runs and did not happen while a file was held. The change
+// notices of the folders show this even when the program hides the error.
+#pragma once
+#include <string>
+#include <string_view>
+#include <vector>
+
+struct FileEvent {
+    enum Kind { Added, Removed, Renamed };
+    Kind kind;
+    long long ms;         // same clock as Hold
+    std::string path;
+    std::string to;       // only for Renamed; always in the same folder as path
+};
+
+struct Hold {
+    std::string path;
+    long long from, to;   // milliseconds
+};
+
+struct BlockedRename {
+    std::string path;      // the file or folder that kept its old name
+    std::string blocker;   // the held file: path itself, a file in it, or the one it should have replaced
+    bool onto = false;     // the blocker is the file that should have been replaced
+    bool sure = false;     // in the plain runs every file with such a name was renamed
+    std::vector<std::string> targets;   // names it got in the plain runs
+    std::string example;                // a name that a file like it got there
+};
+
+struct Record {
+    std::vector<FileEvent> events;
+    std::vector<Hold> holds;
+    bool allowDelete = false;
+};
+
+std::vector<BlockedRename> blockedRenames(const std::vector<const Record*>& plain, const Record& held);
+
+// The same name for files that differ only in a number or a random part, as temp files do.
+std::string nameShape(std::string_view name);

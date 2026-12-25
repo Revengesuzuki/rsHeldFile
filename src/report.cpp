@@ -64,7 +64,14 @@ void list(string& out, const Setup& s, const std::vector<Change>& items, const s
         const Change& c = items[i];
         out += "\n  " + c.test + "\n";
         if (!c.evidence) {
-            out += "    holder     " + c.holder + "\n";
+            if (!c.moved.empty()) {
+                out += "    a rename did not happen, " + c.holder + " holder\n";
+                out += "    held file  " + shorten(c.clue, s) + "\n";
+                out += "    expected   " + shorten(c.moved, s) + "\n";
+            } else {
+                out += "    holder     " + c.holder + "\n";
+                if (!c.clue.empty()) out += "    look at    " + shorten(c.clue, s) + ", which was held; the output names it or its folder\n";
+            }
             if (!c.hint.empty()) out += "    output     " + cut(shorten(c.hint, s), 300) + "\n";
             continue;
         }
@@ -131,6 +138,10 @@ string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {
     list(out, s, v.findings, "FAILS ONLY WHILE A FILE IS HELD", "");
     list(out, s, v.testOwn, "The test's own setup or cleanup failed", "Not counted. The project's code was not shown to fail here.");
     list(out, s, v.unclear, "Changed, cause not shown", "Failed in every held run and in no plain run, but the output does not name a held file or whose code failed.");
+    if (!v.blocked.empty()) {
+        out += "\nRenames that did not happen while a file was held (" + std::to_string(v.blocked.size()) + ")\n  They work in the plain runs. The output does not show which test they belong to.\n\n";
+        for (size_t i = 0; i < v.blocked.size() && (s.showAll || i < 10); i++) out += "  " + shorten(v.blocked[i], s) + "\n";
+    }
     list(out, s, v.unsteady, "Failed in some held runs only", "Not counted.");
     list(out, s, v.unfinished, "Did not finish", "Passed without a holder and gave no result with one. Not tested.");
     if (!v.unfinished.empty())

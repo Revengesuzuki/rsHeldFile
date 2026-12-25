@@ -43,6 +43,8 @@ const char* usage =
     "  --hold <ms>                   how long each file is held (default: 200)\n"
     "  --runs <n>                    plain runs, and held runs per holder (default: 2)\n"
     "  --dir <folder>                project folder, where the command runs (default: here)\n"
+    "  --skip <name>                 never hold files or folders with this name, * and ? allowed\n"
+    "  --watch <folder>              hold new files in this folder as well\n"
     "  --format auto|go|pytest|tap|cargo|command\n"
     "                                how to read the output (default: auto)\n"
     "  --junit <path>                read results from this JUnit XML file, or from every\n"
@@ -60,7 +62,7 @@ struct Options {
     wstring dir = L".", junit, keep;
     string format = "auto";
     bool showAll = false;
-    std::vector<wstring> test;
+    std::vector<wstring> skip, watch, test;
 };
 
 const char* holderName(bool allowDelete) { return allowDelete ? "shared" : "strict"; }
@@ -95,7 +97,12 @@ string parse(int argc, wchar_t** argv, Options& o) {
             if ((o.runs = number(v, 1, 20)) < 0) return "--runs is a number from 1 to 20";
         } else if (a == L"--timeout") {
             if ((o.timeout = number(v, 1, 86400)) < 0) return "--timeout is a number of seconds from 1 to 86400";
-        } else if (a == L"--dir") o.dir = v;
+        } else if (a == L"--skip") {
+            if (v.empty() || v.find_first_of(L"\\/") != wstring::npos) return "--skip is one file or folder name, * and ? allowed";
+            CharLowerBuffW(v.data(), (DWORD)v.size());
+            o.skip.push_back(v);
+        } else if (a == L"--watch") o.watch.push_back(v);
+        else if (a == L"--dir") o.dir = v;
         else if (a == L"--junit") o.junit = v;
         else if (a == L"--keep") o.keep = v;
         else if (a == L"--format") {
@@ -153,11 +160,15 @@ public:
 
 private:
     string prepare();
+    bool covered(const wstring& folder) const {
+        return std::any_of(watched.begin(), watched.end(), [&](const wstring& w) { return _wcsnicmp((folder + L"\\").c_str(), (w + L"\\").c_str(), w.size() + 1) == 0; });
+    }
     bool run(int holder, Run& out, string& error);   // holder: -1 plain, else index into o.holders
     void save(const Run& r) const;
 
     const Options& o;
     wstring project, work, junit, keep;
+    std::vector<wstring> watched;   // without the temp folder, which is new in every run
     bool made = false;
     int count = 0;
 };
@@ -171,8 +182,15 @@ string Session::prepare() {
         fs::create_directories(keep, ec);
         if (ec) return "cannot create " + utf8(keep);
     }
+    watched = {project};
+    for (const wstring& w : o.watch) {
+        wstring p = fullPath(w);
+        if (!fs::is_directory(p)) return "no such folder: " + utf8(p);
+        if (!covered(p)) watched.push_back(p);
+    }
     std::vector<wstring> places = {work};
-    if (!sameDrive(work, project)) places.push_back(project);
+    for (const wstring& w : watched)
+        if (std::none_of(places.begin(), places.end(), [&](const wstring& p) { return sameDrive(p, w); })) places.push_back(w);
     for (const wstring& p : places)
         for (bool allowDelete : o.holders)
             if (string problem = selfCheck(p, allowDelete); !problem.empty())
@@ -189,13 +207,12 @@ bool Session::run(int holderIndex, Run& r, string& error) {
     GetEnvironmentVariableW(L"GOFLAGS", flags, 4096);
     if (!wcsstr(flags, L"-count")) vars.push_back({L"GOFLAGS", wstring(flags) + (*flags ? L" " : L"") + L"-count=1"});   // no cached results
 
-    Holder holder(holderIndex >= 0 && o.holders[holderIndex], o.holdMs);
-    if (holderIndex >= 0) {
-        r.holder = holderName(o.holders[holderIndex]);
-        std::vector<wstring> watched = {project};
-        if (_wcsnicmp(temp.c_str(), (project + L"\\").c_str(), project.size() + 1) != 0) watched.push_back(temp);
-        if (!holder.start(watched, error)) return false;
-    }
+    // The plain runs are watched too, to know which renames work there.
+    Holder holder(holderIndex >= 0 && o.holders[holderIndex], holderIndex >= 0 ? o.holdMs : 0, o.skip);
+    if (holderIndex >= 0) r.holder = holderName(o.holders[holderIndex]);
+    std::vector<wstring> folders = watched;
+    if (!covered(temp)) folders.push_back(temp);
+    if (!holder.start(folders, error)) return false;
     FILETIME now;
     GetSystemTimeAsFileTime(&now);
     ULONGLONG since = (ULONGLONG)now.dwHighDateTime << 32 | now.dwLowDateTime;
@@ -215,6 +232,7 @@ bool Session::run(int holderIndex, Run& r, string& error) {
     std::vector<double> delays;
     for (const HeldFile& f : holder.files) {
         r.heldPaths.push_back(f.path);
+        r.record.holds.push_back({f.path, f.from, f.from + o.holdMs});
         if (!f.renamed && f.delayMs >= 0) delays.push_back(f.delayMs);
     }
     std::sort(delays.begin(), delays.end());
@@ -222,6 +240,9 @@ bool Session::run(int holderIndex, Run& r, string& error) {
         r.delayMedian = delays[(delays.size() - 1) / 2];
         r.delayHigh = delays[(delays.size() - 1) * 95 / 100];
     }
+    r.record.events = std::move(holder.events);
+    r.record.allowDelete = holderIndex >= 0 && o.holders[holderIndex];
+    for (const wstring& f : folders) r.roots.push_back(utf8(f));
     r.held = (int)holder.files.size();
     r.missed = holder.missed;
     r.letThrough = holder.letThrough;
@@ -235,6 +256,9 @@ void Session::save(const Run& r) const {
     if (keep.empty()) return;
     fs::path base = fs::path(keep) / (std::to_wstring(count) + L"-" + wide(r.holder.empty() ? "plain" : r.holder));
     std::ofstream(fs::path(base.wstring() + L"-output.txt"), std::ios::binary) << r.output;
+    std::ofstream events(fs::path(base.wstring() + L"-events.txt"), std::ios::binary);
+    static const char* kinds[] = {"added", "removed", "renamed"};
+    for (const FileEvent& e : r.record.events) events << e.ms << '\t' << kinds[e.kind] << '\t' << e.path << (e.to.empty() ? "" : "\t" + e.to) << '\n';
     if (r.holder.empty()) return;
     std::ofstream held(fs::path(base.wstring() + L"-held.txt"), std::ios::binary);
     for (const string& p : r.heldPaths) held << p << "\n";

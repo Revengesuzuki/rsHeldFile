@@ -1,0 +1,134 @@
+#include "blocked.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <map>
+#include <set>
+
+#include "text.hpp"
+
+using std::string;
+using std::string_view;
+
+namespace {
+
+string folderOf(const string& normal) { return normal.substr(0, normal.rfind('\\')); }
+
+// What happened to files with one name shape in one run
+struct Fate {
+    bool renamed = false, always = true;          // some of them, all of them
+    std::map<string, std::set<string>> targets;   // old name, new names
+    std::set<string> targetShapes;
+};
+
+// Is the file that event i added renamed later? Notices about one folder come in order.
+bool renamedLater(const std::vector<FileEvent>& events, const std::map<string, size_t>& lastRename, size_t i, const string& path) {
+    auto it = lastRename.find(path);
+    return it != lastRename.end() && it->second > i && events[i].kind == FileEvent::Added;
+}
+
+std::map<string, size_t> lastRenames(const Record& r) {
+    std::map<string, size_t> last;
+    for (size_t i = 0; i < r.events.size(); i++)
+        if (r.events[i].kind == FileEvent::Renamed) last[normalPath(r.events[i].path)] = i;
+    return last;
+}
+
+std::map<string, Fate> fates(const Record& r) {
+    std::map<string, Fate> out;
+    std::map<string, size_t> last = lastRenames(r);
+    for (size_t i = 0; i < r.events.size(); i++) {
+        const FileEvent& e = r.events[i];
+        if (e.kind == FileEvent::Removed) continue;
+        string p = normalPath(e.path), name = baseName(p);
+        Fate& f = out[nameShape(name)];
+        if (e.kind == FileEvent::Added) {
+            f.always = f.always && renamedLater(r.events, last, i, p);
+        } else {
+            f.renamed = true;
+            f.targets[name].insert(baseName(e.to));
+            f.targetShapes.insert(nameShape(baseName(e.to)));
+        }
+    }
+    return out;
+}
+
+}   // namespace
+
+string nameShape(string_view name) {
+    string s = lower(name), out;
+    for (size_t i = 0; i < s.size();) {
+        if (!isalnum((unsigned char)s[i])) { out += s[i++]; continue; }
+        size_t end = i;
+        while (end < s.size() && isalnum((unsigned char)s[end])) end++;
+        string_view word = string_view(s).substr(i, end - i);
+        bool digits = std::any_of(word.begin(), word.end(), [](unsigned char c) { return isdigit(c); });
+        bool letters = std::any_of(word.begin(), word.end(), [](unsigned char c) { return isalpha(c); });
+        // ".tmpAb3dEf" (Rust) and "tmpab_c3d9x" (Python) may have no digit at all
+        bool rust = word.starts_with("tmp") && word.size() == 9 && i == 1 && s[0] == '.';
+        bool python = i == 0 && s.starts_with("tmp") && s.find_first_of(".-") >= 11 && s.size() >= 11 && (s.size() == 11 || s[11] == '.');
+        if (python) { out += "tmp*"; i = 11; continue; }
+        if (rust) out += "tmp*";
+        else if (digits && letters && word.size() >= 8) out += '*';
+        else
+            for (size_t k = 0; k < word.size(); k++) {
+                if (!isdigit((unsigned char)word[k])) out += word[k];
+                else if (k == 0 || !isdigit((unsigned char)word[k - 1])) out += '#';
+            }
+        i = end;
+    }
+    return out;
+}
+
+std::vector<BlockedRename> blockedRenames(const std::vector<const Record*>& plain, const Record& held) {
+    std::vector<BlockedRename> out;
+    if (plain.empty()) return out;
+    std::vector<std::map<string, Fate>> before;
+    for (const Record* r : plain) before.push_back(fates(*r));
+    std::map<string, size_t> last = lastRenames(held), lastInFolder;
+    for (auto& [path, i] : last) {
+        size_t& at = lastInFolder[folderOf(path) + '\\' + nameShape(baseName(path))];
+        at = std::max(at, i);
+    }
+
+    std::set<string> seen;
+    for (size_t i = 0; i < held.events.size(); i++) {
+        const FileEvent& e = held.events[i];
+        if (e.kind != FileEvent::Added) continue;
+        string path = normalPath(e.path), name = baseName(path), shape = nameShape(name);
+        // Renamed after all, or the program tried again with a new name and that worked.
+        auto later = lastInFolder.find(folderOf(path) + '\\' + shape);
+        if (renamedLater(held.events, last, i, path) || (later != lastInFolder.end() && later->second > i)) continue;
+        if (!seen.insert(path).second) continue;
+
+        std::set<string> shapes, names;
+        BlockedRename b{e.path, {}, false, true, {}, {}};
+        bool usual = true;
+        for (auto& run : before) {
+            auto it = run.find(shape);
+            if (it == run.end() || !it->second.renamed) { usual = false; break; }
+            const Fate& f = it->second;
+            b.sure = b.sure && f.always;
+            shapes.insert(f.targetShapes.begin(), f.targetShapes.end());
+            b.example = *f.targets.begin()->second.begin();
+            if (auto t = f.targets.find(name); t != f.targets.end()) names.insert(t->second.begin(), t->second.end());
+        }
+        if (!usual) continue;
+        b.targets.assign(names.begin(), names.end());
+
+        // Which held file was in the way?
+        for (const Hold& h : held.holds) {
+            string p = normalPath(h.path);
+            bool itself = p == path && !held.allowDelete;
+            bool inside = p.size() > path.size() + 1 && p.starts_with(path) && p[path.size()] == '\\';
+            bool target = p != path && folderOf(p) == folderOf(path) && h.to >= e.ms && shapes.contains(nameShape(baseName(p)));
+            if (!itself && !inside && !target) continue;
+            if (b.blocker.empty() || (b.onto && !target)) {
+                b.blocker = h.path;
+                b.onto = target;
+            }
+        }
+        if (!b.blocker.empty()) out.push_back(b);
+    }
+    return out;
+}
