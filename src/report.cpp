@@ -1,0 +1,147 @@
+#include "report.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdarg>
+#include <cstdio>
+
+#include "text.hpp"
+
+using std::string;
+
+namespace {
+
+string format(const char* f, ...) {
+    char buf[1024];
+    va_list args;
+    va_start(args, f);
+    vsnprintf(buf, sizeof buf, f, args);
+    va_end(args);
+    return buf;
+}
+
+string cut(const string& s, size_t max) {
+    if (s.size() <= max) return s;
+    size_t end = max;
+    while (end > 0 && ((unsigned char)s[end] & 0xC0) == 0x80) end--;   // keep UTF-8 whole
+    return s.substr(0, end) + "...";
+}
+
+string plural(size_t n, const char* word) { return std::to_string(n) + " " + word + (n == 1 ? "" : "s"); }
+
+void replaceAll(string& s, const string& from, const string& to, bool skipNumber) {
+    for (size_t at = 0; !from.empty() && (at = s.find(from, at)) != string::npos; at += to.size()) {
+        size_t end = at + from.size();
+        while (skipNumber && end < s.size() && isdigit((unsigned char)s[end])) end++;
+        s.replace(at, end - at, to);
+    }
+}
+
+// Each run has its own numbered temp folder, long gone by the time anyone reads this.
+string shorten(string s, const Setup& setup) {
+    for (bool doubled : {true, false}) {   // Python and JSON print backslashes twice
+        string slash = doubled ? "\\\\" : "\\", work = setup.workFolder, project = setup.projectFolder;
+        if (doubled) {
+            for (string* p : {&work, &project})
+                for (size_t at = 0; (at = p->find('\\', at)) != string::npos; at += 2) p->insert(at, 1, '\\');
+        }
+        if (!work.empty()) replaceAll(s, work + slash, "%TEMP%", true);
+        if (!project.empty()) replaceAll(s, project + slash, "." + slash, false);
+    }
+    string forward = setup.projectFolder;   // file:///C:/... in Node stacks
+    for (char& c : forward)
+        if (c == '\\') c = '/';
+    if (!forward.empty()) replaceAll(s, forward + "/", "./", false);
+    return s;
+}
+
+void list(string& out, const Setup& s, const std::vector<Change>& items, const string& title, const string& note) {
+    if (items.empty()) return;
+    out += "\n" + title + " (" + std::to_string(items.size()) + ")\n";
+    if (!note.empty()) out += "  " + note + "\n";
+    size_t max = s.showAll ? items.size() : std::min<size_t>(items.size(), 20);
+    for (size_t i = 0; i < max; i++) {
+        const Change& c = items[i];
+        out += "\n  " + c.test + "\n";
+        if (!c.evidence) {
+            out += "    holder     " + c.holder + "\n";
+            if (!c.hint.empty()) out += "    output     " + cut(shorten(c.hint, s), 300) + "\n";
+            continue;
+        }
+        out += "    " + c.evidence.operation + " failed with error " + c.evidence.code + ", " + c.holder + " holder\n";
+        out += "    held file  " + shorten(c.evidence.heldPath, s) + "\n";
+        out += "    output     " + cut(shorten(c.evidence.line, s), 300) + "\n";
+        if (!c.evidence.where.empty()) out += "    seen at    " + shorten(c.evidence.where, s) + "\n";
+    }
+    if (max < items.size()) out += "\n  and " + std::to_string(items.size() - max) + " more, shown with --all\n";
+}
+
+}   // namespace
+
+string runTable(const std::vector<Run>& runs) {
+    string out = "  run            passed  failed    held  missed  let through  catch delay (median, 95%)     time\n";
+    int plain = 0;
+    std::vector<std::pair<string, int>> seen;
+    for (const Run& r : runs) {
+        int pass = 0, fail = 0;
+        for (const TestResult& t : r.results.tests) {
+            pass += t.status == Status::Pass;
+            fail += t.status == Status::Fail;
+        }
+        string name;
+        if (r.holder.empty()) {
+            name = "plain " + std::to_string(++plain);
+        } else {
+            auto it = std::find_if(seen.begin(), seen.end(), [&](auto& p) { return p.first == r.holder; });
+            if (it == seen.end()) it = seen.insert(seen.end(), {r.holder, 0});
+            name = r.holder + " " + std::to_string(++it->second);
+        }
+        out += format("  %-13s %7d %7d ", name.c_str(), pass, fail);
+        if (r.holder.empty()) out += format("%7s %7s %12s  %25s", "-", "-", "-", "-");
+        else out += format("%7d %7d %12d  %11.1f ms, %7.1f ms", r.held, r.missed, r.letThrough, r.delayMedian, r.delayHigh);
+        out += format("  %6.1f s%s\n", r.seconds, r.timedOut ? "  timed out" : "");
+    }
+    return out;
+}
+
+string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {
+    string out = "\nrsheldfile " + s.version + ", " + s.windows + "\n";
+    out += "project on " + s.projectDrive + ", temp folder on " + s.tempDrive + ", files held for " + std::to_string(s.holdMs) + " ms\n\n";
+    out += runTable(runs);
+
+    int lost = 0;
+    bool cached = false;
+    for (const Run& r : runs) {
+        lost += r.lostEvents;
+        cached = cached || r.results.cached;
+    }
+    if (!runs.empty()) out += "\nResults read as: " + runs[0].results.format + "\n";
+    if (lost) out += "Windows dropped file notices " + plural(lost, "time") + ", so some files were not held.\n";
+    if (cached) out += "go test answered from its cache in at least one run. Add -count=1 to the command.\n";
+
+    list(out, s, v.findings, "FAILS ONLY WHILE A FILE IS HELD", "");
+    list(out, s, v.testOwn, "The test's own setup or cleanup failed", "Not counted. The project's code was not shown to fail here.");
+    list(out, s, v.unclear, "Changed, cause not shown", "Failed in every held run and in no plain run, but the output does not name a held file or whose code failed.");
+    list(out, s, v.unsteady, "Failed in some held runs only", "Not counted.");
+    list(out, s, v.unfinished, "Did not finish", "Passed without a holder and gave no result with one. Not tested.");
+    list(out, s, v.stillFailing, "Still fails without a holder", "Something an earlier run left behind may be the cause. Not counted.");
+
+    out += "\n";
+    for (const string& h : v.notTested) out += "NOT TESTED with the " + h + " holder: no file was held.\n";
+    if (v.stable == 0) {
+        out += "NOT TESTED: no test passed in every plain run.\n";
+        std::vector<string> lines = runs.empty() ? std::vector<string>() : splitLines(runs[0].output);
+        while (!lines.empty() && trim(lines.back()).empty()) lines.pop_back();
+        if (!lines.empty()) out += "The first plain run (exit code " + std::to_string(runs[0].exitCode) + ") ended with:\n";
+        for (size_t i = lines.size() > 12 ? lines.size() - 12 : 0; i < lines.size(); i++) out += "    " + cut(lines[i], 200) + "\n";
+    } else if (!v.findings.empty()) {
+        out += plural(v.findings.size(), "failure") + " out of " + plural(v.stable, "steady test") + " appeared only while a file was held.\n";
+    } else if (v.exitCode() == 2) {
+        out += "No full answer. See above for what was not tested.\n";
+    } else {
+        out += "No failure was tied to a held file in " + plural(v.stable, "steady test") + ".";
+        if (!v.unclear.empty()) out += " " + plural(v.unclear.size(), "test") + " changed for a reason the output does not show.";
+        out += "\n";
+    }
+    return out;
+}

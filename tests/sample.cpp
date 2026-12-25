@@ -1,0 +1,118 @@
+// A small test program in TAP format. Some of its tests handle a held file badly on purpose.
+#include <windows.h>
+
+#include <cstdio>
+#include <string>
+
+using std::wstring;
+
+static wstring temp;
+static int number = 0, bad = 0;
+
+static void put(const wstring& path) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, CREATE_ALWAYS, 0, nullptr);
+    DWORD n;
+    WriteFile(h, "data", 4, &n, nullptr);
+    CloseHandle(h);
+    Sleep(20);   // leaves time to open the file, so the result does not depend on speed
+}
+
+static const char* message(DWORD e) { return e == 5 ? "EPERM: operation not permitted" : e == 32 ? "EBUSY: resource busy or locked" : "UNKNOWN: unknown error"; }
+
+static void result(const char* name, DWORD error, const char* call, const wstring& a, const wstring& b, const char* place) {
+    printf("%sok %d - %s\n", error ? "not " : "", ++number, name);
+    if (!error) return;
+    bad++;
+    printf("  ---\n  error: \"%s, %s '%ls'", message(error), call, a.c_str());
+    if (!b.empty()) printf(" -> '%ls'", b.c_str());
+    printf("\"\n  stack: |-\n    %s\n  ...\n", place);
+}
+
+static DWORD move(const wstring& a, const wstring& b) { return MoveFileExW(a.c_str(), b.c_str(), MOVEFILE_REPLACE_EXISTING) ? 0 : GetLastError(); }
+
+int wmain(int argc, wchar_t** argv) {
+    wstring mode = argc > 1 ? argv[1] : L"";
+    wchar_t buf[MAX_PATH];
+    GetTempPathW(MAX_PATH, buf);
+    temp = buf;
+    if (mode == L"quiet") {
+        result("no files", 0, "", L"", L"", "");
+        return 0;
+    }
+    if (mode == L"broken") {
+        result("always fails", 1, "", L"", L"", "");
+        return 1;
+    }
+    if (mode == L"sleep") {
+        Sleep(60000);
+        return 0;
+    }
+    if (mode == L"link") {   // sample link <folder>: leaves a link to that folder in the temp folder
+        CreateDirectoryW((temp + L"inner").c_str(), nullptr);
+        put(temp + L"inner\\readonly.txt");
+        SetFileAttributesW((temp + L"inner\\readonly.txt").c_str(), FILE_ATTRIBUTE_READONLY);
+        _wsystem((L"mklink /J \"" + temp + L"inner\\link\" \"" + argv[2] + L"\" >nul").c_str());
+        bool made = GetFileAttributesW((temp + L"inner\\link\\keep.txt").c_str()) != INVALID_FILE_ATTRIBUTES;
+        result("link made", made ? 0 : 1, "", L"", L"", "");
+        return !made;
+    }
+    if (mode == L"crash") {
+        result("before", 0, "", L"", L"", "");
+        put(temp + L"c.txt");
+        if (DWORD e = move(temp + L"c.txt", temp + L"d.txt")) {
+            printf("panic: %s, rename '%ls'\n", message(e), (temp + L"c.txt").c_str());
+            fflush(stdout);
+            ExitProcess(3);
+        }
+        result("after", 0, "", L"", L"", "");
+        return 0;
+    }
+    if (mode == L"junit") {   // sample junit <file>
+        put(temp + L"j.txt");
+        DWORD e = move(temp + L"j.txt", temp + L"k.txt");
+        FILE* f = _wfopen(argv[2], L"wb");
+        fprintf(f, "<testsuite><testcase classname=\"S\" name=\"save\">");
+        if (e) fprintf(f, "<failure message=\"rename %ls: %s\"/>", (temp + L"j.txt").c_str(), message(e));
+        fprintf(f, "</testcase></testsuite>\n");
+        fclose(f);
+        return e != 0;
+    }
+
+    wstring a = temp + L"a.txt", b = temp + L"b.txt";
+    put(a);
+    result("rename without retry", move(a, b), "rename", a, b, "save (lib/save.js:10:3)");
+
+    CreateDirectoryW((temp + L"r").c_str(), nullptr);
+    put(temp + L"r\\target.txt");
+    put(temp + L"r\\next.tmp");
+    result("replace without retry", move(temp + L"r\\next.tmp", temp + L"r\\target.txt"), "rename", temp + L"r\\next.tmp", temp + L"r\\target.txt", "replace (lib/save.js:20:3)");
+
+    CreateDirectoryW((temp + L"w").c_str(), nullptr);
+    put(temp + L"w\\target.txt");
+    put(temp + L"w\\next.tmp");
+    DWORD e = 1;
+    for (int i = 0; i < 100 && e; i++) {
+        e = move(temp + L"w\\next.tmp", temp + L"w\\target.txt");
+        if (e) Sleep(50);
+    }
+    result("replace with retry", e, "rename", temp + L"w\\next.tmp", temp + L"w\\target.txt", "retry (lib/save.js:30:3)");
+
+    // gives up on the old name and tries a new one, ten times
+    CreateDirectoryW((temp + L"n").c_str(), nullptr);
+    e = 1;
+    for (int i = 0; i < 10 && e; i++) {
+        wstring t = temp + L"n\\try" + wstring(1, wchar_t(L'a' + i)) + L".tmp";
+        put(t);
+        e = move(t, temp + L"n\\final.txt");
+    }
+    result("retry with new names", e, "rename", temp + L"n", L"", "again (lib/save.js:40:3)");
+
+    CreateDirectoryW((temp + L"t").c_str(), nullptr);
+    put(temp + L"t\\old.txt");
+    e = DeleteFileW((temp + L"t\\old.txt").c_str()) ? 0 : GetLastError();
+    result("cleanup in the test", e, "unlink", temp + L"t\\old.txt", L"", "clean (test/save.test.js:5:3)");
+
+    result("no files", 0, "", L"", L"", "");
+    printf("1..%d\n", number);
+    return bad != 0;
+}

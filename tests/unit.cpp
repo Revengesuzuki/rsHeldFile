@@ -1,0 +1,341 @@
+// Tests for the parts that need no Windows. The runner output below was copied from real runs
+// of small sample suites; the Windows error lines are in the form those runners print them.
+#include <filesystem>
+#include <fstream>
+
+#include "../src/compare.hpp"
+#include "../src/report.hpp"
+#include "../src/text.hpp"
+#include "check.hpp"
+
+using std::string;
+
+static Status statusOf(const Results& r, const string& name) {
+    const TestResult* t = r.find(name);
+    if (!t) printf("no test named '%s'\n", name.c_str());
+    CHECK(t);
+    return t ? t->status : Status::Started;
+}
+
+static void goText() {
+    Results r = readOutput("auto", R"(=== RUN   TestOK
+    a_test.go:3: fine
+--- PASS: TestOK (0.00s)
+=== RUN   TestSub
+=== RUN   TestSub/one
+=== RUN   TestSub/two_words
+    a_test.go:4: rename x y: Access is denied.
+--- FAIL: TestSub (0.00s)
+    --- PASS: TestSub/one (0.00s)
+    --- FAIL: TestSub/two_words (0.00s)
+=== RUN   TestPar
+=== PAUSE TestPar
+=== RUN   TestGlue
+no newline--- PASS: TestGlue (0.00s)
+=== CONT  TestPar
+    a_test.go:5: p
+--- PASS: TestPar (0.00s)
+FAIL
+FAIL	example.com/m/a	0.002s
+=== RUN   TestOK
+--- PASS: TestOK (0.00s)
+=== RUN   TestPanic
+--- FAIL: TestPanic (0.00s)
+panic: rename a b: boom [recovered, repanicked]
+FAIL	example.com/m/b	0.004s
+=== RUN   TestOK
+FAIL	example.com/m/c	0.004s
+ok  	example.com/m/d	(cached)
+)", 1);
+    CHECK(r.format == "go");
+    CHECK(r.cached);
+    CHECK(statusOf(r, "example.com/m/a TestOK") == Status::Pass);
+    CHECK(statusOf(r, "example.com/m/a TestSub/two_words") == Status::Fail);
+    CHECK(contains(r.find("example.com/m/a TestSub/two_words")->detail, "Access is denied"));
+    CHECK(statusOf(r, "example.com/m/a TestGlue") == Status::Pass);
+    CHECK(statusOf(r, "example.com/m/a TestPar") == Status::Pass);
+    CHECK(statusOf(r, "example.com/m/b TestPanic") == Status::Fail);
+    CHECK(statusOf(r, "example.com/m/c TestOK") == Status::Started);
+    CHECK(statusOf(readGo("=== RUN   TestA\n--- PASS: TestA (0.00s)\nPASS\n"), "TestA") == Status::Pass);
+}
+
+static void goJson() {
+    Results r = readOutput("auto", R"({"Time":"2026-12-25T13:53:45Z","Action":"run","Package":"m/b","Test":"TestX"}
+{"Action":"output","Package":"m/b","Test":"TestX","Output":"    b_test.go:4: rename \"C:\\t\\a\" -\u003e b\n","OutputType":"frame"}
+{"Action":"fail","Package":"m/b","Test":"TestX","Elapsed":0}
+{"Action":"fail","Package":"m/b","Elapsed":0}
+)", 1);
+    CHECK(statusOf(r, "m/b TestX") == Status::Fail);
+    CHECK(r.find("m/b TestX")->detail == "    b_test.go:4: rename \"C:\\t\\a\" -> b\n");
+}
+
+static void pytest() {
+    Results r = readOutput("auto", R"(F.F..Es                                                                  [100%]
+==================================== ERRORS ====================================
+_________________________ ERROR at teardown of test_td _________________________
+>       shutil.rmtree("x")
+test_a.py:10: 
+=================================== FAILURES ===================================
+________________________________ TestC.test_in _________________________________
+E   FileNotFoundError: gone
+test_a.py:3: FileNotFoundError
+________________________________ test_p[c - d] _________________________________
+E   AssertionError: no
+test_a.py:5: AssertionError
+==================================== PASSES ====================================
+=========================== short test summary info ============================
+PASSED test_a.py::test_p[a b]
+PASSED test_a.py::test_ok
+PASSED test_a.py::test_td
+SKIPPED [1] test_a.py:16: unconditional skip
+ERROR test_a.py::test_td - FileNotFoundError: gone
+FAILED test_a.py::TestC::test_in - FileNotFoundError: gone
+FAILED test_a.py::test_p[c - d] - AssertionError: no
+3 failed, 3 passed, 1 skipped, 1 error in 0.05s
+)", 1);
+    CHECK(r.format == "pytest");
+    CHECK(r.tests.size() == 5);
+    CHECK(statusOf(r, "test_a.py::test_p[a b]") == Status::Pass);
+    CHECK(statusOf(r, "test_a.py::test_p[c - d]") == Status::Fail);
+    CHECK(statusOf(r, "test_a.py::test_td") == Status::Fail);
+    CHECK(contains(r.find("test_a.py::test_td")->detail, "rmtree"));
+    CHECK(contains(r.find("test_a.py::TestC::test_in")->detail, "gone"));
+    Results v = readPytest("test_a.py::TestC::test_in FAILED                 [ 16%]\ntest_a.py::test_p[a b] PASSED     [ 33%]\ntest_a.py::test_s SKIPPED (no)    [100%]\n");
+    CHECK(statusOf(v, "test_a.py::TestC::test_in") == Status::Fail);
+    CHECK(statusOf(v, "test_a.py::test_p[a b]") == Status::Pass);
+    CHECK(statusOf(v, "test_a.py::test_s") == Status::Skip);
+}
+
+static void tap() {
+    Results r = readOutput("auto", R"(TAP version 13
+# Subtest: plain ok
+ok 1 - plain ok
+  ---
+  duration_ms: 0.6
+  ...
+# Subtest: group
+    # Subtest: inner bad
+    not ok 1 - inner bad
+      ---
+      error: "EPERM: operation not permitted, rename 'a' -> 'b'"
+      ...
+    # Subtest: inner ok
+    ok 2 - inner ok
+    1..2
+not ok 2 - group
+# Subtest: skipped
+ok 3 - skipped # SKIP
+1..3
+# tests 4
+)", 1);
+    CHECK(r.format == "tap");
+    CHECK(statusOf(r, "plain ok") == Status::Pass);
+    CHECK(statusOf(r, "group > inner bad") == Status::Fail);
+    CHECK(contains(r.find("group > inner bad")->detail, "EPERM"));
+    CHECK(statusOf(r, "group") == Status::Fail);
+    CHECK(statusOf(r, "skipped") == Status::Skip);
+    Results m = readTap("ok 1 M good\nnot ok 2 M bad\n  Error: EBUSY: resource busy or locked, unlink 'x'\nok 3 M good\n# pass 1\n1..3\n");
+    CHECK(statusOf(m, "M good") == Status::Pass);
+    CHECK(statusOf(m, "M good #2") == Status::Pass);
+    CHECK(contains(m.find("M bad")->detail, "EBUSY"));
+}
+
+static void cargo() {
+    Results r = readOutput("auto", R"(running 3 tests
+test tests::good ... ok
+test tests::ign ... ignored
+test tests::bad ... FAILED
+
+failures:
+
+---- tests::bad stdout ----
+
+thread 'tests::bad' (12953) panicked at src\lib.rs:1:115:
+called `Result::unwrap()` on an `Err` value: Os { code: 32, kind: Uncategorized, message: "..." }
+
+failures:
+    tests::bad
+
+test result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+)", 101);
+    CHECK(r.format == "cargo");
+    CHECK(r.tests.size() == 3);
+    CHECK(statusOf(r, "tests::good") == Status::Pass);
+    CHECK(statusOf(r, "tests::ign") == Status::Skip);
+    CHECK(contains(r.find("tests::bad")->detail, "code: 32"));
+}
+
+static void junit() {
+    Results r = readJunit(R"(<?xml version="1.0"?><testsuites><testsuite tests="4">
+<testcase classname="A" name="ok &lt;1&gt;" time="0"/>
+<testcase classname="A" name="bad"><failure message="cannot rename: a -&gt; b"><![CDATA[x.cpp:4 <here>]]></failure></testcase>
+<testcase name="off" status="notrun" />
+<testcase name="err"><error message='say "no"'>text &amp; more</error></testcase>
+</testsuite></testsuites>)");
+    CHECK(r.tests.size() == 4);
+    CHECK(statusOf(r, "A.ok <1>") == Status::Pass);
+    CHECK(statusOf(r, "A.bad") == Status::Fail);
+    CHECK(contains(r.find("A.bad")->detail, "a -> b"));
+    CHECK(contains(r.find("A.bad")->detail, "x.cpp:4 <here>"));
+    CHECK(statusOf(r, "off") == Status::Skip);
+    CHECK(contains(r.find("err")->detail, "text & more"));
+}
+
+static void wholeCommand() {
+    CHECK(readOutput("auto", "all good\n", 0).tests[0].status == Status::Pass);
+    CHECK(readOutput("auto", "bad\n", 3).tests[0].status == Status::Fail);
+    CHECK(readOutput("go", "all good\n", 0).tests.empty());
+}
+
+static void codes() {
+    CHECK(errorCode("PermissionError: [WinError 32] text") == "32");
+    CHECK(errorCode("Access is denied. (os error 5)") == "5");
+    CHECK(errorCode("Os { code: 32, kind: Uncategorized }") == "32");
+    CHECK(errorCode("EPERM: operation not permitted, rename") == "5");
+    CHECK(errorCode("rename a b: Access is denied.") == "5");
+    CHECK(errorCode("[WinError 3] The system cannot find the path") == "");
+    CHECK(errorCode("exit code: 1") == "");
+    addErrorText("32", "Dosya ba\xC5\x9Fka bir i\xC5\x9Flem taraf\xC4\xB1ndan kullan\xC4\xB1ld\xC4\xB1\xC4\x9F\xC4\xB1ndan.\r\n");
+    CHECK(errorCode("rename a b: Dosya ba\xC5\x9Fka bir i\xC5\x9Flem taraf\xC4\xB1ndan kullan\xC4\xB1ld\xC4\xB1\xC4\x9F\xC4\xB1ndan.") == "32");
+}
+
+static void evidence() {
+    auto dir = std::filesystem::temp_directory_path() / "rsheldfile-unit";
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "store_test.go") << "package store\n\nfunc open(t *testing.T) {\n\tif err := os.RemoveAll(\"data.db\"); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n\nfunc TestSave(t *testing.T) {\n\tif err := s.Save(); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n";
+    Sources src(dir.string());
+    std::vector<string> held = {"C:\\Temp\\r1\\TestSave1\\001\\data.db", "C:\\Temp\\r1\\TestSave1\\001\\snap\\meta.json"};
+
+    Evidence e = findEvidence("    store_test.go:11: rename C:\\Temp\\r1\\TestSave1\\001\\data.tmp C:\\Temp\\r1\\TestSave1\\001\\data.db: Access is denied.\n", held, src);
+    CHECK(e.operation == "rename" && e.code == "5" && e.origin == Origin::Project && e.countsAsFinding());
+
+    e = findEvidence("    store_test.go:5: unlinkat .\\data.db: The process cannot access the file because it is being used by another process.\n", held, src);
+    CHECK(e.operation == "delete" && e.code == "32" && e.origin == Origin::Test && !e.countsAsFinding());
+
+    // the folder above a held file was moved
+    e = findEvidence("    store_test.go:11: rename C:\\Temp\\r1\\TestSave1\\001\\snap C:\\Temp\\r1\\TestSave1\\001\\done: Access is denied.\n", held, src);
+    CHECK(e.operation == "rename" && e.heldPath == held[1] && e.countsAsFinding());
+
+    e = findEvidence("    testing.go:1369: TempDir RemoveAll cleanup: unlinkat C:\\Temp\\r1\\TestSave1\\001\\data.db: The process cannot access the file because it is being used by another process.\n", held, src);
+    CHECK(e && e.origin == Origin::Test);
+
+    // "remove" is not "move", and a helper file outside *_test.go is read as well
+    std::ofstream(dir / "helpers.go") << "package store\n\nfunc check(t *testing.T, err error) {\n\tif err != nil {\n\t\tt.Fatalf(\"err: %v\", err)\n\t}\n}\n";
+    Sources src2(dir.string());
+    e = findEvidence("    helpers.go:5: err: permissions test failed: remove C:\\Temp\\r1\\TestSave1\\001\\data.db: The process cannot access the file because it is being used by another process.\n", held, src2);
+    CHECK(e.operation == "delete" && e.origin == Origin::Project && e.countsAsFinding());
+
+    // a held file named LOG has nothing to do with the word "log"
+    CHECK(!findEvidence("opening log\n    store_test.go:11: Save: got error: Access is denied.\nlog closed\n", {"C:\\Temp\\r1\\db\\LOG"}, src));
+    CHECK(findEvidence("    store_test.go:11: rename C:\\Temp\\r1\\db\\LOG C:\\Temp\\r1\\db\\LOG.old: Access is denied.\n", {"C:\\Temp\\r1\\db\\LOG"}, src));
+
+    // an error about some other file proves nothing
+    CHECK(!findEvidence("    store_test.go:11: rename C:\\Temp\\r1\\other.tmp C:\\Temp\\r1\\other: Access is denied.\n", held, src));
+    CHECK(!findEvidence("    store_test.go:11: open C:\\Temp\\r1\\TestSave1\\001\\data.db.bak: Access is denied.\n", held, src));
+
+    // Python: doubled backslashes, and the frames say whose call it was
+    held = {"D:\\t\\pytest-0\\test_set0\\.env"};
+    e = findEvidence(R"(tests\test_set.py:12: 
+_ _ _
+src\conf\main.py:215: in rewrite
+    os.replace(tmp, path)
+E   PermissionError: [WinError 5] Access is denied: 'D:\\t\\pytest-0\\test_set0\\.tmp_ab' -> 'D:\\t\\pytest-0\\test_set0\\.env'
+
+src\conf\main.py:215: PermissionError
+)", held, src);
+    CHECK(e.operation == "rename" && e.origin == Origin::Project && e.where == "src\\conf\\main.py:215");
+    e = findEvidence(R"(>       shutil.rmtree(p)
+tests\test_set.py:12: 
+_ _ _
+C:\Python312\Lib\shutil.py:770: in rmtree
+E   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'D:\\t\\pytest-0\\test_set0\\.env'
+
+C:\Python312\Lib\shutil.py:666: PermissionError
+)", held, src);
+    CHECK(e.operation == "delete" && e.origin == Origin::Test);
+
+    // Node: file URLs and the deepest frame first
+    held = {"D:\\w\\test.db"};
+    e = findEvidence(R"(      error: "EPERM: operation not permitted, rename 'D:\\w\\test.db~' -> 'D:\\w\\test.db'"
+      stack: |-
+        Object.renameSync (node:fs:1012:11)
+        save (file:///D:/w/lib/storage.js:40:9)
+        TestContext.<anonymous> (file:///D:/w/test/a.test.js:3:54)
+)", held, src);
+    CHECK(e.operation == "rename" && e.origin == Origin::Project && e.where == "D:/w/lib/storage.js:40");
+    e = findEvidence("  EBUSY: resource busy or locked, unlink 'D:\\w\\test.db'\n      at Object.unlinkSync (node:fs:1948:11)\n      at Context.<anonymous> (test\\a.js:1:81)\n", held, src);
+    CHECK(e.operation == "delete" && e.origin == Origin::Test);
+    // no stack: a delete proves nothing, a rename does
+    e = findEvidence("  Error: EBUSY: resource busy or locked, unlink 'D:\\w\\test.db'\n", held, src);
+    CHECK(e && !e.countsAsFinding());
+    e = findEvidence("  Error: EBUSY: resource busy or locked, rename 'D:\\w\\test.db' -> 'D:\\w\\old.db'\n", held, src);
+    CHECK(e.countsAsFinding());
+    std::filesystem::remove_all(dir);
+}
+
+static Run run(const string& holder, std::vector<TestResult> tests, int held = 1) {
+    Run r;
+    r.holder = holder;
+    r.results.tests = std::move(tests);
+    r.held = holder.empty() ? 0 : held;
+    r.heldPaths = {"C:\\t\\one\\two\\a.dat"};
+    for (auto& t : r.results.tests) r.output += t.detail;
+    return r;
+}
+
+static void comparing() {
+    Sources src("does-not-exist");
+    const string bad = "  Error: EBUSY: resource busy or locked, rename 'C:\\t\\one\\two\\a.dat' -> 'b'\n";
+    const Status P = Status::Pass, F = Status::Fail;
+    std::vector<Run> plain = {run("", {{"a", P, ""}, {"b", P, ""}, {"flaky", P, ""}, {"c", P, ""}, {"p", P, ""}, {"p/x", P, ""}, {"broken", F, ""}}),
+                              run("", {{"a", P, ""}, {"b", P, ""}, {"flaky", F, ""}, {"c", P, ""}, {"p", P, ""}, {"p/x", P, ""}, {"broken", F, ""}})};
+    std::vector<Run> held = {run("strict", {{"a", F, bad}, {"b", F, "expected 1, got 2"}, {"flaky", F, bad}, {"c", F, bad}, {"p", F, ""}, {"p/x", F, bad}, {"broken", F, bad}}),
+                             run("strict", {{"a", F, bad}, {"b", F, "expected 1, got 2"}, {"flaky", F, bad}, {"c", P, ""}, {"p", F, ""}, {"p/x", F, bad}, {"broken", F, bad}})};
+    Verdict v = compare(plain, held, src);
+    CHECK(v.stable == 5);
+    CHECK(v.findings.size() == 2 && v.findings[0].test == "a" && v.findings[1].test == "p/x");
+    CHECK(v.unclear.size() == 1 && v.unclear[0].test == "b");
+    CHECK(v.unsteady.size() == 1 && v.unsteady[0].test == "c");
+    CHECK(v.exitCode() == 1);
+
+    // a mess left behind is not a finding
+    confirm(v, run("", {{"a", F, ""}, {"b", P, ""}, {"p/x", P, ""}}));
+    CHECK(v.findings.size() == 1 && v.findings[0].test == "p/x");
+    CHECK(v.stillFailing.size() == 1);
+
+    // nothing held is not a pass
+    v = compare(plain, {run("strict", {{"a", P, ""}}, 0), run("strict", {{"a", P, ""}}, 0)}, src);
+    CHECK(v.notTested.size() == 1 && v.exitCode() == 2);
+    CHECK(contains(report({}, plain, v), "NOT TESTED with the strict holder"));
+
+    // tests that vanish are not a pass either
+    plain = {run("", {{"a", P, ""}, {"b", P, ""}})};
+    v = compare(plain, {run("strict", {{"a", P, ""}}), run("strict", {{"a", P, ""}, {"b", Status::Started, ""}})}, src);
+    CHECK(v.unfinished.size() == 1 && v.unfinished[0].test == "b" && v.exitCode() == 2);
+
+    // a crash that names a held file is a finding, whichever test was running
+    Run c1 = run("strict", {{"a", P, ""}}), c2 = run("strict", {{"b", P, ""}});
+    c1.output = c2.output = "panic: store: rename C:\\t\\one\\two\\a.dat C:\\t\\one\\b: Access is denied.\n\ngoroutine 7 [running]:\npanic({0x6b, 0x56})\n\tC:/go/src/runtime/panic.go:859 +0x125\nstore.(*DB).Save(...)\n\tC:/p/store.go:40 +0x25\n";
+    v = compare(plain, {c1, c2}, src);
+    CHECK(v.findings.size() == 1 && v.findings[0].evidence.where == "C:/p/store.go:40" && v.exitCode() == 1);
+
+    // all quiet
+    v = compare(plain, {run("shared", {{"a", P, ""}, {"b", P, ""}})}, src);
+    CHECK(v.exitCode() == 0);
+    CHECK(contains(report({}, plain, v), "No failure was tied to a held file in 2 steady tests."));
+}
+
+int main() {
+    goText();
+    goJson();
+    pytest();
+    tap();
+    cargo();
+    junit();
+    wholeCommand();
+    codes();
+    evidence();
+    comparing();
+    puts(failures ? "unit tests FAILED" : "unit tests passed");
+    return failures != 0;
+}
