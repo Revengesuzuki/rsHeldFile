@@ -1,0 +1,42 @@
+name: rsHeldFile
+description: Runs your tests again while every new file is held open, the way an antivirus does, and lists what breaks. Windows runners only.
+inputs:
+  command:
+    description: The test command, for example go test -v ./...
+    required: true
+  options:
+    description: Options for rsheldfile, separated by spaces, for example --hold 500 --junit results.xml
+    default: ''
+  working-directory:
+    description: Where the command runs
+    default: '.'
+outputs:
+  exit-code:
+    description: 0 no failure was tied to a held file, 1 at least one was, 2 no full answer
+    value: ${{ steps.run.outputs.exit-code }}
+runs:
+  using: composite
+  steps:
+    # Built from the revision you named in "uses", so there is no download to trust.
+    - id: run
+      shell: pwsh
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        RSHELDFILE_SOURCE: ${{ github.action_path }}
+        RSHELDFILE_COMMAND: ${{ inputs.command }}
+        RSHELDFILE_OPTIONS: ${{ inputs.options }}
+      run: |
+        if (-not $IsWindows) { Write-Output '::error::rsHeldFile works on Windows runners only. Nothing was tested.'; exit 2 }
+        $source, $command = $env:RSHELDFILE_SOURCE, $env:RSHELDFILE_COMMAND
+        $options = @(-split $env:RSHELDFILE_OPTIONS)
+        $build = Join-Path $env:RUNNER_TEMP 'rsheldfile-build'
+        $log = (cmake -S $source -B $build 2>&1) + (cmake --build $build --config Release --target rsheldfile 2>&1)
+        $exe = Get-ChildItem $build -Recurse -Filter rsheldfile.exe | Select-Object -First 1
+        if (-not $exe) { $log; Write-Output '::error::rsHeldFile could not be built. Nothing was tested.'; exit 2 }
+        Remove-Item Env:RSHELDFILE_*
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        & $exe.FullName run @options -- $command | Tee-Object -Variable report
+        $code = $LASTEXITCODE
+        "exit-code=$code" >> $env:GITHUB_OUTPUT
+        @('~~~~~~text') + $report + '~~~~~~' >> $env:GITHUB_STEP_SUMMARY
+        exit $code

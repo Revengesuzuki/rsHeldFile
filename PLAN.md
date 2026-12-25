@@ -1,6 +1,6 @@
 # rsHeldFile plan
 
-Written 25 December 2026, after a first experiment. Final release is due 23 January 2027.
+Written 25 December 2026, after a first experiment. Updated the same day after the field test. Final release is due 23 January 2027.
 
 ## What it does
 
@@ -55,7 +55,7 @@ What a call returns while another process holds the file:
 
 ## Then
 
-- 11 to 20 January: GitHub Action, Windows x64 download, a field test on 20 projects not chosen by reading their code. Every finding is checked by hand, and the false alarm rate goes in the README.
+- 11 to 20 January: improvements, mainly from the list under "Next".
 - From 21 January: audits and fixes only. Final release ready on 23 January.
 
 ## Limits to state in the README
@@ -75,12 +75,38 @@ What a call returns while another process holds the file:
 - Test code and project code are told apart by the stack trace (Python, Node) or by reading the source line that reported the error (Go, Rust).
 - A failed rename of unknown origin counts. A failed delete of unknown origin does not, because it is usually cleanup.
 - Go's `t.TempDir` uses `GOTMPDIR`, so that variable points at the watched folder too. The compiler's `go-build` folders are skipped.
+- The GitHub Action builds the tool from its own source instead of downloading a program, so the version in `uses` is the version that runs. It fails on exit code 2 as well, because a test that could not run should not look green.
+- The Windows download is packed by a manual run of the `ci` workflow and attached to the release by hand.
 - When only "did not finish" remains, the exit code is 2.
 - The three-names limit starts over after a pause of one second plus five hold times.
 
+## Field test, 25 December 2026
+
+Projects came from package lists: the file, cache, configuration, database and logging sections of a Go list, PyPI's 3000 most downloaded packages whose summary has one of those words, and npm and crates.io packages with those keywords. Each list was shuffled with a fixed seed and read from the top. Rules, decided by running and never by reading code: the tests run with a known runner on Linux in under 30 seconds, more pass than fail, and they create at least five files of their own. One library for atomic writes was left out because the first experiment had looked for such projects.
+
+- 153 projects were looked at to get 20 that could be measured: 8 Go, 6 Python, 3 Rust, 3 Node.
+- 124 findings in 7 projects, from 9 calls. Each was checked against the source. No false alarm.
+- Two of the nine calls are in a library the project uses, not in the project.
+- "Changed, cause not shown" appeared in 5 projects, "own setup or cleanup" in 4. The second list was right each time.
+- In one project a held file broke the import of the test files, so the `strict` run gave no answer.
+- The runs took 63 Windows minutes in four jobs. Later changes were tried on the saved output, without new runs.
+
+What it showed, and what changed:
+
+1. A path relative to the project was not recognised.
+2. A Go test that panics with an error from the project was taken for the test's own mistake.
+3. Jest's cache and rustdoc's build folders were held. That broke the runner and made 47 documentation tests fail. Both are skipped now, and two projects that write nothing themselves correctly became "not tested".
+4. testify prints errors in Go syntax (`Err:0x20`) and puts the place above the error. Both are read now.
+5. pytest leaves one underscore around a long test name. The details of such tests were lost.
+6. "Did not finish" now shows the last lines of the run.
+
+## Decision: error 32 without a file name
+
+Rust's errors never name the file. A line with `Os { code: 32` or `(os error 32)` now counts as a finding if the source line that reported it, and the two above it, make no file call of their own. Error 33 is treated the same way. Error 5 is not, because it has other causes. In other languages an error names its file, so an error 32 there about a file that was not held stays in "cause not shown".
+
 ## Next
 
-1. Field test on 20 projects not chosen by reading their code, every finding checked by hand.
-2. GitHub Action and a Windows x64 download.
-3. Decide what to do with error 32 when the message names no file. It lands in "cause not shown" today.
-4. A way to say which folders to skip or add, if the field test shows a need.
+1. A way to say which folders to skip or add. The field test did not need it, so wait for a real case.
+2. Rust error 5 without a file name: a rename onto a held file gives it, so these cases are missed today.
+3. Two holders on one file, or a longer hold for slow retries, only if someone asks.
+4. `spike` holds the first experiment (`matrix.cpp` produced the table in the README). Delete it once that is copied or no longer wanted.
