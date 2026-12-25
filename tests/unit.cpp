@@ -258,6 +258,13 @@ static void evidence() {
     // testify prints the error in Go syntax
     e = findEvidence("    move_test.go:68: \n        \tError:      \tExpected nil, but got: &os.LinkError{Op:\"rename\", Old:\"C:/Temp/r1/TestSave1/001/data.db\", New:\"C:/x\", Err:0x20}\n", held, src);
     CHECK(e.code == "32" && e.operation == "rename" && e.countsAsFinding());
+    std::string trace = "        \tError Trace:\t" + (dir / "store_test.go").generic_string() + ":", received = "\n        \tError:      \tReceived unexpected error:\n        \t            \trename C:\\Temp\\r1\\TestSave1\\001\\data.db C:\\x: Access is denied.\n";
+    CHECK(findEvidence(trace + "11" + received, held, src).where.ends_with("store_test.go:11"));
+    CHECK(findEvidence(trace + "11" + received, held, src).countsAsFinding());
+    std::ofstream(dir / "move_test.go") << "package store\n\nfunc TestMove(t *testing.T) {\n\trequire.NoError(t, os.Rename(a, b))\n}\n";
+    Sources moved(dir.string());
+    trace = "        \tError Trace:\t" + (dir / "move_test.go").generic_string() + ":4";
+    CHECK(findEvidence(trace + received, held, moved).origin == Origin::Test);
     CHECK(errorCode("Err:0x2}") == "" && errorCode("Err:0x5}") == "5" && errorCode("Err:0x91}") == "145" && errorCode("Err:0x200}") == "");
 
     // a relative path, as the program was given it
