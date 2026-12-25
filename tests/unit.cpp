@@ -104,6 +104,10 @@ FAILED test_a.py::test_p[c - d] - AssertionError: no
     CHECK(statusOf(v, "test_a.py::TestC::test_in") == Status::Fail);
     CHECK(statusOf(v, "test_a.py::test_p[a b]") == Status::Pass);
     CHECK(statusOf(v, "test_a.py::test_s") == Status::Skip);
+
+    // a long name leaves one underscore on each side, and "_ _ _" only separates frames
+    r = readPytest("_ ERROR at teardown of TestPaths.test_a_very_long_name _\n_ _ _ _ _ _\ntests\\test_x.py:3: PermissionError\n==== short ====\nERROR tests/test_x.py::TestPaths::test_a_very_long_name - x\n");
+    CHECK(r.tests.size() == 1 && contains(r.tests[0].detail, "test_x.py:3"));
 }
 
 static void tap() {
@@ -234,6 +238,27 @@ static void evidence() {
     std::string panic = "panic: cannot save: unlinkat C:\\Temp\\r1\\TestSave1\\001\\data.db: The process cannot access the file because it is being used by another process.\n\ngoroutine 7 [running]:\nstore.TestSave(0x1)\n\t" + (dir / "store_test.go").generic_string();
     CHECK(findCrash(panic + ":11 +0x125\n", held, src).origin == Origin::Project);
     CHECK(findCrash(panic + ":5 +0x125\n", held, src).origin == Origin::Test);
+
+    // Node's util.inspect puts the call on a line of its own
+    e = findEvidence("  Error {\n    code: 'EBUSY',\n    dest: 'D:\\\\w\\\\test.db',\n    path: 'C:\\\\Temp\\\\r1\\\\TestSave1\\\\001\\\\data.db',\n    syscall: 'rename',\n  }\n", held, src);
+    CHECK(e.code == "32" && e.operation == "rename");
+
+    // Rust names no file. The source line tells the project's call from the test's own.
+    std::filesystem::create_directories(dir / "src");
+    std::ofstream(dir / "src" / "disk.rs") << "fn a() {\n    save(&p).unwrap();\n}\n\nfn b() {\n    std::fs::write(&p, \"x\").unwrap();\n}\n";
+    Sources rust(dir.string());
+    std::string os32 = ":15:\ncalled `Result::unwrap()` on an `Err` value: Os { code: 32, kind: Uncategorized, message: \"The process cannot access the file because it is being used by another process.\" }\n";
+    e = findEvidence("thread 'a' panicked at src\\disk.rs:2" + os32, held, rust);
+    CHECK(e.countsAsFinding() && e.heldPath.empty() && e.code == "32");
+    e = findEvidence("thread 'b' panicked at src\\disk.rs:6" + os32, held, rust);
+    CHECK(e && !e.countsAsFinding() && e.origin == Origin::Test);
+    CHECK(!findEvidence("thread 'c' panicked at src\\gone.rs:6" + os32, held, rust).countsAsFinding());
+    CHECK(!findEvidence("thread 'a' panicked at src\\disk.rs:2:15:\nOs { code: 5, kind: PermissionDenied, message: \"Access is denied.\" }\n", held, rust));
+
+    // testify prints the error in Go syntax
+    e = findEvidence("    move_test.go:68: \n        \tError:      \tExpected nil, but got: &os.LinkError{Op:\"rename\", Old:\"C:/Temp/r1/TestSave1/001/data.db\", New:\"C:/x\", Err:0x20}\n", held, src);
+    CHECK(e.code == "32" && e.operation == "rename" && e.countsAsFinding());
+    CHECK(errorCode("Err:0x2}") == "" && errorCode("Err:0x5}") == "5" && errorCode("Err:0x91}") == "145" && errorCode("Err:0x200}") == "");
 
     // a relative path, as the program was given it
     CHECK(findEvidence("    store_test.go:11: remove test/1: The process cannot access the file because it is being used by another process.\n", {"D:\\w\\p\\test\\1"}, src));

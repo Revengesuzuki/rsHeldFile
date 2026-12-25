@@ -112,15 +112,39 @@ static void languages() {
     if (have(L"cargo", L"--version")) {
         fs::path p = work / L"rust";
         write(p / "Cargo.toml", "[package]\nname = \"store\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+        // Rust's own error names no file, so the source line has to show whose call it was
         write(p / "src" / "lib.rs",
-              "#[cfg(test)]\nmod tests {\n    #[test]\n    fn save() {\n        let p = std::env::temp_dir().join(\"data.tmp\");\n        std::fs::write(&p, \"x\").unwrap();\n"
-              "        std::thread::sleep(std::time::Duration::from_millis(20));\n        std::fs::rename(&p, p.with_extension(\"db\")).unwrap();\n    }\n    #[test]\n    fn nothing() {}\n}\n");
-        // Rust's own error names no file, so the tool must not claim to know the cause
-        Answer a = call(L"run --holder strict --dir \"" + p.wstring() + L"\" ", L"cargo test");
-        CHECK(a.code == 0);
-        std::string unclear = section(a.text, "Changed, cause not shown");
-        CHECK(count(unclear, "  tests::save\n") == 1 && count(unclear, "code: 32") == 1);
-        CHECK(count(unclear, "tests::nothing") == 0);
+              "use std::{fs, io, path::Path, thread, time::Duration};\n"
+              "\n"
+              "pub fn save(path: &Path) -> io::Result<()> {\n"
+              "    let tmp = path.with_extension(\"tmp\");\n"
+              "    fs::write(&tmp, \"x\")?;\n"
+              "    thread::sleep(Duration::from_millis(20));\n"
+              "    fs::rename(&tmp, path)\n"
+              "}\n"
+              "\n"
+              "#[cfg(test)]\n"
+              "mod tests {\n"
+              "    use super::*;\n"
+              "\n"
+              "    #[test]\n"
+              "    fn saving() {\n"
+              "        let dir = std::env::temp_dir();\n"
+              "        save(&dir.join(\"data.db\")).unwrap();\n"
+              "    }\n"
+              "\n"
+              "    #[test]\n"
+              "    fn cleaning() {\n"
+              "        let path = std::env::temp_dir().join(\"old.db\");\n"
+              "        fs::write(&path, \"x\").unwrap();\n"
+              "        thread::sleep(Duration::from_millis(20));\n"
+              "        fs::remove_file(&path).unwrap();\n"
+              "    }\n"
+              "\n"
+              "    #[test]\n"
+              "    fn nothing() {}\n"
+              "}\n");
+        checkLanguage(p, L"cargo test", "tests::saving\n", "tests::cleaning\n", "tests::nothing", "lib.rs:17");
     }
 }
 
