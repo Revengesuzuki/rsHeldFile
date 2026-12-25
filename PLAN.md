@@ -217,6 +217,25 @@ One run of 11 minutes: 7 Rust crates from the list above, 3 Go and 2 Python proj
 - The hold that follows a rename was found here. In one project 20 failures were not counted because the tool saw 19 blocked renames in one run.
 - The project names went in and the results came out encrypted. The branch with the script was deleted afterwards.
 
+## Sixteen new projects, written down before the measurement, 26 December 2026
+
+Version 0.5.0 under Wine, on projects that none of the earlier tests used. A name that appears anywhere in the saved notes of those tests is left out.
+
+| Pool | Kept if, outside its tests, it calls | Projects | Run with |
+|---|---|---|---|
+| All GitHub projects in the awesome-go list | `os.Rename` | 4 | `go test -v` for two, `go test -json` for two |
+| The 15000 most downloaded PyPI packages | `os.rename`, `os.replace` or `shutil.move` | 5 | `pytest -rA`, `pytest -v`, JUnit XML for two, `unittest` for one |
+| npm packages with a keyword about files, caches, configuration, databases or logs, and tests in the package | `rename` or `renameSync` of `fs` | 4 | `node --test` for two, `mocha --reporter tap` for two |
+| The 938 crates of 25 December | `fs::rename`, `persist` or `MoveFileEx` | 3 | `cargo test` |
+
+Each pool is shuffled with the seed 20261226 and read from the top. A project counts if it installs without a compiler or a service, one plain run takes less than 60 seconds, at least one test passes in both plain runs, and at least one file is held. The first ones that qualify are taken, whatever they show. If a pool runs dry, the next pool fills the place and the table says so.
+
+What is counted, by reading the source of every changed test:
+
+- False alarm: a finding whose test did not fail because of a call of the project, or of a library it uses, on a held file. A wrong file or a wrong operation counts as well.
+- Missed: a test that failed in every held run for that reason and is not a finding.
+- Reader error: the number of tests that passed and failed differs from what the runner itself prints.
+
 ## Next
 
 1. Until 20 January: only what turns up in use. The planned work is done.
