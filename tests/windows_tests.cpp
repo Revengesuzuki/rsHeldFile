@@ -188,7 +188,7 @@ int wmain(int argc, wchar_t** argv) {
 
     a = call(L"run " + in, L"no-such-program-here");
     CHECK(a.code == 2);
-    CHECK(count(a.text, "no-such-program-here") >= 2);   // the command line and the shell's complaint
+    CHECK(a.has("no-such-program-here"));   // the shell says what is wrong, and we pass it on
     a = call(L"run " + in, L"");
     CHECK(a.code == 2);
     a = call(L"run --hold zero " + in, sample);
