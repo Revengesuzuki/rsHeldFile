@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 
+#include "blocked.hpp"
 #include "evidence.hpp"
 #include "results.hpp"
 
@@ -11,6 +12,8 @@ struct Run {
     Results results;
     std::string output;
     std::vector<std::string> heldPaths;
+    Record record;
+    std::vector<std::string> roots;   // the watched folders; a line that names only them says nothing
     unsigned exitCode = 0;
     bool timedOut = false;
     double seconds = 0;
@@ -21,7 +24,9 @@ struct Run {
 struct Change {
     std::string test, holder;
     Evidence evidence;
-    std::string hint;   // an output line, when no held file is named
+    std::string hint;    // an output line, when no held file is named
+    std::string moved;   // "a -> b", a rename that the plain runs did and this one did not
+    std::string clue;    // a held file that the output names without an error
 };
 
 struct Verdict {
@@ -32,6 +37,7 @@ struct Verdict {
     std::vector<Change> unsteady;         // failed in some held runs only
     std::vector<Change> unfinished;       // passed before, gave no result while files were held
     std::vector<Change> stillFailing;     // also fails afterwards without a holder
+    std::vector<std::string> blocked;     // renames that did not happen and belong to no listed test
     std::vector<std::string> notTested;   // holders that held nothing
 
     // 0 nothing found, 1 findings, 2 no full answer

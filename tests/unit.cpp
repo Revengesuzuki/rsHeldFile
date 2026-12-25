@@ -253,7 +253,8 @@ static void evidence() {
     e = findEvidence("thread 'b' panicked at src\\disk.rs:6" + os32, held, rust);
     CHECK(e && !e.countsAsFinding() && e.origin == Origin::Test);
     CHECK(!findEvidence("thread 'c' panicked at src\\gone.rs:6" + os32, held, rust).countsAsFinding());
-    CHECK(!findEvidence("thread 'a' panicked at src\\disk.rs:2:15:\nOs { code: 5, kind: PermissionDenied, message: \"Access is denied.\" }\n", held, rust));
+    e = findEvidence("thread 'a' panicked at src\\disk.rs:2:15:\nOs { code: 5, kind: PermissionDenied, message: \"Access is denied.\" }\n", held, rust);
+    CHECK(e.code == "5" && !e.countsAsFinding());   // compare() looks for the blocked rename
 
     // testify prints the error in Go syntax
     e = findEvidence("    move_test.go:68: \n        \tError:      \tExpected nil, but got: &os.LinkError{Op:\"rename\", Old:\"C:/Temp/r1/TestSave1/001/data.db\", New:\"C:/x\", Err:0x20}\n", held, src);
@@ -365,6 +366,119 @@ static void comparing() {
     CHECK(contains(report({}, plain, v), "No failure was tied to a held file in 2 steady tests."));
 }
 
+static void blocked() {
+    CHECK(nameShape("data.tmp-20413") == nameShape("DATA.tmp-7"));
+    CHECK(nameShape(".tmpAbCdEf") == nameShape(".tmpzzzzzz") && nameShape("tmpav40crtq.txt") == nameShape("tmp_b3dkqxz.txt"));
+    CHECK(nameShape("3f2a9c1be0.json") == nameShape("77aa01c9ff2.json"));
+    CHECK(nameShape("template.txt") != nameShape("tempfile.txt") && nameShape("tmpl.c") != nameShape("tmpx.c"));
+
+    using E = FileEvent;
+    auto added = [](long long ms, const char* p) { return E{E::Added, ms, p, {}}; };
+    auto renamed = [](long long ms, const char* a, const char* b) { return E{E::Renamed, ms, a, b}; };
+    Record plain{{added(1, "C:\\t\\1\\x\\db.json"), added(5, "C:\\t\\1\\x\\db.json.tmp-11"), renamed(6, "C:\\t\\1\\x\\db.json.tmp-11", "C:\\t\\1\\x\\db.json")}, {}, false};
+    Record held{{added(1, "C:\\t\\3\\x\\db.json"), added(5, "C:\\t\\3\\x\\db.json.tmp-29")}, {{"C:\\t\\3\\x\\db.json", 2, 202}}, true};
+    auto b = blockedRenames({&plain, &plain}, held);
+    CHECK(b.size() == 1 && b[0].onto && b[0].sure && b[0].blocker == "C:\\t\\3\\x\\db.json");
+
+    Record r = held;
+    r.holds[0].to = 3;   // let go before the temp file was there
+    CHECK(blockedRenames({&plain}, r).empty());
+    r = held;
+    r.holds[0].path = "C:\\t\\3\\y\\db.json";   // another folder
+    CHECK(blockedRenames({&plain}, r).empty());
+    r = held;
+    r.events.push_back(renamed(250, "C:\\t\\3\\x\\db.json.tmp-29", "C:\\t\\3\\x\\db.json"));   // a retry worked
+    CHECK(blockedRenames({&plain}, r).empty());
+    r = held;
+    r.events.push_back(added(100, "C:\\t\\3\\x\\db.json.tmp-30"));   // a retry with a new name worked
+    r.events.push_back(renamed(250, "C:\\t\\3\\x\\db.json.tmp-30", "C:\\t\\3\\x\\db.json"));
+    CHECK(blockedRenames({&plain}, r).empty());
+    CHECK(blockedRenames({&plain, &held}, held).empty());   // does not always happen in the plain runs
+
+    // the same temp name twice: the first rename worked, the second did not
+    r = held;
+    r.events.insert(r.events.end(), {renamed(6, held.events[1].path.c_str(), "C:\\t\\3\\x\\db.json"), added(30, held.events[1].path.c_str())});
+    CHECK(blockedRenames({&plain}, r).size() == 1);
+
+    // the file itself is held: only the strict holder is in its way
+    r = held;
+    r.holds = {{"C:\\t\\3\\x\\db.json.tmp-29", 5, 205}};
+    CHECK(blockedRenames({&plain}, r).empty());
+    r.allowDelete = false;
+    b = blockedRenames({&plain}, r);
+    CHECK(b.size() == 1 && !b[0].onto);
+
+    // a folder with a held file in it
+    Record folder{{added(1, "C:\\t\\1\\snap.12"), renamed(4, "C:\\t\\1\\snap.12", "C:\\t\\1\\snap")}, {}, true};
+    b = blockedRenames({&folder}, {{added(1, "C:\\t\\3\\snap.77")}, {{"C:\\t\\3\\snap.77\\meta", 2, 202}}, true});
+    CHECK(b.size() == 1 && b[0].blocker == "C:\\t\\3\\snap.77\\meta" && b[0].targets.empty());
+
+    // a log that is renamed now and then: worth showing, no proof
+    Record log{{added(1, "C:\\p\\a.log"), renamed(4, "C:\\p\\a.log", "C:\\p\\a.1.log"), added(5, "C:\\p\\b.log")}, {}, true};
+    b = blockedRenames({&log}, {{added(1, "C:\\p\\a.log")}, {{"C:\\p\\a.log", 1, 201}}, false});
+    CHECK(b.size() == 1 && b[0].sure && b[0].targets.size() == 1 && b[0].targets[0] == "a.1.log");
+    log.events.push_back(added(9, "C:\\q\\a.log"));
+    b = blockedRenames({&log}, {{added(1, "C:\\p\\a.log")}, {{"C:\\p\\a.log", 1, 201}}, false});
+    CHECK(b.size() == 1 && !b[0].sure);
+}
+
+// Failures whose output hides the error or the file
+static void hidden() {
+    auto dir = std::filesystem::temp_directory_path() / "rsheldfile-unit";
+    std::filesystem::create_directories(dir / "src");
+    std::ofstream(dir / "src" / "disk.rs") << "fn a() {\n    save(&p).unwrap();\n}\n";
+    Sources src(dir.string());
+    using E = FileEvent;
+    const char* five = "thread 'x' panicked at src\\disk.rs:2:15:\ncalled `Result::unwrap()` on an `Err` value: Os { code: 5, kind: PermissionDenied, message: \"Access is denied.\" }\n";
+    auto run = [&](const char* holder, std::vector<TestResult> tests, std::vector<std::string> folders) {
+        Run r;
+        r.holder = holder;
+        r.results.tests = tests;
+        std::string root = *holder ? "C:\\t\\3\\" : "C:\\t\\1\\";
+        r.roots = {"C:\\t\\3"};
+        r.record.allowDelete = true;
+        for (auto& f : folders) {
+            std::string target = root + f + "\\db.json", temp = target + ".tmp-5";
+            r.record.events.push_back({E::Added, 1, target, {}});
+            r.record.events.push_back({E::Added, 9, temp, {}});
+            if (*holder) r.record.holds.push_back({target, 1, 201});
+            else r.record.events.push_back({E::Renamed, 10, temp, target});
+            r.heldPaths.push_back(target);
+        }
+        r.held = *holder ? 5 : 0;
+        return r;
+    };
+    auto P = Status::Pass, F = Status::Fail;
+    std::vector<Run> plain = {run("", {{"a", P, ""}, {"b", P, ""}, {"pkg TestSave/web", P, ""}}, {"one"})};
+
+    // error 5 without a file name, and a rename onto a held file that did not happen
+    Verdict v = compare(plain, {run("shared", {{"a", F, five}, {"b", P, ""}}, {"one"})}, src);
+    CHECK(v.findings.size() == 1 && v.findings[0].test == "a" && v.findings[0].evidence.operation == "rename" && v.findings[0].evidence.heldPath == "C:\\t\\3\\one\\db.json");
+    CHECK(contains(report({}, plain, v), "rename failed with error 5, shared holder"));
+    // the same error with every rename done has another cause
+    v = compare(plain, {run("shared", {{"a", F, five}, {"b", P, ""}}, {})}, src);
+    CHECK(v.findings.empty() && v.unclear.size() == 1 && contains(v.unclear[0].hint, "code: 5"));
+    // two such tests and one blocked rename: no telling which
+    v = compare(plain, {run("shared", {{"a", F, five}, {"b", F, five}}, {"one"})}, src);
+    CHECK(v.findings.empty() && v.unclear.size() == 2);
+
+    // the program hides the error, but the temp folder has the test's name
+    v = compare(plain, {run("shared", {{"a", P, ""}, {"b", P, ""}, {"pkg TestSave/web", F, "    web_test.go:40: got 500, want 200\n"}}, {"TestSave123\\001"})}, src);
+    CHECK(v.findings.size() == 1 && v.findings[0].test == "pkg TestSave/web" && v.exitCode() == 1);
+    CHECK(contains(report({}, plain, v), "a rename did not happen, shared holder"));
+    v = compare(plain, {run("shared", {{"a", P, ""}, {"b", P, ""}, {"pkg TestSave/web", F, "    web_test.go:40: got 500, want 200\n"}}, {"TestSaveAll123\\001"})}, src);
+    CHECK(v.findings.empty() && v.unclear.size() == 1 && v.unclear[0].moved.empty() && v.blocked.size() == 1);
+
+    // only a clue: the output names a held file
+    v = compare(plain, {run("shared", {{"a", F, "expected C:\\t\\3 to have no db.json\n"}, {"b", P, ""}}, {})}, src);
+    CHECK(v.unclear.size() == 1 && v.unclear[0].clue.empty());
+    Run r = run("shared", {{"a", F, "expected C:\\t\\3 to be empty, found old.dat\n"}, {"b", P, ""}}, {});
+    r.heldPaths = {"C:\\t\\3\\two\\new.dat", "C:\\t\\3\\two\\old.dat"};
+    v = compare(plain, {r}, src);
+    CHECK(v.findings.empty() && v.unclear.size() == 1 && v.unclear[0].clue == r.heldPaths[1]);
+    std::filesystem::remove_all(dir);
+}
+
 int main() {
     goText();
     goJson();
@@ -376,6 +490,8 @@ int main() {
     codes();
     evidence();
     comparing();
+    blocked();
+    hidden();
     puts(failures ? "unit tests FAILED" : "unit tests passed");
     return failures != 0;
 }

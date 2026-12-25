@@ -1,19 +1,25 @@
 #include "holder.hpp"
 
+#include <algorithm>
 #include <chrono>
 
 namespace {
 
-// Caches and build folders of the test runners. The project's own code does not write these.
-bool ignored(const std::wstring& path) {
-    size_t build = path.find(L"\\go-build");
-    if (build != std::wstring::npos && build + 9 < path.size() && iswdigit(path[build + 9])) return true;
-    for (const wchar_t* part : {L"\\.git\\", L"\\__pycache__\\", L"\\.pytest_cache\\", L"\\node-compile-cache\\", L"\\rustdoctest", L"\\jest\\haste-map-",
-                                L"\\jest\\jest-transform-cache-", L"\\jest\\perf-cache-"})
-        if (path.find(part) != std::wstring::npos) return true;
-    return false;
+// Does a name match a pattern with * and ?
+bool matches(const wchar_t* p, const wchar_t* s) {
+    for (; *p; p++, s++) {
+        if (*p == L'*') {
+            for (;; s++) {
+                if (matches(p + 1, s)) return true;
+                if (!*s) return false;
+            }
+        }
+        if (!*s || (*p != L'?' && *p != *s)) return false;
+    }
+    return !*s;
 }
 
+// How long ago the file was made
 double sinceCreation(HANDLE h) {
     BY_HANDLE_FILE_INFORMATION info;
     FILETIME now;
@@ -25,27 +31,50 @@ double sinceCreation(HANDLE h) {
 
 }   // namespace
 
-bool Holder::start(const std::vector<std::wstring>& folders, std::string& error) {
-    for (const std::wstring& root : folders) {
-        HANDLE d = CreateFileW(root.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                               FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
-        if (d == INVALID_HANDLE_VALUE) {
-            error = "cannot watch " + utf8(root) + ": error " + std::to_string(GetLastError());
-            stop();
-            return false;
-        }
-        HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        threads.emplace_back(&Holder::watch, this, d, root, ready);
-        bool ok = WaitForSingleObject(ready, 10000) == WAIT_OBJECT_0;
-        if (ok) CloseHandle(ready);
-        if (!ok || stopping) {
-            error = "Windows does not report file changes in " + utf8(root);
-            stop();
-            return false;
-        }
+// Caches and build folders of the test runners. The project's own code does not write these.
+bool Holder::ignored(const std::wstring& path) const {
+    size_t build = path.find(L"\\go-build");
+    if (build != std::wstring::npos && build + 9 < path.size() && iswdigit(path[build + 9])) return true;
+    for (const wchar_t* part : {L"\\.git\\", L"\\__pycache__\\", L"\\.pytest_cache\\", L"\\node-compile-cache\\", L"\\rustdoctest", L"\\jest\\haste-map-",
+                                L"\\jest\\jest-transform-cache-", L"\\jest\\perf-cache-"})
+        if (path.find(part) != std::wstring::npos) return true;
+    if (skip.empty()) return false;
+    std::wstring p = path;   // every part of the path is compared, so a folder name covers all in it
+    CharLowerBuffW(p.data(), (DWORD)p.size());
+    for (size_t from = 0, end; from <= p.size(); from = end + 1) {
+        end = std::min(p.find(L'\\', from), p.size());
+        std::wstring name = p.substr(from, end - from);
+        for (const std::wstring& pattern : skip)
+            if (matches(pattern.c_str(), name.c_str())) return true;
     }
+    return false;
+}
+
+bool Holder::start(const std::vector<std::wstring>& folders, std::string& error) {
+    for (const std::wstring& root : folders)
+        for (bool folderNames : {false, true})   // apart, so that folders never delay the files
+            if (!watchFolder(root, folderNames, error)) {
+                stop();
+                return false;
+            }
     threads.emplace_back(&Holder::work, this);
     return true;
+}
+
+bool Holder::watchFolder(const std::wstring& root, bool folderNames, std::string& error) {
+    HANDLE d = CreateFileW(root.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
+    if (d == INVALID_HANDLE_VALUE) {
+        error = "cannot watch " + utf8(root) + ": error " + std::to_string(GetLastError());
+        return false;
+    }
+    HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    threads.emplace_back(&Holder::watch, this, d, root, folderNames, ready);
+    bool ok = WaitForSingleObject(ready, 10000) == WAIT_OBJECT_0;
+    if (ok) CloseHandle(ready);
+    if (ok && !stopping) return true;
+    error = "Windows does not report file changes in " + utf8(root);
+    return false;
 }
 
 void Holder::stop() {
@@ -64,17 +93,27 @@ size_t Holder::heldSoFar() {
     return files.size();
 }
 
-void Holder::watch(HANDLE folder, std::wstring root, HANDLE ready) {
+void Holder::watch(HANDLE folder, std::wstring root, bool folderNames, HANDLE ready) {
     // Every microsecond here is a chance for the program to rename the file first.
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    if (holdMs && !folderNames) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
     if (root.back() != L'\\') root += L'\\';
     std::vector<DWORD> buffer(64 * 1024);
     OVERLAPPED o{};
     o.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     bool first = true;
-    while (!stopping) {
+    std::wstring oldName;
+    std::vector<FileEvent> seen;
+    auto each = [&](auto&& f) {
+        for (char* p = (char*)buffer.data();;) {
+            auto* n = (FILE_NOTIFY_INFORMATION*)p;
+            f(n->Action, root + std::wstring(n->FileName, n->FileNameLength / sizeof(wchar_t)));
+            if (!n->NextEntryOffset) break;
+            p += n->NextEntryOffset;
+        }
+    };
+    for (;;) {
         ResetEvent(o.hEvent);
-        if (!ReadDirectoryChangesW(folder, buffer.data(), (DWORD)(buffer.size() * sizeof(DWORD)), TRUE, FILE_NOTIFY_CHANGE_FILE_NAME, nullptr, &o, nullptr)) {
+        if (!ReadDirectoryChangesW(folder, buffer.data(), (DWORD)(buffer.size() * sizeof(DWORD)), TRUE, folderNames ? FILE_NOTIFY_CHANGE_DIR_NAME : FILE_NOTIFY_CHANGE_FILE_NAME, nullptr, &o, nullptr)) {
             if (first) stopping = true;
             if (first) SetEvent(ready);
             break;
@@ -82,8 +121,9 @@ void Holder::watch(HANDLE folder, std::wstring root, HANDLE ready) {
         if (first) SetEvent(ready);
         first = false;
         DWORD bytes = 0;
-        while (WaitForSingleObject(o.hEvent, 50) == WAIT_TIMEOUT && !stopping) {}
-        if (stopping) {
+        bool last = false;   // after the program has ended, wait until nothing new comes in
+        while (WaitForSingleObject(o.hEvent, 50) == WAIT_TIMEOUT && !(last = stopping)) {}
+        if (last) {
             CancelIoEx(folder, &o);
             GetOverlappedResult(folder, &o, &bytes, TRUE);
             break;
@@ -93,13 +133,22 @@ void Holder::watch(HANDLE folder, std::wstring root, HANDLE ready) {
             lostEvents++;
             continue;
         }
-        for (char* p = (char*)buffer.data();;) {
-            auto* n = (FILE_NOTIFY_INFORMATION*)p;
-            if (n->Action == FILE_ACTION_ADDED || n->Action == FILE_ACTION_RENAMED_NEW_NAME)
-                found(root + std::wstring(n->FileName, n->FileNameLength / sizeof(wchar_t)), n->Action == FILE_ACTION_RENAMED_NEW_NAME);
-            if (!n->NextEntryOffset) break;
-            p += n->NextEntryOffset;
-        }
+        if (holdMs && !folderNames && !stopping)
+            each([&](DWORD action, const std::wstring& path) {
+                if (action == FILE_ACTION_ADDED || action == FILE_ACTION_RENAMED_NEW_NAME) found(path, action == FILE_ACTION_RENAMED_NEW_NAME);
+            });
+        long long now = (long long)GetTickCount64();
+        each([&](DWORD action, const std::wstring& path) {
+            if (action == FILE_ACTION_RENAMED_OLD_NAME) oldName = path;
+            else if (ignored(path)) return;
+            else if (action == FILE_ACTION_ADDED) seen.push_back({FileEvent::Added, now, utf8(path), {}});
+            else if (action == FILE_ACTION_REMOVED) seen.push_back({FileEvent::Removed, now, utf8(path), {}});
+            else if (action == FILE_ACTION_RENAMED_NEW_NAME) seen.push_back({FileEvent::Renamed, now, utf8(oldName), utf8(path)});
+        });
+    }
+    {
+        std::lock_guard g(m);
+        events.insert(events.end(), seen.begin(), seen.end());
     }
     CloseHandle(o.hEvent);
     CloseHandle(folder);
@@ -147,7 +196,7 @@ void Holder::found(const std::wstring& path, bool renamed) {
 void Holder::keep(HANDLE h, const std::wstring& path, bool renamed) {
     double delay = sinceCreation(h);
     std::lock_guard g(m);
-    files.push_back({utf8(path), delay, renamed});
+    files.push_back({utf8(path), delay, renamed, (long long)GetTickCount64()});
     open.push_back({h, GetTickCount64() + holdMs});
     active.erase(path);
     wake.notify_all();

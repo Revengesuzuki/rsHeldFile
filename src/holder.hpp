@@ -1,6 +1,7 @@
 // Opens every new file under the watched folders and keeps it open for a moment,
 // the way another program on the machine might.
 #pragma once
+#include "blocked.hpp"
 #include "windows_util.hpp"
 
 #include <atomic>
@@ -16,12 +17,15 @@ struct HeldFile {
     std::string path;
     double delayMs;   // from the file's creation to our open
     bool renamed;     // caught under a name it was renamed to
+    long long from;   // GetTickCount64
 };
 
 class Holder {
 public:
     // allowDelete decides whether others may rename and delete the file while it is held.
-    Holder(bool allowDelete, int holdMs) : share(FILE_SHARE_READ | FILE_SHARE_WRITE | (allowDelete ? FILE_SHARE_DELETE : 0)), holdMs(holdMs) {}
+    // With a hold time of 0 files are only watched. "skip" has names with * and ? in lower case.
+    Holder(bool allowDelete, int holdMs, std::vector<std::wstring> skip = {})
+        : share(FILE_SHARE_READ | FILE_SHARE_WRITE | (allowDelete ? FILE_SHARE_DELETE : 0)), holdMs(holdMs), skip(std::move(skip)) {}
     ~Holder() { stop(); }
 
     bool start(const std::vector<std::wstring>& folders, std::string& error);
@@ -30,6 +34,7 @@ public:
 
     // Valid after stop().
     std::vector<HeldFile> files;
+    std::vector<FileEvent> events;
     int missed = 0;       // gone, or shut to us, before we could open it
     int letThrough = 0;   // similar names in quick succession, see tooMany()
     int lostEvents = 0;   // Windows dropped change notices
@@ -39,7 +44,9 @@ private:
     struct Waiting { std::wstring path; bool renamed; ULONGLONG until; };
     struct Shape { int count = 0; ULONGLONG last = 0; };
 
-    void watch(HANDLE folder, std::wstring root, HANDLE ready);
+    bool watchFolder(const std::wstring& root, bool folderNames, std::string& error);
+    void watch(HANDLE folder, std::wstring root, bool folderNames, HANDLE ready);
+    bool ignored(const std::wstring& path) const;
     void work();
     void found(const std::wstring& path, bool renamed);
     void keep(HANDLE h, const std::wstring& path, bool renamed);
@@ -47,6 +54,7 @@ private:
 
     DWORD share;
     int holdMs;
+    std::vector<std::wstring> skip;
     std::atomic<bool> stopping{false};
     std::vector<std::thread> threads;
     std::mutex m;

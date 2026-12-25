@@ -15,13 +15,14 @@ struct Evidence {
     std::string operation;   // "rename", "delete", "open" or "file access"
     std::string code;        // "5", "32", "33", "145", or "EACCES" when the runner hides the number
     std::string line;        // the output line, trimmed
-    std::string heldPath;    // empty for a Rust error 32 or 33 that names no file
+    std::string heldPath;    // empty for a Rust error that names no file
     Origin origin = Origin::Unknown;
     std::string where;       // "file:line" the origin was read from
 
     explicit operator bool() const { return !code.empty(); }
     // A failed delete of unknown origin is most often cleanup, so it proves nothing.
     bool countsAsFinding() const {
+        if (heldPath.empty() && code == "5") return false;   // see compare()
         return *this && (origin == Origin::Project || (origin == Origin::Unknown && operation != "delete" && !heldPath.empty()));
     }
 };
@@ -45,6 +46,9 @@ void addErrorText(const std::string& code, const std::string& text);
 
 std::string errorCode(std::string_view line);   // empty when the line shows no such error
 std::string bestHint(std::string_view detail);        // a line worth showing when there is no evidence
+
+// Does the text name one of these paths or a folder above it, below the roots? Returns the path.
+std::string namedIn(std::string_view text, const std::vector<std::string>& paths, const std::vector<std::string>& roots);
 
 Evidence findEvidence(std::string_view detail, const std::vector<std::string>& heldPaths, Sources& sources);
 

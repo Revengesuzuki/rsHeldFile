@@ -67,6 +67,21 @@ int wmain(int argc, wchar_t** argv) {
         result("after", 0, "", L"", L"", "");
         return 0;
     }
+    if (mode == L"hidden") {   // the program keeps the error of the failed rename to itself
+        CreateDirectoryW((temp + L"TestHidden7").c_str(), nullptr);
+        put(temp + L"TestHidden7\\data.json");
+        put(temp + L"TestHidden7\\data.json.tmp-" + std::to_wstring(GetCurrentProcessId()));
+        bool failed = move(temp + L"TestHidden7\\data.json.tmp-" + std::to_wstring(GetCurrentProcessId()), temp + L"TestHidden7\\data.json") != 0;
+        printf(failed ? "not ok 1 - TestHidden\n  got status 500, want 200\n" : "ok 1 - TestHidden\n");
+        return failed;
+    }
+    if (mode == L"elsewhere") {   // sample elsewhere <folder>
+        wstring a = argv[2] + wstring(L"\\e.tmp"), b = argv[2] + wstring(L"\\e.txt");
+        DeleteFileW(a.c_str());   // left over from an earlier run
+        put(a);
+        result("save elsewhere", move(a, b), "rename", a, b, "save (lib/save.js:10:3)");
+        return bad;
+    }
     if (mode == L"junit") {   // sample junit <file>
         put(temp + L"j.txt");
         DWORD e = move(temp + L"j.txt", temp + L"k.txt");

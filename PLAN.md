@@ -104,9 +104,31 @@ What it showed, and what changed:
 
 Rust's errors never name the file. A line with `Os { code: 32` or `(os error 32)` now counts as a finding if the source line that reported it, and the two above it, make no file call of their own. Error 33 is treated the same way. Error 5 is not, because it has other causes. In other languages an error names its file, so an error 32 there about a file that was not held stays in "cause not shown".
 
+Later the same day error 5 was added, with a condition. A rename onto a held file gives it, and so do many other things. The tool now also watches the plain runs and knows which files get renamed there. Error 5 counts only if at least as many such renames were blocked in the held run as there are tests that show it. `tests/windows_tests.cpp` has a Rust project with one case of each kind: a rename onto a held file, and error 5 from opening a folder.
+
+## The five projects with unexplained tests
+
+Each unexplained test of the field test was followed into the source.
+
+| What happened | Projects | What the tool does now |
+|---|---|---|
+| The program answers "could not save" and drops the error of the rename | 1 | A finding: the rename is missing and lies in the test's temp folder |
+| A log is not rotated because the rename failed, and nothing is reported | 1 | A place to look. Logs are not renamed every time, so it is no proof |
+| An expired file is not deleted, and the error is dropped | 1 (the first one) | A place to look, because the output names the file |
+| The tests' own cleanup fails, and later tests trip over what is left | 1 | A place to look |
+| A temp file that deletes itself keeps its name while it is held | 1 | A place to look if the output names it. New row in the README's table |
+| A file is moved into another folder, the error is dropped, and the next step finds no file | 1 | Nothing. Windows reports such a move as delete and create, which proves nothing. Written down as a limit |
+
+The first three were run again under Wine with the new version, the others on the saved output of the field test. No Windows run was spent on this.
+
+## Decisions for 0.2.0
+
+- `--skip` and `--watch` exist now. The field test had one real case after all: a helper file of the standard library's tests stopped a whole run. Skipping its name should avoid that; it was not tried on that project.
+- Holding one file twice and longer holds for slow retries are not planned. `--hold` covers the second.
+- `matrix.cpp` from the first experiment lives in `tests` and checks the README's table on every Windows run. The `spike` branch stays, as the owner asked.
+- A blocked rename counts only if every file of that kind was renamed in every plain run, the held file overlaps with it in time, and no later rename of the same kind worked in that folder.
+
 ## Next
 
-1. A way to say which folders to skip or add. The field test did not need it, so wait for a real case.
-2. Rust error 5 without a file name: a rename onto a held file gives it, so these cases are missed today.
-3. Two holders on one file, or a longer hold for slow retries, only if someone asks.
-4. `spike` holds the first experiment (`matrix.cpp` produced the table in the README). Delete it once that is copied or no longer wanted.
+1. Watch how error 5 and hidden renames behave on real projects before the final release. A false alarm there weighs more than a missed case.
+2. Say in the report how many files a `--skip` pattern left out, if someone uses it.

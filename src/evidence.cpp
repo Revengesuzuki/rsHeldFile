@@ -228,9 +228,8 @@ string operationNear(const std::vector<string>& lines, size_t at) {
 
 // Rust's own errors never name the file: "Os { code: 32, kind: ..." or "(os error 32)". Other
 // languages do, so an error there about a file we did not hold is not ours.
-// 32 and 33 always mean that someone else has the file. 5 can mean many things.
 bool unnamedInRust(string_view line, const string& code) {
-    return (code == "32" || code == "33") && (contains(line, "Os { code: " + code) || contains(line, "(os error " + code + ")"));
+    return !code.empty() && (contains(line, "Os { code: " + code) || contains(line, "(os error " + code + ")"));
 }
 
 Evidence evidenceAt(const std::vector<string>& lines, size_t at, const std::vector<string>& held) {
@@ -318,6 +317,19 @@ std::vector<std::vector<string>> Sources::around(string_view path, int first, in
     return out;
 }
 
+string namedIn(string_view text, const std::vector<string>& paths, const std::vector<string>& roots) {
+    int left = 300;   // a long log is no better than its start
+    for (const string& line : splitLines(text)) {
+        if (left-- == 0) break;
+        string l = normalPath(line);
+        for (const string& root : roots)
+            for (size_t at = 0; (at = l.find(normalPath(root), at)) != string::npos; at++)
+                if (size_t end = at + normalPath(root).size(); end >= l.size() || (l[end] != '\\' && !isWord(l[end]))) l.erase(at, end - at);
+        if (string p = heldPathIn(l, paths, false); !p.empty()) return p;
+    }
+    return {};
+}
+
 Evidence findEvidence(string_view detail, const std::vector<string>& held, Sources& sources) {
     std::vector<string> lines = splitLines(detail);
     Evidence best;
@@ -325,6 +337,9 @@ Evidence findEvidence(string_view detail, const std::vector<string>& held, Sourc
         Evidence e = evidenceAt(lines, i, held);
         if (!e) continue;
         findOrigin(e, lines, i, sources);
+        // 32 and 33 always mean that someone else has the file. 5 can mean many things, so it
+        // is kept only for a project call, and compare() looks for the blocked rename.
+        if (e.heldPath.empty() && e.code != "32" && e.code != "33" && (e.code != "5" || e.origin != Origin::Project)) continue;
         if (e.countsAsFinding()) return e;
         bool named = !e.heldPath.empty() && best.heldPath.empty();
         if (!best || named || (best.origin == Origin::Unknown && e.origin == Origin::Test)) best = e;
