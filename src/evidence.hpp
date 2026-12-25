@@ -15,13 +15,15 @@ struct Evidence {
     std::string operation;   // "rename", "delete", "open" or "file access"
     std::string code;        // "5", "32", "33", "145", or "EACCES" when the runner hides the number
     std::string line;        // the output line, trimmed
-    std::string heldPath;
+    std::string heldPath;    // empty for a Rust error 32 or 33 that names no file
     Origin origin = Origin::Unknown;
     std::string where;       // "file:line" the origin was read from
 
     explicit operator bool() const { return !code.empty(); }
     // A failed delete of unknown origin is most often cleanup, so it proves nothing.
-    bool countsAsFinding() const { return *this && (origin == Origin::Project || (origin == Origin::Unknown && operation != "delete")); }
+    bool countsAsFinding() const {
+        return *this && (origin == Origin::Project || (origin == Origin::Unknown && operation != "delete" && !heldPath.empty()));
+    }
 };
 
 // Read-only view of the project's files, used to look at the line a test failed on.

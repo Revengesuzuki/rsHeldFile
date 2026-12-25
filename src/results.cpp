@@ -170,8 +170,9 @@ Results readPytest(string_view output) {
     std::vector<std::pair<string, string>> sections;   // heading and text of each failure
     bool inSection = false;
     for (const string& line : splitLines(output)) {
-        if (line.starts_with("___") && line.ends_with("___")) {
-            string head(trim(line.substr(line.find_first_not_of('_'), line.find_last_not_of('_') - line.find_first_not_of('_') + 1)));
+        // "____ TestX.test_y ____", with a single underscore on each side when the name is long
+        if (size_t from = line.find_first_not_of("_ "); from != string::npos && line.starts_with("_") && line.ends_with("_") && line[from - 1] == ' ') {
+            string head = line.substr(from, line.find_last_of(' ') - from);
             for (string_view p : {"ERROR at setup of ", "ERROR at teardown of ", "ERROR at call of "})
                 if (head.starts_with(p)) head.erase(0, p.size());
             sections.emplace_back(head, "");

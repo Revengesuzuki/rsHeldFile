@@ -44,6 +44,15 @@ string numberAfter(string_view line, string_view mark) {
     return n == "5" || n == "32" || n == "33" || n == "145" ? n : string();
 }
 
+// Go's %#v, which testify uses: "&os.LinkError{Op:"rename", ..., Err:0x20}"
+string goSyntaxCode(string_view line) {
+    size_t at = line.find("err:0x");
+    if (at == string_view::npos) return {};
+    size_t end = line.find_first_not_of("0123456789abcdef", at += 6);
+    string_view hex = line.substr(at, end == string_view::npos ? end : end - at);
+    return hex == "5" ? "5" : hex == "20" ? "32" : hex == "21" ? "33" : hex == "91" ? "145" : "";
+}
+
 // True when "part" stands in the line as a whole path, not as a piece of a longer one.
 bool namesPath(string_view line, string_view part) {
     for (size_t at = 0; (at = line.find(part, at)) != string_view::npos; at++) {
@@ -126,14 +135,16 @@ std::optional<Place> placeIn(string_view line, std::initializer_list<string_view
 
 string placeText(const Place& p) { return p.path + ":" + std::to_string(p.line); }
 
-// Does the source line itself make this kind of file call?
-bool callsFiles(const std::vector<string>& code, string_view operation) {
+// Does the source line itself make this kind of file call? Any kind counts when the file is not known.
+bool callsFiles(const std::vector<string>& code, const Evidence& e) {
     static const std::vector<string_view> renames = {"os.rename(", "os.replace(", "fs::rename(", "shutil.move("};
     static const std::vector<string_view> deletes = {"os.remove(", "os.removeall(", "fs::remove_file(", "fs::remove_dir", "fs::remove(", "fs::remove_all(", "os.unlink(", "shutil.rmtree("};
+    static const std::vector<string_view> others = {"fs::", " file::", "openoptions", ".persist(", "os.open", "os.create", "os.writefile("};
+    bool any = e.heldPath.empty();
     for (const string& line : code) {
         string l = lower(line);
-        for (const auto* list : {&renames, &deletes})
-            if (operation == "file access" || (list == &renames) == (operation == "rename"))
+        for (const auto* list : {&renames, &deletes, &others})
+            if (any || (list != &others && (e.operation == "file access" || (list == &renames) == (e.operation == "rename"))))
                 for (string_view call : *list)
                     if (contains(l, call)) return true;
     }
@@ -151,7 +162,7 @@ bool originFromReport(Evidence& e, string_view line, Sources& sources, std::init
     if (!place) return false;
     auto found = sources.around(place->path, place->line - 2, place->line);
     if (found.empty()) return false;
-    bool own = std::any_of(found.begin(), found.end(), [&](auto& code) { return callsFiles(code, e.operation); });
+    bool own = std::any_of(found.begin(), found.end(), [&](auto& code) { return callsFiles(code, e); });
     decide(e, own ? Origin::Test : Origin::Project, *place);
     return true;
 }
@@ -203,12 +214,21 @@ void findOrigin(Evidence& e, const std::vector<string>& lines, size_t at, Source
         if (contains(lines[i], "panicked at") && originFromReport(e, lines[i], sources, {".rs"})) return;
 }
 
-// A pytest error line may not say what was called, but the "> code" line above it does.
+// The error line may not say what was called, but pytest's "> code" line above it does.
 string operationNear(const std::vector<string>& lines, size_t at) {
     string op = operationIn(lines[at]);
     for (size_t i = at; op == "file access" && i-- > 0 && i + 14 > at;)
         if (lines[i].starts_with(">")) return operationIn(string_view(lines[i]).substr(1));
+    for (size_t i = at > 6 ? at - 6 : 0; op == "file access" && i < lines.size() && i <= at + 6; i++)   // a printed Node error
+        if (contains(lines[i], "syscall: '")) return operationIn(lines[i]);
     return op;
+}
+
+// Rust's own errors never name the file: "Os { code: 32, kind: ..." or "(os error 32)". Other
+// languages do, so an error there about a file we did not hold is not ours.
+// 32 and 33 always mean that someone else has the file. 5 can mean many things.
+bool unnamedInRust(string_view line, const string& code) {
+    return (code == "32" || code == "33") && (contains(line, "Os { code: " + code) || contains(line, "(os error " + code + ")"));
 }
 
 Evidence evidenceAt(const std::vector<string>& lines, size_t at, const std::vector<string>& held) {
@@ -220,7 +240,7 @@ Evidence evidenceAt(const std::vector<string>& lines, size_t at, const std::vect
         if (at >= d) path = heldPathIn(lines[at - d], held, true);
         if (path.empty() && at + d < lines.size()) path = heldPathIn(lines[at + d], held, true);
     }
-    if (path.empty()) return e;
+    if (path.empty() && !unnamedInRust(lines[at], code)) return e;
     e.code = code;
     e.heldPath = path;
     e.operation = operationNear(lines, at);
@@ -237,10 +257,15 @@ void addErrorText(const string& code, const string& text) {
 }
 
 string bestHint(string_view detail) {
+    std::vector<string> lines = splitLines(detail);
+    for (const string& line : lines)
+        if (!errorCode(line).empty()) return string(trim(line));
     string first;
-    for (const string& line : splitLines(detail)) {
-        string text(trim(line));
-        if (!errorCode(text).empty()) return text;
+    for (size_t i = 0; i < lines.size(); i++) {
+        string text(trim(lines[i]));
+        if (lines[i].starts_with("E  ")) return text;                       // pytest
+        if (text.starts_with("Error:") && text.size() > 6) return text;     // testify
+        if (contains(text, "panicked at") && i + 1 < lines.size()) return string(trim(lines[i + 1]));   // Rust
         if (first.empty() && text.size() > 3 && !text.starts_with("---") && !text.starts_with("===")) first = text;
     }
     return first;
@@ -250,6 +275,7 @@ string errorCode(string_view line) {
     string l = lower(line);
     for (string_view mark : {"winerror", "os error", "win32 error", "code:"})
         if (string n = numberAfter(l, mark); !n.empty()) return n;
+    if (string n = goSyntaxCode(l); !n.empty()) return n;
     for (auto& [text, code] : errorTexts())
         if (size_t at = l.find(text); at != string::npos && (at == 0 || !isWord(l[at - 1]))) return code;
     return {};
@@ -298,7 +324,8 @@ Evidence findEvidence(string_view detail, const std::vector<string>& held, Sourc
         if (!e) continue;
         findOrigin(e, lines, i, sources);
         if (e.countsAsFinding()) return e;
-        if (!best || (best.origin == Origin::Unknown && e.origin == Origin::Test)) best = e;
+        bool named = !e.heldPath.empty() && best.heldPath.empty();
+        if (!best || named || (best.origin == Origin::Unknown && e.origin == Origin::Test)) best = e;
     }
     return best;
 }
