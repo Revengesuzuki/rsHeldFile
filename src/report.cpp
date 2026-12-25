@@ -130,6 +130,10 @@ string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {
     for (const string& h : v.notTested) out += "NOT TESTED with the " + h + " holder: no file was held.\n";
     if (v.stable == 0) {
         out += "NOT TESTED: no test passed in every plain run.\n";
+        std::vector<string> lines = runs.empty() ? std::vector<string>() : splitLines(runs[0].output);
+        while (!lines.empty() && trim(lines.back()).empty()) lines.pop_back();
+        if (!lines.empty()) out += "The first plain run (exit code " + std::to_string(runs[0].exitCode) + ") ended with:\n";
+        for (size_t i = lines.size() > 12 ? lines.size() - 12 : 0; i < lines.size(); i++) out += "    " + cut(lines[i], 200) + "\n";
     } else if (!v.findings.empty()) {
         out += plural(v.findings.size(), "failure") + " out of " + plural(v.stable, "steady test") + " appeared only while a file was held.\n";
     } else if (v.exitCode() == 2) {
