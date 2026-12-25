@@ -215,7 +215,7 @@ Results readTap(string_view output) {
     Builder b;
     std::vector<string> path;   // enclosing subtests, one per four spaces of indent
     string current, before;     // "before" has what Mocha tests print, which comes ahead of their result
-    size_t at = 0;              // indent of the last result
+    size_t indent = 0;          // of the last result
     for (const string& line : splitLines(output)) {
         size_t depth = indentOf(line) / 4;
         string_view rest = trim(line);
@@ -245,8 +245,8 @@ Results readTap(string_view output) {
             b.set(current, s);
             b.at(current).detail += before;
             before.clear();
-            at = indentOf(line);
-        } else if (!current.empty() && indentOf(line) > at) {
+            indent = indentOf(line);
+        } else if (!current.empty() && indentOf(line) > indent) {
             addLine(b.at(current).detail, line);
         } else if (!rest.starts_with("#")) {
             // Node prints output as comments. They may belong to the test before or after them.
