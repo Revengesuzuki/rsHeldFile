@@ -60,7 +60,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: Revengesuzuki/rsHeldFile@v0.2.0
+      - uses: Revengesuzuki/rsHeldFile@v0.3.0
         with:
           command: go test -v ./...
 ```
@@ -81,14 +81,14 @@ Put the test command after `--`. The tool recognises the output of these runners
 
 For any other command it compares only whether the whole command succeeded, and the report says `Results read as: command`.
 
-Files are watched in the project folder and in a new temp folder that the tests get through `TEMP`. Files written elsewhere are not held unless you add their folder with `--watch`. `.git` and the caches and build folders of Go, pytest, Jest, Node and rustdoc are skipped, because the test runner writes those. `--skip <name>` leaves out more, for example `--skip "@test_*"` when a held helper file stops the whole test run. Files that existed before and are only written again are not held.
+Files are watched in the project folder and in a new temp folder that the tests get through `TEMP`. Files written elsewhere are not held unless you add their folder with `--watch`. `.git` and the caches and build folders of Go, pytest, Jest, Node and rustdoc are skipped, because the test runner writes those. `--skip <name>` leaves out more, for example `--skip "@test_*"` when a held helper file stops the whole test run. The report says how many files each `--skip` left out, or that it matched none. Files that existed before and are only written again are not held.
 
 ## What counts
 
 A test must pass in every plain run and fail in every held run of one holder. It must also be tied to a held file in one of these ways:
 
 - Its output shows error 5, 32, 33 or 145 for a file that was held in that run.
-- Its output shows no error, but a rename that always happens in the plain runs did not happen because a held file was in the way. The renamed file must be in the test's own temp folder, or the output must name it.
+- Its output does not name the file, but a rename that always happens in the plain runs did not happen because a held file was in the way. The file must belong to this test: it is in the test's own temp folder, or the output gives its path or the path of a generated folder that no other test mentions. A Go, Rust or Python test that renames files in its own code does not count.
 - It is a Rust test whose output shows error 32, 33 or 5 without a file name (see "Before you trust it").
 
 Then one more plain run checks that the test still passes.
@@ -108,13 +108,23 @@ Everything else goes into its own list and does not change the exit code to 1:
 
 ## How often it is wrong
 
+### Version 0.1.0, 20 projects on Windows
+
 In December 2026 version 0.1.0 ran on 20 open source projects: 8 in Go, 6 in Python, 3 in Rust and 3 in Node. They were drawn at random from public package lists about files, caches, configuration, databases and logging, without reading their code first. Only projects whose tests ran in under 30 seconds on Linux and wrote files were kept.
 
 It reported 124 failures in 7 of the projects. All 124 were compared with the source, and none was a false alarm. They come from 9 calls that rename or delete a file, in the projects or in libraries they use.
 
-In 5 projects some tests changed and version 0.1.0 could not say why. Version 0.2.0 was written with those tests in mind and has not been measured on the 20 projects again. Tried on two of the five and on the saved output of the others, it finds the hidden rename in one and names a held file in three more. In the fifth the program moves a file into another folder and hides the error, and that still stays unexplained. In one project the `strict` holder stopped the run before the first test, and the report said so.
+In 5 projects some tests changed and version 0.1.0 could not say why. In one project the `strict` holder stopped the run before the first test, and the report said so.
 
-Twenty projects are too few for a percentage.
+These numbers belong to version 0.1.0 only. No later version has run on the 20 projects again.
+
+### Versions 0.2.0 and 0.3.0, two newer rules under Wine
+
+Version 0.2.0 added two rules that work without a file name in the output: one for renames whose error the program hides, one for Rust's error 5. To look for false alarms, both ran in December 2026 on 45 projects under Wine, on Linux. The projects were picked because they rename files, so they say nothing about projects in general, and Wine is not Windows: there a folder can be renamed while a file in it is held.
+
+- Version 0.2.0 tied 38 failures to a hidden rename. For 31 of them it showed a rename that belonged to another test. In another project it counted 3 failures (error 32 in Rust) that came from a helper in the test file. Version 0.3.0 has stricter rules for both.
+- With version 0.3.0 the saved output of the same runs gives 50 failures tied to a hidden rename, each to a file of the test itself, and the 3 false alarms are gone.
+- All 17 failures with Rust's error 5 were right in both versions, but they come from a single project.
 
 ## Before you trust it
 
@@ -122,7 +132,7 @@ Twenty projects are too few for a percentage.
 - Tests often rewrite a file they created a moment earlier, so they meet a held file far more often than your users do.
 - A program that retries for less than the hold time fails here. The report states the hold time, and `--hold` changes it.
 - When a program tries again and again with new file names, the tool stops after three, so that a retry can succeed. The report counts these files as "let through".
-- Rust's own errors do not name the file. Error 32 or 33 still counts if the test line that reported it calls the project and makes no file call of its own. Error 5 has many causes, so it counts only if the run also had a blocked rename for every test that shows it. If two tests show it and only one rename was blocked, both are listed under "Changed, cause not shown".
+- Rust's own errors do not name the file. Error 32 or 33 still counts if the test line that reported it calls the project and makes no file call of its own, and no helper in that test file renames or deletes files and passes the error on. Error 5 has many causes, so it counts only if the run also had a blocked rename for every test that shows it. If two tests show it and only one rename was blocked, both are listed under "Changed, cause not shown".
 - When a program hides the error, the tool can still see a rename that did not happen, but only inside one folder. Windows reports a move into another folder as a new file, and a delete that failed looks like one that was never tried. Those tests stay under "Changed, cause not shown".
 - A program can be faster than the tool. The report counts files that were gone before they could be opened as "missed".
 - To tell test code from project code in Go and Rust, the tool reads the source line named in the output. If a helper in your tests deletes files, a failure can land in the wrong list.
