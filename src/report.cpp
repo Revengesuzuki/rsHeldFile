@@ -133,6 +133,19 @@ string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {
         cached = cached || r.results.cached;
     }
     if (!runs.empty()) out += "\nResults read as: " + runs[0].results.format + "\n";
+    for (size_t i = 0; i < s.skip.size(); i++) {
+        int least = -1, most = -1;
+        for (const Run& r : runs) {
+            if (r.holder.empty() || i >= r.skipped.size()) continue;
+            least = least < 0 ? r.skipped[i] : std::min(least, r.skipped[i]);
+            most = std::max(most, r.skipped[i]);
+        }
+        if (most < 0) continue;   // there was no held run
+        out += "--skip " + s.skip[i];
+        if (most == 0) out += " matched no new file.\n";
+        else if (least == most) out += " left out " + plural(most, "file") + " in every held run.\n";
+        else out += " left out " + std::to_string(least) + " to " + plural(most, "file") + " per held run.\n";
+    }
     if (lost) out += "Windows dropped file notices " + plural(lost, "time") + ", so some files were not held.\n";
     if (cached) out += "go test answered from its cache in at least one run. Add -count=1 to the command.\n";
 

@@ -27,24 +27,11 @@ bool hasFailingChild(const string& name, const Results& r) {
     return false;
 }
 
-string shortName(const string& test) {   // "pkg TestSave/sub" and "a.py::TestC::test_save[x]" keep the function
+// The test's function: "testsave" for "pkg TestSave/sub", "test_save" for "a.py::TestC::test_save[x]"
+string shortName(const string& test) {
     string s = test.substr(0, test.find_first_of("[/", test.rfind("::") == string::npos ? test.rfind(' ') + 1 : test.rfind("::")));
     size_t cut = s.find_last_of(": ");
     return lower(cut == string::npos ? s : s.substr(cut + 1));
-}
-
-// Go and pytest name a test's temp folder after the test: "TestSave123", "test_save0".
-bool inFolderOf(const string& path, const string& test) {
-    string name = shortName(test);
-    if (test.find("::") != string::npos) name = name.substr(0, 30);   // pytest cuts it there
-    if (name.size() < 5 || !name.starts_with("test")) return false;
-    string p = normalPath(path);
-    for (size_t at = p.find("\\" + name); at != string::npos; at = p.find("\\" + name, at + 1)) {
-        size_t end = at + 1 + name.size();
-        while (end < p.size() && isdigit((unsigned char)p[end])) end++;
-        if (end < p.size() && p[end] == '\\') return true;
-    }
-    return false;
 }
 
 string movedText(const BlockedRename& b) {
@@ -52,19 +39,93 @@ string movedText(const BlockedRename& b) {
     return b.path + " -> " + to;
 }
 
+// Which test does a folder belong to?
+class Folders {
+public:
+    explicit Folders(const Run& r) : run(r) {}
+
+    bool ownedBy(const string& file, const string& test) {
+        if (texts.empty())
+            for (const TestResult& t : run.results.tests) {
+                texts.emplace_back(t.name, normalPath(t.detail));
+                for (const string& name : folderNames(t.name)) users[name].insert(family(t.name));
+            }
+        return named(normalPath(file), test) || mentioned(normalPath(file.substr(0, file.rfind('\\'))), test);
+    }
+
+private:
+    // Go and pytest name a test's temp folder after the test and add a number: "TestSave123",
+    // "TestSaveweb7" for "TestSave/web", and "test_save_a_0" for "test_save[a]".
+    static std::vector<string> folderNames(const string& test) {
+        size_t colons = test.rfind("::");
+        string full;
+        for (char c : lower(test.substr(colons == string::npos ? test.rfind(' ') + 1 : colons + 2)))
+            if (colons != string::npos) full += isalnum((unsigned char)c) ? c : '_';
+            else if (c != '/') full += c;
+        if (!full.starts_with("test") || full.size() < 5) return {};
+        if (colons != string::npos) return {full.substr(0, 30)};   // pytest cuts it there
+        return {full, shortName(test)};
+    }
+    static string family(const string& test) {   // a Go test and its subtests, or one pytest test
+        return test.substr(0, contains(test, "::") ? string::npos : test.find('/', test.rfind(' ') + 1));
+    }
+
+    // Is it in a folder with this test's name, which no other test has?
+    bool named(const string& path, const string& test) {
+        for (const string& name : folderNames(test))
+            for (size_t at = 0; users[name].size() == 1 && (at = path.find("\\" + name, at)) != string::npos; at++) {
+                size_t digits = at + 1 + name.size(), end = digits;
+                while (end < path.size() && isdigit((unsigned char)path[end])) end++;
+                if (end > digits && end < path.size() && path[end] == '\\') return true;
+            }
+        return false;
+    }
+
+    // Is it a generated folder that this test's output names, and no other output?
+    bool mentioned(const string& folder, const string& test) {
+        auto [it, fresh] = mentions.try_emplace(folder);
+        if (fresh && generated(folder))
+            for (auto& [name, text] : texts)
+                if (names(text, folder)) it->second.insert(name);
+        return it->second.contains(test) && std::all_of(it->second.begin(), it->second.end(), [&](const string& t) { return family(t) == family(test); });
+    }
+    bool generated(const string& folder) const {   // has a number or a random part below the watched folder
+        string below;
+        for (const string& root : run.roots)
+            if (string r = normalPath(root) + '\\'; folder.starts_with(r) && (below.empty() || folder.size() - r.size() < below.size())) below = folder.substr(r.size());
+        return below != nameShape(below);
+    }
+    static bool names(const string& text, const string& folder) {
+        for (size_t at = 0; (at = text.find(folder, at)) != string::npos; at++) {
+            char after = at + folder.size() < text.size() ? text[at + folder.size()] : ' ';
+            if (!isalnum((unsigned char)after) && after != '_' && after != '-' && after != '.') return true;
+        }
+        return false;
+    }
+
+    const Run& run;
+    std::vector<std::pair<string, string>> texts;       // test, output
+    std::map<string, std::set<string>> users, mentions;   // folder name or folder, tests
+};
+
 // The output shows no error, so look for a rename that did not happen and belongs to this test:
 // it lies in the test's own temp folder, or the output names the file under its old or new name.
-const BlockedRename* renameOf(const string& test, const string& detail, const std::vector<BlockedRename>& blocked, const Run& run) {
-    const BlockedRename* found = nullptr;
+struct Tie {
+    const BlockedRename* rename = nullptr;
+    bool loose = false;   // the output gives a name without a folder, which another test may use too
+};
+
+Tie renameOf(const string& test, const string& detail, const std::vector<BlockedRename>& blocked, Folders& folders) {
+    Tie found;
     for (const BlockedRename& b : blocked) {
-        bool own = inFolderOf(b.path, test);
-        if (!own) {
-            string folder = b.path.substr(0, b.path.rfind('\\') + 1);
-            std::vector<string> names = {b.path, b.blocker};
-            for (const string& t : b.targets) names.push_back(folder + t);
-            own = !namedIn(detail, names, run.roots).empty();
-        }
-        if (own && (!found || (b.sure && !found->sure))) found = &b;
+        Naming naming = folders.ownedBy(b.path, test) ? Naming::Exact : Naming::No;
+        std::vector<string> names = {b.path, b.blocker};
+        for (const string& t : b.targets) names.push_back(b.path.substr(0, b.path.rfind('\\') + 1) + t);
+        for (size_t i = 0; i < names.size() && naming != Naming::Exact; i++) naming = std::max(naming, namesFile(detail, names[i]));
+        if (naming == Naming::No) continue;
+        Tie t{&b, naming == Naming::Loose};
+        auto worth = [](const Tie& x) { return x.rename->sure + !x.loose * 2; };
+        if (!found.rename || worth(t) > worth(found)) found = t;
     }
     return found;
 }
@@ -105,13 +166,19 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
         }
         std::vector<std::unordered_map<string, const TestResult*>> maps;
         std::vector<std::vector<BlockedRename>> blocked;
+        std::vector<Folders> folders;
         std::vector<const Record*> before;
         for (const Run& r : plain) before.push_back(&r.record);
         for (const Run* r : runs) {
             maps.push_back(byName(r->results));
+            folders.emplace_back(*r);
             blocked.push_back(blockedRenames(before, r->record));
+            // A lost notice may be the missing rename.
+            if (r->lostEvents || std::any_of(plain.begin(), plain.end(), [](const Run& p) { return p.lostEvents > 0; }))
+                for (BlockedRename& b : blocked.back()) b.sure = false;
         }
         std::vector<Change> fives;   // Rust's error 5, which names no file
+        std::vector<Change> loose;   // the output gives only the name of the file
         std::set<string> tied;
 
         size_t unfinishedBefore = v.unfinished.size();
@@ -131,31 +198,40 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                 Evidence e = findEvidence(sample->detail, sampleRun->heldPaths, sources);
                 if (e && (!best || e.countsAsFinding())) best = e;
             }
-            Change c{name, holder, best, {}, {}, {}};
+            Change c{name, holder, best, {}, {}, {}, {}};
             if (failed == runs.size()) {
                 if (hasFailingChild(name, sampleRun->results)) continue;
                 if (!best) {
                     c.hint = bestHint(sample->detail);
                     bool all = true, sure = true;
+                    std::vector<string> files;
                     for (size_t i = 0; i < runs.size() && all; i++) {
                         const TestResult* t = maps[i].find(name)->second;
-                        const BlockedRename* b = renameOf(name, t->detail, blocked[i], *runs[i]);
+                        Tie tie = renameOf(name, t->detail, blocked[i], folders[i]);
+                        const BlockedRename* b = tie.rename;
                         all = b != nullptr;
                         if (!b) break;
-                        sure = sure && b->sure;
+                        // An error in the output that names no file is as good as "always renamed"
+                        // if the file is surely the test's.
+                        std::vector<string> lines = splitLines(t->detail);
+                        bool said = !tie.loose && std::any_of(lines.begin(), lines.end(), [](const string& l) { string e = errorCode(l); return e == "5" || e == "32"; });
+                        sure = sure && (b->sure || said);
                         c.moved = movedText(*b);
                         c.clue = b->blocker;
-                        tied.insert(b->path);
+                        if (tie.loose) c.shape = nameShape(baseName(b->path));
+                        else files.push_back(b->path);
                     }
-                    if (!all) {
+                    sure = sure && !(all && sources.testRenames(shortName(name)));
+                    if (!all || (!sure && !c.shape.empty())) {
                         c.moved.clear();
                         std::vector<string> own;
                         for (const string& p : sampleRun->heldPaths)
-                            if (inFolderOf(p, name)) own.push_back(p);
+                            if (folders.back().ownedBy(p, name)) own.push_back(p);
                         c.clue = namedIn(sample->detail, own, sampleRun->roots);
                         if (c.clue.empty()) c.clue = namedIn(sample->detail, sampleRun->heldPaths, sampleRun->roots);
                     } else if (sure) {
-                        v.findings.push_back(c);
+                        tied.insert(files.begin(), files.end());
+                        (c.shape.empty() ? v.findings : loose).push_back(c);
                         continue;
                     }
                 }
@@ -172,6 +248,22 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                 if (!hasFailingChild(name, sampleRun->results)) v.unsteady.push_back(c);
             }
         }
+
+        // A name without a folder counts when every run has as many blocked renames of such a file
+        // as there are tests that name one.
+        for (Change& c : loose) {
+            size_t tests = std::count_if(loose.begin(), loose.end(), [&](const Change& o) { return o.shape == c.shape; });
+            bool enough = std::all_of(blocked.begin(), blocked.end(), [&](auto& list) {
+                return tests <= (size_t)std::count_if(list.begin(), list.end(), [&](const BlockedRename& b) {
+                    return b.sure && !tied.contains(b.path) && nameShape(baseName(b.path)) == c.shape;
+                });
+            });
+            if (!enough) c.moved = c.clue = {};   // most likely another test's file
+            (enough ? v.findings : v.unclear).push_back(c);
+        }
+        for (const auto& list : blocked)
+            for (const BlockedRename& b : list)
+                if (std::any_of(loose.begin(), loose.end(), [&](const Change& c) { return nameShape(baseName(b.path)) == c.shape; })) tied.insert(b.path);
 
         // Rust's error 5 has many causes. It counts when every run has at least one blocked rename
         // for each test that shows it. With fewer, there is no telling which test was hit.
@@ -210,7 +302,7 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                     if (!crash || e.countsAsFinding()) crash = e;
                 }
             if (crashed == runs.size()) {
-                Change c{"(the test process crashed)", holder, crash, {}, {}, {}};
+                Change c{"(the test process crashed)", holder, crash, {}, {}, {}, {}};
                 (crash.countsAsFinding() ? v.findings : v.testOwn).push_back(c);
             }
         }

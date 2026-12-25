@@ -99,7 +99,6 @@ string parse(int argc, wchar_t** argv, Options& o) {
             if ((o.timeout = number(v, 1, 86400)) < 0) return "--timeout is a number of seconds from 1 to 86400";
         } else if (a == L"--skip") {
             if (v.empty() || v.find_first_of(L"\\/") != wstring::npos) return "--skip is one file or folder name, * and ? allowed";
-            CharLowerBuffW(v.data(), (DWORD)v.size());
             o.skip.push_back(v);
         } else if (a == L"--watch") o.watch.push_back(v);
         else if (a == L"--dir") o.dir = v;
@@ -247,6 +246,7 @@ bool Session::run(int holderIndex, Run& r, string& error) {
     r.missed = holder.missed;
     r.letThrough = holder.letThrough;
     r.lostEvents = holder.lostEvents;
+    for (auto& files : holder.skipped) r.skipped.push_back((int)files.size());
     save(r);
     removeTree(temp);
     return true;
@@ -258,10 +258,10 @@ void Session::save(const Run& r) const {
     std::ofstream(fs::path(base.wstring() + L"-output.txt"), std::ios::binary) << r.output;
     std::ofstream events(fs::path(base.wstring() + L"-events.txt"), std::ios::binary);
     static const char* kinds[] = {"added", "removed", "renamed"};
-    for (const FileEvent& e : r.record.events) events << e.ms << '\t' << kinds[e.kind] << '\t' << e.path << (e.to.empty() ? "" : "\t" + e.to) << '\n';
+    for (const FileEvent& e : r.record.events) events << e.ms << '\t' << (e.folder ? "folder " : "") << kinds[e.kind] << '\t' << e.path << (e.to.empty() ? "" : "\t" + e.to) << '\n';
     if (r.holder.empty()) return;
     std::ofstream held(fs::path(base.wstring() + L"-held.txt"), std::ios::binary);
-    for (const string& p : r.heldPaths) held << p << "\n";
+    for (const Hold& h : r.record.holds) held << h.from << '\t' << h.path << '\n';
 }
 
 int Session::go() {
@@ -273,7 +273,8 @@ int Session::go() {
         printf("Holding files works on %s.\n", driveInfo(project).c_str());
         return 0;
     }
-    Setup setup{RSHELDFILE_VERSION, windowsVersion(), driveInfo(project), driveInfo(work), o.holdMs, o.runs, o.showAll, utf8(work), utf8(project)};
+    Setup setup{RSHELDFILE_VERSION, windowsVersion(), driveInfo(project), driveInfo(work), o.holdMs, o.runs, o.showAll, utf8(work), utf8(project), {}};
+    for (const wstring& s : o.skip) setup.skip.push_back(utf8(s));
     std::vector<Run> plain, held;
     Sources sources(utf8(project));
     string error;

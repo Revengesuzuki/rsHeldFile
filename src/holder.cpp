@@ -29,25 +29,35 @@ double sinceCreation(HANDLE h) {
     return (ticks(now) - ticks(info.ftCreationTime)) / 1e4;
 }
 
-}   // namespace
-
 // Caches and build folders of the test runners. The project's own code does not write these.
-bool Holder::ignored(const std::wstring& path) const {
+bool runnerFile(const std::wstring& path) {
     size_t build = path.find(L"\\go-build");
     if (build != std::wstring::npos && build + 9 < path.size() && iswdigit(path[build + 9])) return true;
     for (const wchar_t* part : {L"\\.git\\", L"\\__pycache__\\", L"\\.pytest_cache\\", L"\\node-compile-cache\\", L"\\rustdoctest", L"\\jest\\haste-map-",
                                 L"\\jest\\jest-transform-cache-", L"\\jest\\perf-cache-"})
         if (path.find(part) != std::wstring::npos) return true;
-    if (skip.empty()) return false;
+    return false;
+}
+
+}   // namespace
+
+Holder::Holder(bool allowDelete, int holdMs, std::vector<std::wstring> names)
+    : share(FILE_SHARE_READ | FILE_SHARE_WRITE | (allowDelete ? FILE_SHARE_DELETE : 0)), holdMs(holdMs), skip(std::move(names)) {
+    for (std::wstring& s : skip) CharLowerBuffW(s.data(), (DWORD)s.size());
+    skipped.resize(skip.size());
+}
+
+int Holder::skippedBy(const std::wstring& path) const {
+    if (skip.empty()) return -1;
     std::wstring p = path;   // every part of the path is compared, so a folder name covers all in it
     CharLowerBuffW(p.data(), (DWORD)p.size());
     for (size_t from = 0, end; from <= p.size(); from = end + 1) {
         end = std::min(p.find(L'\\', from), p.size());
         std::wstring name = p.substr(from, end - from);
-        for (const std::wstring& pattern : skip)
-            if (matches(pattern.c_str(), name.c_str())) return true;
+        for (size_t i = 0; i < skip.size(); i++)
+            if (matches(skip[i].c_str(), name.c_str())) return (int)i;
     }
-    return false;
+    return -1;
 }
 
 bool Holder::start(const std::vector<std::wstring>& folders, std::string& error) {
@@ -140,10 +150,10 @@ void Holder::watch(HANDLE folder, std::wstring root, bool folderNames, HANDLE re
         long long now = (long long)GetTickCount64();
         each([&](DWORD action, const std::wstring& path) {
             if (action == FILE_ACTION_RENAMED_OLD_NAME) oldName = path;
-            else if (ignored(path)) return;
-            else if (action == FILE_ACTION_ADDED) seen.push_back({FileEvent::Added, now, utf8(path), {}});
-            else if (action == FILE_ACTION_REMOVED) seen.push_back({FileEvent::Removed, now, utf8(path), {}});
-            else if (action == FILE_ACTION_RENAMED_NEW_NAME) seen.push_back({FileEvent::Renamed, now, utf8(oldName), utf8(path)});
+            else if (runnerFile(path) || skippedBy(path) >= 0) return;
+            else if (action == FILE_ACTION_ADDED) seen.push_back({FileEvent::Added, now, utf8(path), {}, folderNames});
+            else if (action == FILE_ACTION_REMOVED) seen.push_back({FileEvent::Removed, now, utf8(path), {}, folderNames});
+            else if (action == FILE_ACTION_RENAMED_NEW_NAME) seen.push_back({FileEvent::Renamed, now, utf8(oldName), utf8(path), folderNames});
         });
     }
     {
@@ -170,7 +180,12 @@ bool Holder::tooMany(const std::wstring& path) {
 }
 
 void Holder::found(const std::wstring& path, bool renamed) {
-    if (ignored(path)) return;
+    if (runnerFile(path)) return;
+    if (int by = skippedBy(path); by >= 0) {
+        std::lock_guard g(m);
+        skipped[by].insert(path);
+        return;
+    }
     {
         std::lock_guard g(m);
         if (active.contains(path)) return;

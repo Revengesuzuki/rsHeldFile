@@ -18,6 +18,7 @@ struct Run {
     bool timedOut = false;
     double seconds = 0;
     int held = 0, missed = 0, letThrough = 0, lostEvents = 0;
+    std::vector<int> skipped;   // files left out by each --skip
     double delayMedian = 0, delayHigh = 0;   // milliseconds from file creation to our open
 };
 
@@ -27,6 +28,7 @@ struct Change {
     std::string hint;    // an output line, when no held file is named
     std::string moved;   // "a -> b", a rename that the plain runs did and this one did not
     std::string clue;    // a held file that the output names without an error
+    std::string shape;   // of the file in "moved", when the output gives only its name
 };
 
 struct Verdict {

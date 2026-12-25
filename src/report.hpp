@@ -9,6 +9,7 @@ struct Setup {
     int holdMs = 0, runs = 0;
     bool showAll = false;
     std::string workFolder, projectFolder;   // shortened in the lists
+    std::vector<std::string> skip;           // the names given with --skip
 };
 
 std::string runTable(const std::vector<Run>& runs);

@@ -34,11 +34,20 @@ public:
     // Lines first..last (1-based) of every project file that matches the path from the output.
     std::vector<std::vector<std::string>> around(std::string_view path, int first, int last);
 
+    // Does a helper in this Rust file's tests rename or delete files and pass the error on? Then
+    // an error that names no file may be the helper's.
+    bool hasFileHelper(std::string_view path);
+
+    // Does the test function with this name (lower case) rename files itself?
+    bool testRenames(const std::string& name);
+
 private:
     void index();
+    std::vector<std::vector<std::string>> files(std::string_view path);
     std::string root;
     bool indexed = false;
     std::multimap<std::string, std::string> byName;   // lowered base name, full path
+    std::map<std::string, bool> renames;              // answers of testRenames
 };
 
 // Texts for 5, 32, 33 and 145 in the language Windows runs in, next to the English ones.
@@ -49,6 +58,11 @@ std::string bestHint(std::string_view detail);        // a line worth showing wh
 
 // Does the text name one of these paths or a folder above it, below the roots? Returns the path.
 std::string namedIn(std::string_view text, const std::vector<std::string>& paths, const std::vector<std::string>& roots);
+
+// Does the text name this file? Loose when it gives only the name, without a folder: another
+// file may be meant. A longer path has to fit.
+enum class Naming { No, Loose, Exact };
+Naming namesFile(std::string_view text, const std::string& path);
 
 Evidence findEvidence(std::string_view detail, const std::vector<std::string>& heldPaths, Sources& sources);
 

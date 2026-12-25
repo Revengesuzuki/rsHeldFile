@@ -11,6 +11,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 struct HeldFile {
@@ -23,9 +24,8 @@ struct HeldFile {
 class Holder {
 public:
     // allowDelete decides whether others may rename and delete the file while it is held.
-    // With a hold time of 0 files are only watched. "skip" has names with * and ? in lower case.
-    Holder(bool allowDelete, int holdMs, std::vector<std::wstring> skip = {})
-        : share(FILE_SHARE_READ | FILE_SHARE_WRITE | (allowDelete ? FILE_SHARE_DELETE : 0)), holdMs(holdMs), skip(std::move(skip)) {}
+    // With a hold time of 0 files are only watched. "skip" has names with * and ?.
+    Holder(bool allowDelete, int holdMs, std::vector<std::wstring> skip = {});
     ~Holder() { stop(); }
 
     bool start(const std::vector<std::wstring>& folders, std::string& error);
@@ -38,6 +38,7 @@ public:
     int missed = 0;       // gone, or shut to us, before we could open it
     int letThrough = 0;   // similar names in quick succession, see tooMany()
     int lostEvents = 0;   // Windows dropped change notices
+    std::vector<std::unordered_set<std::wstring>> skipped;   // for each name in "skip", the new files it left out
 
 private:
     struct Open { HANDLE handle; ULONGLONG until; };
@@ -46,7 +47,7 @@ private:
 
     bool watchFolder(const std::wstring& root, bool folderNames, std::string& error);
     void watch(HANDLE folder, std::wstring root, bool folderNames, HANDLE ready);
-    bool ignored(const std::wstring& path) const;
+    int skippedBy(const std::wstring& path) const;   // index into skip, or -1
     void work();
     void found(const std::wstring& path, bool renamed);
     void keep(HANDLE h, const std::wstring& path, bool renamed);
