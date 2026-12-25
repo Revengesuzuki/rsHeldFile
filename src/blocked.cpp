@@ -92,6 +92,27 @@ string nameShape(string_view name) {
     return out;
 }
 
+std::set<string> shortLived(const std::vector<const Record*>& plain) {
+    std::set<string> out;
+    for (size_t n = 0; n < plain.size(); n++) {
+        std::map<string, bool> there;   // path, still there
+        for (const FileEvent& e : plain[n]->events) {
+            if (e.folder) continue;
+            there[normalPath(e.path)] = e.kind == FileEvent::Added;
+        }
+        std::map<string, bool> gone;    // shape
+        for (auto& [path, stays] : there) {
+            bool& g = gone.try_emplace(nameShape(baseName(path)), true).first->second;
+            g = g && !stays;
+        }
+        std::set<string> now;
+        for (auto& [shape, all] : gone)
+            if (all && (n == 0 || out.contains(shape))) now.insert(shape);
+        out = now;
+    }
+    return out;
+}
+
 void followRenames(Record& r) {
     std::unordered_map<string, std::vector<size_t>> byPath;
     for (size_t i = 0; i < r.holds.size(); i++) byPath[normalPath(r.holds[i].path)].push_back(i);

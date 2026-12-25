@@ -154,6 +154,16 @@ Tie renameOf(const string& test, const string& detail, const std::vector<Blocked
     return found;
 }
 
+// The output names a held file that the plain runs always delete or rename. Only a unique name
+// counts, one with a number or a random part.
+string leftover(const string& detail, const Run& run, const std::set<string>& shortLived) {
+    for (const Hold& h : run.record.holds) {
+        string name = baseName(normalPath(h.path)), shape = nameShape(name);
+        if (shape != name && shortLived.contains(shape) && namesFile(detail, h.path) != Naming::No) return h.path;
+    }
+    return {};
+}
+
 }   // namespace
 
 int Verdict::exitCode() const {
@@ -193,6 +203,7 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
         std::vector<Folders> folders;
         std::vector<const Record*> before;
         for (const Run& r : plain) before.push_back(&r.record);
+        const std::set<string> brief = shortLived(before);
         for (const Run* r : runs) {
             maps.push_back(byName(r->results));
             folders.emplace_back(*r);
@@ -219,7 +230,7 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                 sample = it->second;
                 sampleRun = runs[i];
                 if (best.countsAsFinding()) continue;
-                Evidence e = findEvidence(sample->detail, sampleRun->heldPaths, sources);
+                Evidence e = findEvidence(sample->detail, sampleRun->heldPaths, sources, shortName(sample->own.empty() ? name : sample->own));
                 if (e && (!best || e.countsAsFinding())) best = e;
             }
             Change c{name, holder, best, {}, {}, {}, {}};
@@ -246,6 +257,19 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                         else files.push_back(b->path);
                     }
                     sure = sure && !(all && sources.testRenames(shortName(sample->own.empty() ? name : sample->own)));
+                    // No rename explains it. A temp file that the program could not delete may.
+                    bool tap = sampleRun->results.format == "tap", lets = sampleRun->record.allowDelete;
+                    string rest = tap || lets || (all && sure) ? "" : leftover(sample->detail, *sampleRun, brief);
+                    for (size_t i = 0; i < runs.size() && !rest.empty(); i++)
+                        if (leftover(maps[i].find(name)->second->detail, *runs[i], brief).empty()) rest.clear();
+                    if (!rest.empty() && !sources.testDeletes(shortName(sample->own.empty() ? name : sample->own))) {
+                        c.moved.clear();
+                        c.shape.clear();
+                        c.clue = rest;
+                        c.left = true;
+                        v.findings.push_back(c);
+                        continue;
+                    }
                     if (!all || (!sure && !c.shape.empty())) {
                         c.moved.clear();
                         std::vector<string> own;
@@ -269,6 +293,8 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
             } else if (silent) {
                 v.unfinished.push_back(c);
             } else if (failed) {
+                if (!best) c.hint = bestHint(sample->detail);
+                c.times = std::to_string(failed) + " of " + std::to_string(runs.size());
                 if (!hasFailingChild(name, sampleRun->results)) v.unsteady.push_back(c);
             }
         }

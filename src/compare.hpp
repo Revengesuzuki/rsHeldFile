@@ -29,6 +29,8 @@ struct Change {
     std::string moved;   // "a -> b", a rename that the plain runs did and this one did not
     std::string clue;    // a held file that the output names without an error
     std::string shape;   // of the file in "moved", when the output gives only its name
+    bool left = false;        // "clue" is a file that the plain runs delete and this one did not
+    std::string times = {};   // "1 of 2" for a test that failed in some held runs only
 };
 
 struct Verdict {
