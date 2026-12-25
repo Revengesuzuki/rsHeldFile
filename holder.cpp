@@ -1,7 +1,6 @@
 // holder.exe [--hold ms] [--log file] [--share-delete] [--renamed] --dir D [--dir D2] -- command...
 // Runs the command while holding every new file under the given folders open for a short time.
 #include <windows.h>
-#include <winioctl.h>
 #include <atomic>
 #include <cstdio>
 #include <map>
@@ -22,13 +21,10 @@ static mutex logM;
 static int holdMs = 200;
 static DWORD shareMode = FILE_SHARE_READ | FILE_SHARE_WRITE;
 static bool holdRenamed = false;
-static atomic<int> nHeld, nGone, nBusy, nOther, nConflict, nNoOplock, nOverflow, nEvents;
+static atomic<int> nHeld, nGone, nBusy, nOther, nOverflow, nEvents;
 static atomic<bool> stop;
 
-struct Hold {
-    HANDLE h; wstring path; double t; OVERLAPPED ov{};
-    REQUEST_OPLOCK_INPUT_BUFFER in{}; REQUEST_OPLOCK_OUTPUT_BUFFER out{};
-};
+struct Hold { HANDLE h; wstring path; double t; };
 static mutex seenM; static map<wstring, double> seen;
 
 static void hold(wstring path, const wchar_t* why) {
@@ -53,44 +49,10 @@ static void hold(wstring path, const wchar_t* why) {
     double got = nowMs();
     auto* H = new Hold{h, path, got};
     thread([H, why, t] {
-        H->ov.hEvent = CreateEventW(0, 1, 0, 0);
-        H->in.StructureVersion = REQUEST_OPLOCK_CURRENT_VERSION; H->in.StructureLength = sizeof(H->in);
-        H->in.RequestedOplockLevel = OPLOCK_LEVEL_CACHE_READ | OPLOCK_LEVEL_CACHE_HANDLE; H->in.Flags = REQUEST_OPLOCK_INPUT_FLAG_REQUEST;
-        H->out.StructureVersion = REQUEST_OPLOCK_CURRENT_VERSION; H->out.StructureLength = sizeof(H->out);
-        double end = H->t + holdMs; int conflicts = 0; double first = 0; DWORD lastErr = 0; bool armed = false;
-        while (nowMs() < end) {
-            if (!armed) {
-                ResetEvent(H->ov.hEvent);
-                DWORD n; BOOL ok = DeviceIoControl(H->h, FSCTL_REQUEST_OPLOCK, &H->in, sizeof H->in, &H->out, sizeof H->out, &n, &H->ov);
-                lastErr = ok ? 0 : GetLastError();
-                if (!ok && lastErr != ERROR_IO_PENDING) { Sleep(1); continue; }   // refused while a writer is open: ask again
-                armed = !ok;
-                if (ok) { Sleep(1); continue; }
-            }
-            double left = end - nowMs();
-            if (WaitForSingleObject(H->ov.hEvent, left > 1 ? (DWORD)left : 1) == WAIT_OBJECT_0) {
-                DWORD n; armed = false;
-                if (!GetOverlappedResult(H->h, &H->ov, &n, 0)) { lastErr = GetLastError(); break; }
-                bool wantsHandle = !(H->out.NewOplockLevel & OPLOCK_LEVEL_CACHE_HANDLE);
-                bool ackNeeded = H->out.Flags & REQUEST_OPLOCK_OUTPUT_FLAG_ACK_REQUIRED;
-                if (wantsHandle && ackNeeded) { if (!conflicts++) first = nowMs(); }
-                if (ackNeeded) {
-                    // answer "keeping it open", so the other side gets its sharing violation
-                    auto in = H->in; in.Flags = REQUEST_OPLOCK_INPUT_FLAG_ACK; in.RequestedOplockLevel = H->out.NewOplockLevel;
-                    OVERLAPPED o{}; o.hEvent = CreateEventW(0, 1, 0, 0); REQUEST_OPLOCK_OUTPUT_BUFFER ob = H->out;
-                    if (!DeviceIoControl(H->h, FSCTL_REQUEST_OPLOCK, &in, sizeof in, &ob, sizeof ob, &n, &o) && GetLastError() == ERROR_IO_PENDING) {
-                        CancelIoEx(H->h, &o); GetOverlappedResult(H->h, &o, &n, 1);
-                    }
-                    CloseHandle(o.hEvent);
-                }
-            }
-        }
-        if (armed) { CancelIoEx(H->h, &H->ov); DWORD n; GetOverlappedResult(H->h, &H->ov, &n, 1); }
+        double left = H->t + holdMs - nowMs(); if (left > 0) Sleep((DWORD)left);
         CloseHandle(H->h);
-        if (conflicts) nConflict++; else if (!armed) nNoOplock++;
-        { lock_guard g(logM);
-          fprintf(logf_, "%s\t%.2f\t%.2f\t%ls\t%d\t%.2f\t%lu\t%s\n", conflicts ? "CONFLICT" : "held", H->t, H->t - t, why, conflicts, first, lastErr, utf8(H->path).c_str()); }
-        CloseHandle(H->ov.hEvent); delete H;
+        { lock_guard g(logM); fprintf(logf_, "held\t%.2f\t%.2f\t%ls\t%s\n", H->t, H->t - t, why, utf8(H->path).c_str()); }
+        delete H;
     }).detach();
 }
 
@@ -139,6 +101,6 @@ int wmain(int argc, wchar_t** argv) {
     DWORD code; GetExitCodeProcess(pi.hProcess, &code);
     stop = true; for (auto& t : ts) t.join(); Sleep(holdMs + 50);
     { lock_guard g(logM); fflush(logf_); }
-    fprintf(stderr, "[holder] exit=%lu events=%d held=%d gone=%d busy=%d other=%d conflict=%d no_oplock=%d overflow=%d\n", code, +nEvents, +nHeld, +nGone, +nBusy, +nOther, +nConflict, +nNoOplock, +nOverflow);
+    fprintf(stderr, "[holder] exit=%lu events=%d held=%d gone=%d busy=%d other=%d overflow=%d\n", code, +nEvents, +nHeld, +nGone, +nBusy, +nOther, +nOverflow);
     return (int)code;
 }
