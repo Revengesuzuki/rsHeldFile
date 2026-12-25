@@ -1,0 +1,315 @@
+#include <cstdio>
+
+#ifndef RSHELDFILE_VERSION
+#define RSHELDFILE_VERSION "dev"
+#endif
+
+#ifndef _WIN32
+
+int main() {
+    fputs("rsheldfile " RSHELDFILE_VERSION ": this tool works on Windows only. Nothing was tested.\n", stderr);
+    return 2;
+}
+
+#else
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+#include "compare.hpp"
+#include "holder.hpp"
+#include "process.hpp"
+#include "report.hpp"
+#include "selfcheck.hpp"
+#include "windows_util.hpp"
+
+namespace fs = std::filesystem;
+using std::string;
+using std::wstring;
+
+namespace {
+
+const char* usage =
+    "Runs your tests, then runs them again while every new file is held open for a moment.\n"
+    "\n"
+    "  rsheldfile run [options] -- <test command>\n"
+    "  rsheldfile check [--dir <folder>]     only test whether holding works on this drive\n"
+    "\n"
+    "Options\n"
+    "  --holder shared|strict|both   shared lets others rename and delete the held file,\n"
+    "                                strict does not (default: both)\n"
+    "  --hold <ms>                   how long each file is held (default: 200)\n"
+    "  --runs <n>                    plain runs, and held runs per holder (default: 2)\n"
+    "  --dir <folder>                project folder, where the command runs (default: here)\n"
+    "  --format auto|go|pytest|tap|cargo|command\n"
+    "                                how to read the output (default: auto)\n"
+    "  --junit <path>                read results from this JUnit XML file, or from every\n"
+    "                                .xml file in this folder, instead of the output\n"
+    "  --timeout <s>                 limit for one run (default: 1800)\n"
+    "  --keep <folder>               save the output and the held files of every run there\n"
+    "  --all                         list every test instead of the first 20 per group\n"
+    "\n"
+    "Exit codes: 0 no failure was tied to a held file, 1 at least one was, 2 no full answer\n";
+
+struct Options {
+    string command;   // "run" or "check"
+    std::vector<bool> holders = {true, false};   // allow delete?
+    int holdMs = 200, runs = 2, timeout = 1800;
+    wstring dir = L".", junit, keep;
+    string format = "auto";
+    bool showAll = false;
+    std::vector<wstring> test;
+};
+
+const char* holderName(bool allowDelete) { return allowDelete ? "shared" : "strict"; }
+
+int number(const wstring& s, int min, int max) {
+    wchar_t* end;
+    long n = wcstol(s.c_str(), &end, 10);
+    return s.empty() || *end || n < min || n > max ? -1 : (int)n;
+}
+
+// Returns a message when the arguments make no sense.
+string parse(int argc, wchar_t** argv, Options& o) {
+    if (argc < 2) return "no command given";
+    o.command = utf8(argv[1]);
+    if (o.command != "run" && o.command != "check") return "unknown command " + o.command;
+    for (int i = 2; i < argc; i++) {
+        wstring a = argv[i];
+        if (a == L"--") {
+            o.test.assign(argv + i + 1, argv + argc);
+            break;
+        }
+        if (a == L"--all") { o.showAll = true; continue; }
+        if (i + 1 >= argc) return a.starts_with(L"--") ? "missing value after " + utf8(a) : "unexpected argument " + utf8(a) + " (the test command goes after --)";
+        wstring v = argv[++i];
+        if (a == L"--holder") {
+            if (v == L"shared") o.holders = {true};
+            else if (v == L"strict") o.holders = {false};
+            else if (v != L"both") return "--holder is shared, strict or both";
+        } else if (a == L"--hold") {
+            if ((o.holdMs = number(v, 1, 60000)) < 0) return "--hold is a number of milliseconds from 1 to 60000";
+        } else if (a == L"--runs") {
+            if ((o.runs = number(v, 1, 20)) < 0) return "--runs is a number from 1 to 20";
+        } else if (a == L"--timeout") {
+            if ((o.timeout = number(v, 1, 86400)) < 0) return "--timeout is a number of seconds from 1 to 86400";
+        } else if (a == L"--dir") o.dir = v;
+        else if (a == L"--junit") o.junit = v;
+        else if (a == L"--keep") o.keep = v;
+        else if (a == L"--format") {
+            o.format = utf8(v);
+            const char* known[] = {"auto", "go", "pytest", "tap", "cargo", "command"};
+            if (std::find(std::begin(known), std::end(known), o.format) == std::end(known)) return "unknown format " + o.format;
+        } else return "unknown option " + utf8(a);
+    }
+    if (o.command == "run" && o.test.empty()) return "no test command given (it goes after --)";
+    return {};
+}
+
+ULONGLONG writeTime(const fs::path& p) {
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    if (!GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &d)) return 0;
+    return (ULONGLONG)d.ftLastWriteTime.dwHighDateTime << 32 | d.ftLastWriteTime.dwLowDateTime;
+}
+
+// Only files written during this run count. An old report must not pass for a new one.
+Results junitResults(const wstring& path, ULONGLONG since) {
+    std::vector<fs::path> files;
+    std::error_code ec;
+    if (fs::is_directory(path, ec)) {
+        for (auto& e : fs::recursive_directory_iterator(path, fs::directory_options::skip_permission_denied, ec))
+            if (e.path().extension() == L".xml") files.push_back(e.path());
+        std::sort(files.begin(), files.end());
+    } else {
+        files.push_back(path);
+    }
+    string all;
+    for (auto& f : files) {
+        if (writeTime(f) < since) continue;
+        std::ifstream in(f, std::ios::binary);
+        std::stringstream s;
+        s << in.rdbuf();
+        all += s.str();
+    }
+    return readJunit(all);
+}
+
+class Session {
+public:
+    explicit Session(const Options& o) : o(o), project(fullPath(o.dir)) {
+        wchar_t temp[MAX_PATH + 1];
+        GetTempPathW(MAX_PATH + 1, temp);
+        work = fullPath(temp) + L"\\rsheldfile-" + std::to_wstring(GetCurrentProcessId());
+        if (!o.junit.empty()) junit = (fs::path(project) / o.junit).wstring();
+        if (!o.keep.empty()) keep = fullPath(o.keep);
+    }
+    ~Session() {
+        if (made && !removeTree(work)) fprintf(stderr, "Could not remove %s\n", utf8(work).c_str());
+    }
+
+    int go();
+
+private:
+    string prepare();
+    bool run(int holder, Run& out, string& error);   // holder: -1 plain, else index into o.holders
+    void save(const Run& r) const;
+
+    const Options& o;
+    wstring project, work, junit, keep;
+    bool made = false;
+    int count = 0;
+};
+
+string Session::prepare() {
+    if (!fs::is_directory(project)) return "no such folder: " + utf8(project);
+    if (!CreateDirectoryW(work.c_str(), nullptr)) return "cannot create " + utf8(work) + ": " + systemText(GetLastError());
+    made = true;
+    if (!keep.empty()) {
+        std::error_code ec;
+        fs::create_directories(keep, ec);
+        if (ec) return "cannot create " + utf8(keep);
+    }
+    std::vector<wstring> places = {work};
+    if (!sameDrive(work, project)) places.push_back(project);
+    for (const wstring& p : places)
+        for (bool allowDelete : o.holders)
+            if (string problem = selfCheck(p, allowDelete); !problem.empty())
+                return string("holding files does not work on ") + driveInfo(p) + " (" + holderName(allowDelete) + " holder): " + problem;
+    return {};
+}
+
+bool Session::run(int holderIndex, Run& r, string& error) {
+    wstring temp = work + L"\\" + std::to_wstring(++count);
+    CreateDirectoryW(temp.c_str(), nullptr);
+    // Go's t.TempDir prefers GOTMPDIR, so that has to point at the watched folder too
+    std::vector<std::pair<wstring, wstring>> vars = {{L"TEMP", temp}, {L"TMP", temp}, {L"TMPDIR", temp}, {L"GOTMPDIR", temp}};
+    wchar_t flags[4096] = L"";
+    GetEnvironmentVariableW(L"GOFLAGS", flags, 4096);
+    if (!wcsstr(flags, L"-count")) vars.push_back({L"GOFLAGS", wstring(flags) + (*flags ? L" " : L"") + L"-count=1"});   // no cached results
+
+    Holder holder(holderIndex >= 0 && o.holders[holderIndex], o.holdMs);
+    if (holderIndex >= 0) {
+        r.holder = holderName(o.holders[holderIndex]);
+        std::vector<wstring> watched = {project};
+        if (_wcsnicmp(temp.c_str(), (project + L"\\").c_str(), project.size() + 1) != 0) watched.push_back(temp);
+        if (!holder.start(watched, error)) return false;
+    }
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    ULONGLONG since = (ULONGLONG)now.dwHighDateTime << 32 | now.dwLowDateTime;
+    ProcessResult p = runCommand(o.test, project, vars, o.timeout);
+    holder.stop();
+    if (!p.started) {
+        error = p.error;
+        return false;
+    }
+    r.output = std::move(p.output);
+    r.exitCode = p.exitCode;
+    r.timedOut = p.timedOut;
+    r.seconds = p.seconds;
+    r.results = junit.empty() ? readOutput(o.format, r.output, r.exitCode) : junitResults(junit, since);
+    if (r.results.format == "command" && r.timedOut) r.results.tests[0].status = Status::Started;
+
+    std::vector<double> delays;
+    for (const HeldFile& f : holder.files) {
+        r.heldPaths.push_back(f.path);
+        if (!f.renamed && f.delayMs >= 0) delays.push_back(f.delayMs);
+    }
+    std::sort(delays.begin(), delays.end());
+    if (!delays.empty()) {
+        r.delayMedian = delays[(delays.size() - 1) / 2];
+        r.delayHigh = delays[(delays.size() - 1) * 95 / 100];
+    }
+    r.held = (int)holder.files.size();
+    r.missed = holder.missed;
+    r.letThrough = holder.letThrough;
+    r.lostEvents = holder.lostEvents;
+    save(r);
+    removeTree(temp);
+    return true;
+}
+
+void Session::save(const Run& r) const {
+    if (keep.empty()) return;
+    fs::path base = fs::path(keep) / (std::to_wstring(count) + L"-" + wide(r.holder.empty() ? "plain" : r.holder));
+    std::ofstream(fs::path(base.wstring() + L"-output.txt"), std::ios::binary) << r.output;
+    if (r.holder.empty()) return;
+    std::ofstream held(fs::path(base.wstring() + L"-held.txt"), std::ios::binary);
+    for (const string& p : r.heldPaths) held << p << "\n";
+}
+
+int Session::go() {
+    if (string problem = prepare(); !problem.empty()) {
+        fprintf(stderr, "NOT TESTED: %s\n", problem.c_str());
+        return 2;
+    }
+    if (o.command == "check") {
+        printf("Holding files works on %s.\n", driveInfo(project).c_str());
+        return 0;
+    }
+    Setup setup{RSHELDFILE_VERSION, windowsVersion(), driveInfo(project), driveInfo(work), o.holdMs, o.runs, o.showAll, utf8(work), utf8(project)};
+    std::vector<Run> plain, held;
+    Sources sources(utf8(project));
+    string error;
+    auto step = [&](int holder, std::vector<Run>& into, const char* what) {
+        printf("%s...\n", what);
+        fflush(stdout);
+        into.emplace_back();
+        return run(holder, into.back(), error);
+    };
+    auto broken = [&] {
+        fprintf(stderr, "NOT TESTED: %s\n", error.c_str());
+        return 2;
+    };
+
+    for (int i = 0; i < o.runs; i++)
+        if (!step(-1, plain, "Plain run")) return broken();
+    Verdict v = compare(plain, {}, sources);
+    if (v.stable > 0) {
+        for (int i = 0; i < o.runs; i++)
+            for (size_t h = 0; h < o.holders.size(); h++)
+                if (!step((int)h, held, o.holders[h] ? "Run with the shared holder" : "Run with the strict holder")) return broken();
+        v = compare(plain, held, sources);
+        if (!v.findings.empty() || !v.unclear.empty()) {
+            std::vector<Run> after;
+            if (!step(-1, after, "Last plain run, to rule out leftovers")) return broken();
+            confirm(v, after[0]);
+            plain.push_back(std::move(after[0]));
+        }
+    }
+    std::vector<Run> all = plain;
+    all.insert(all.end(), held.begin(), held.end());
+    fputs(report(setup, all, v).c_str(), stdout);
+    return v.exitCode();
+}
+
+}   // namespace
+
+int wmain(int argc, wchar_t** argv) {
+    UINT before = GetConsoleOutputCP();
+    SetConsoleOutputCP(CP_UTF8);
+    int code = 2;
+    string first = argc > 1 ? utf8(argv[1]) : "";
+    if (first == "--version") {
+        puts("rsheldfile " RSHELDFILE_VERSION);
+        code = 0;
+    } else if (first == "--help" || first == "-h" || first == "help") {
+        fputs(usage, stdout);
+        code = 0;
+    } else {
+        Options o;
+        if (string problem = parse(argc, argv, o); !problem.empty()) {
+            fprintf(stderr, "rsheldfile: %s\n\n%s", problem.c_str(), usage);
+        } else {
+            for (DWORD e : {ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION, ERROR_DIR_NOT_EMPTY}) addErrorText(std::to_string(e), systemText(e));
+            code = Session(o).go();
+        }
+    }
+    fflush(stdout);
+    SetConsoleOutputCP(before);
+    return code;
+}
+
+#endif

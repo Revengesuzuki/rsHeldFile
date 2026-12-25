@@ -1,0 +1,377 @@
+#include "results.hpp"
+
+#include <cstdlib>
+#include <map>
+#include <unordered_map>
+
+#include "text.hpp"
+
+using std::string;
+using std::string_view;
+
+const TestResult* Results::find(string_view name) const {
+    for (const TestResult& t : tests)
+        if (t.name == name) return &t;
+    return nullptr;
+}
+
+namespace {
+
+int rank(Status s) { return s == Status::Fail ? 3 : s == Status::Pass ? 2 : s == Status::Skip ? 1 : 0; }
+
+// Collects tests in the order they first appear.
+class Builder {
+public:
+    TestResult& at(const string& name) {
+        auto [it, fresh] = index.emplace(name, out.tests.size());
+        if (fresh) out.tests.push_back({name, Status::Started, {}});
+        return out.tests[it->second];
+    }
+    void set(const string& name, Status s) {
+        TestResult& t = at(name);
+        if (rank(s) > rank(t.status)) t.status = s;   // a failed teardown beats an earlier pass
+    }
+    // For formats where two tests may share a name.
+    string unique(string name) {
+        int n = ++uses[name];
+        return n == 1 ? name : name + " #" + std::to_string(n);
+    }
+    Results out;
+
+private:
+    std::unordered_map<string, size_t> index;
+    std::unordered_map<string, int> uses;
+};
+
+void addLine(string& detail, string_view line) {
+    detail += line;
+    detail += '\n';
+}
+
+// "--- FAIL: TestName (0.00s)", possibly after other text on the same line
+bool goResult(string_view line, Status& s, string& name) {
+    static const std::pair<string_view, Status> marks[] = {
+        {"--- PASS: ", Status::Pass}, {"--- FAIL: ", Status::Fail}, {"--- SKIP: ", Status::Skip}};
+    for (auto [mark, status] : marks) {
+        size_t at = line.find(mark);
+        if (at == string_view::npos) continue;
+        string_view rest = line.substr(at + mark.size());
+        size_t end = rest.find(" (");
+        if (end == string_view::npos || !rest.ends_with("s)")) continue;
+        s = status;
+        name = rest.substr(0, end);
+        return true;
+    }
+    return false;
+}
+
+bool goStart(string_view line, string& name) {
+    for (string_view mark : {"=== RUN ", "=== CONT ", "=== NAME ", "=== PAUSE "})
+        if (line.starts_with(mark)) {
+            name = trim(line.substr(mark.size()));
+            return true;
+        }
+    return false;
+}
+
+// "ok  \tpkg\t0.01s" or "FAIL\tpkg\t0.01s"
+bool goPackage(string_view line, string& pkg) {
+    if (!line.starts_with("ok  \t") && !line.starts_with("FAIL\t")) return false;
+    string_view rest = line.substr(line.find('\t') + 1);
+    pkg = rest.substr(0, rest.find_first_of("\t "));
+    return !pkg.empty();
+}
+
+string jsonField(string_view line, string_view key) {
+    string mark = "\"" + string(key) + "\":\"";
+    size_t at = line.find(mark);
+    if (at == string_view::npos) return {};
+    string out;
+    for (size_t i = at + mark.size(); i < line.size() && line[i] != '"'; i++) {
+        if (line[i] != '\\') { out += line[i]; continue; }
+        if (++i >= line.size()) break;
+        switch (line[i]) {
+        case 'n': out += '\n'; break;
+        case 't': out += '\t'; break;
+        case 'r': out += '\r'; break;
+        case 'u': {
+            unsigned c = i + 4 < line.size() ? (unsigned)strtoul(string(line.substr(i + 1, 4)).c_str(), nullptr, 16) : 0;
+            if (c < 0x80) out += (char)c;
+            else if (c < 0x800) { out += (char)(0xC0 | c >> 6); out += (char)(0x80 | (c & 63)); }
+            else { out += (char)(0xE0 | c >> 12); out += (char)(0x80 | (c >> 6 & 63)); out += (char)(0x80 | (c & 63)); }
+            i += 4;
+            break;
+        }
+        default: out += line[i];
+        }
+    }
+    return out;
+}
+
+}   // namespace
+
+Results readGo(string_view output) {
+    // Package names come after the tests they belong to, so tests wait in "block" until then.
+    Builder all, block;
+    string current;
+    auto flush = [&](const string& pkg) {
+        for (TestResult& t : block.out.tests) {
+            TestResult& to = all.at(all.unique(pkg.empty() ? t.name : pkg + " " + t.name));
+            to.status = t.status;
+            to.detail = std::move(t.detail);
+        }
+        block = Builder();
+        current.clear();
+    };
+    for (const string& line : splitLines(output)) {
+        Status s;
+        string name;
+        if (goStart(line, name)) {
+            current = name;
+            block.at(name);
+        } else if (goResult(line, s, name)) {
+            if (!current.empty()) addLine(block.at(current).detail, line);
+            current = name;
+            block.set(name, s);
+        } else if (goPackage(line, name)) {
+            if (contains(line, "(cached)")) all.out.cached = true;
+            flush(name);
+        } else if (!current.empty()) {
+            addLine(block.at(current).detail, line);
+        }
+    }
+    flush("");
+    all.out.format = "go";
+    return all.out;
+}
+
+Results readGoJson(string_view output) {
+    Builder b;
+    for (const string& line : splitLines(output)) {
+        if (!line.starts_with("{") || !contains(line, "\"Action\":\"")) continue;
+        string test = jsonField(line, "Test"), action = jsonField(line, "Action"), text = jsonField(line, "Output");
+        if (contains(text, "\t(cached)")) b.out.cached = true;
+        if (test.empty()) continue;
+        string name = jsonField(line, "Package") + " " + test;
+        if (action == "output") b.at(name).detail += text;
+        else if (action == "pass") b.set(name, Status::Pass);
+        else if (action == "fail") b.set(name, Status::Fail);
+        else if (action == "skip") b.set(name, Status::Skip);
+        else b.at(name);
+    }
+    b.out.format = "go";
+    return b.out;
+}
+
+Results readPytest(string_view output) {
+    static const std::pair<string_view, Status> words[] = {
+        {"PASSED", Status::Pass}, {"FAILED", Status::Fail}, {"ERROR", Status::Fail}, {"SKIPPED", Status::Skip}, {"XFAIL", Status::Skip}, {"XPASS", Status::Pass}};
+    Builder b;
+    std::vector<std::pair<string, string>> sections;   // heading and text of each failure
+    bool inSection = false;
+    for (const string& line : splitLines(output)) {
+        if (line.starts_with("___") && line.ends_with("___")) {
+            string head(trim(line.substr(line.find_first_not_of('_'), line.find_last_not_of('_') - line.find_first_not_of('_') + 1)));
+            for (string_view p : {"ERROR at setup of ", "ERROR at teardown of ", "ERROR at call of "})
+                if (head.starts_with(p)) head.erase(0, p.size());
+            sections.emplace_back(head, "");
+            inSection = true;
+            continue;
+        }
+        if (line.starts_with("====") && line.ends_with("====")) inSection = false;
+        if (inSection) {
+            addLine(sections.back().second, line);
+            continue;
+        }
+        for (auto [word, status] : words) {
+            string id;
+            if (line.starts_with(string(word) + " ")) {   // summary: "FAILED path::name - message"
+                id = line.substr(word.size() + 1);
+                size_t from = contains(id, "[") ? id.find("] - ") : string::npos;
+                size_t cut = from != string::npos ? from + 1 : id.find(" - ");
+                if (contains(id, "[") && from == string::npos && id.ends_with("]")) cut = string::npos;
+                if (cut != string::npos) id.resize(cut);
+            } else if (size_t at = line.find(" " + string(word)); at != string::npos && line.find("::") < at) {   // -v: "path::name PASSED [ 10%]"
+                id = line.substr(0, at);
+            }
+            if (!contains(id, "::")) continue;
+            b.set(string(trim(id)), status);
+            break;
+        }
+    }
+    for (TestResult& t : b.out.tests) {
+        size_t cut = t.name.find("::");
+        string file = baseName(t.name.substr(0, cut)), key = t.name.substr(cut + 2);
+        for (size_t p; (p = key.find("::")) != string::npos;) key.replace(p, 2, ".");
+        for (auto& [head, text] : sections)
+            if (head == key && contains(text, file)) t.detail += text;
+    }
+    b.out.format = "pytest";
+    return b.out;
+}
+
+Results readTap(string_view output) {
+    Builder b;
+    std::vector<string> path;   // enclosing subtests, one per four spaces of indent
+    string current;
+    for (const string& line : splitLines(output)) {
+        size_t depth = indentOf(line) / 4;
+        string_view rest = trim(line);
+        if (rest.starts_with("# Subtest: ")) {
+            if (path.size() > depth) path.resize(depth);
+            path.resize(depth + 1);
+            path[depth] = rest.substr(11);
+            current.clear();
+            continue;
+        }
+        bool bad = rest.starts_with("not ok ");
+        if ((bad || rest.starts_with("ok ")) && indentOf(line) % 4 == 0) {
+            rest.remove_prefix(bad ? 7 : 3);
+            size_t digits = rest.find_first_not_of("0123456789");
+            if (digits == 0 || digits == string_view::npos) continue;
+            rest = trim(rest.substr(digits));
+            if (rest.starts_with("- ")) rest.remove_prefix(2);
+            Status s = bad ? Status::Fail : Status::Pass;
+            if (size_t at = rest.rfind(" # "); at != string_view::npos) {
+                string word = lower(rest.substr(at + 3, 4));
+                if (word == "skip" || word == "todo") s = Status::Skip;
+                if (s == Status::Skip || word == "time" || word == "dura") rest = rest.substr(0, at);
+            }
+            string name;
+            for (size_t i = 0; i < depth && i < path.size(); i++) name += path[i] + " > ";
+            current = b.unique(name + string(trim(rest)));
+            b.set(current, s);
+        } else if (!current.empty()) {
+            addLine(b.at(current).detail, line);
+        }
+    }
+    b.out.format = "tap";
+    return b.out;
+}
+
+Results readCargo(string_view output) {
+    Builder b;
+    string block;
+    for (const string& line : splitLines(output)) {
+        if (line.starts_with("test ") && !line.starts_with("test result:")) {
+            size_t at = line.rfind(" ... ");
+            if (at == string::npos) continue;
+            string_view word = string_view(line).substr(at + 5);
+            Status s = word.starts_with("ok") ? Status::Pass : word.starts_with("FAILED") ? Status::Fail : word.starts_with("ignored") ? Status::Skip : Status::Started;
+            b.set(b.unique(line.substr(5, at - 5)), s);
+        } else if (line.starts_with("---- ") && line.ends_with(" ----")) {
+            block = line.substr(5, line.size() - 10);
+            for (string_view tail : {" stdout", " stderr"})
+                if (block.ends_with(tail)) block.resize(block.size() - tail.size());
+        } else if (line == "failures:" || line.starts_with("test result:")) {
+            block.clear();
+        } else if (!block.empty()) {
+            for (TestResult& t : b.out.tests)
+                if (t.name == block) addLine(t.detail, line);
+        }
+    }
+    b.out.format = "cargo";
+    return b.out;
+}
+
+namespace {
+
+string xmlText(string_view s) {
+    static const std::pair<string_view, char> names[] = {{"lt;", '<'}, {"gt;", '>'}, {"amp;", '&'}, {"quot;", '"'}, {"apos;", '\''}, {"#10;", '\n'}, {"#xA;", '\n'}, {"#13;", '\r'}, {"#9;", '\t'}, {"#39;", '\''}};
+    string out;
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] == '&') {
+            bool found = false;
+            for (auto [name, c] : names)
+                if (s.substr(i + 1).starts_with(name)) {
+                    out += c;
+                    i += name.size();
+                    found = true;
+                    break;
+                }
+            if (found) continue;
+        }
+        out += s[i];
+    }
+    return out;
+}
+
+string xmlAttribute(string_view tag, string_view name) {
+    for (size_t at = 0; (at = tag.find(name, at)) != string_view::npos; at++) {
+        size_t eq = at + name.size();
+        if (at == 0 || !contains(" \t\r\n", tag.substr(at - 1, 1)) || eq + 1 >= tag.size() || tag[eq] != '=') continue;
+        char quote = tag[eq + 1];
+        size_t end = tag.find(quote, eq + 2);
+        if (end == string_view::npos) return {};
+        return xmlText(tag.substr(eq + 2, end - eq - 2));
+    }
+    return {};
+}
+
+}   // namespace
+
+Results readJunit(string_view xml) {
+    Builder b;
+    string current;
+    size_t i = 0;
+    while (i < xml.size()) {
+        size_t open = xml.find('<', i);
+        if (!current.empty() && open != i) b.at(current).detail += xmlText(xml.substr(i, open == string_view::npos ? open : open - i));
+        if (open == string_view::npos) break;
+        if (xml.substr(open).starts_with("<![CDATA[")) {
+            size_t end = xml.find("]]>", open);
+            if (end == string_view::npos) break;
+            if (!current.empty()) b.at(current).detail += xml.substr(open + 9, end - open - 9);
+            i = end + 3;
+            continue;
+        }
+        if (xml.substr(open).starts_with("<!--")) {
+            size_t end = xml.find("-->", open);
+            if (end == string_view::npos) break;
+            i = end + 3;
+            continue;
+        }
+        // '>' may stand inside a quoted attribute
+        size_t end = open + 1;
+        for (char quote = 0; end < xml.size() && (quote || xml[end] != '>'); end++) {
+            if (quote) { if (xml[end] == quote) quote = 0; }
+            else if (xml[end] == '"' || xml[end] == '\'') quote = xml[end];
+        }
+        if (end >= xml.size()) break;
+        string_view tag = xml.substr(open + 1, end - open - 1);
+        bool closed = tag.ends_with("/");
+        string_view word = tag.substr(0, tag.find_first_of(" \t\r\n/", 1));
+        if (word == "testcase") {
+            string cls = xmlAttribute(tag, "classname"), name = xmlAttribute(tag, "name");
+            current = b.unique(cls.empty() ? name : cls + "." + name);
+            b.set(current, xmlAttribute(tag, "status") == "notrun" ? Status::Skip : Status::Pass);
+            if (closed) current.clear();
+        } else if (word == "/testcase") {
+            current.clear();
+        } else if (!current.empty() && (word == "failure" || word == "error" || word == "skipped")) {
+            TestResult& t = b.at(current);
+            t.status = word == "skipped" ? Status::Skip : Status::Fail;
+            addLine(t.detail, xmlAttribute(tag, "message"));
+        }
+        i = end + 1;
+    }
+    b.out.format = "junit";
+    return b.out;
+}
+
+Results readOutput(string_view format, string_view output, unsigned exitCode) {
+    using Reader = Results (*)(string_view);
+    static const std::pair<string_view, Reader> readers[] = {
+        {"go", readGoJson}, {"go", readGo}, {"cargo", readCargo}, {"pytest", readPytest}, {"tap", readTap}};
+    for (auto [name, read] : readers)
+        if (format == "auto" || format == name)
+            if (Results r = read(output); !r.tests.empty()) return r;
+    Results r;
+    if (format != "auto" && format != "command") {
+        r.format = format;
+        return r;
+    }
+    r.format = "command";
+    r.tests.push_back({"(whole command)", exitCode ? Status::Fail : Status::Pass, string(output)});
+    return r;
+}

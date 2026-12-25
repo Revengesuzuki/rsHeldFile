@@ -1,0 +1,53 @@
+#include "text.hpp"
+
+#include <algorithm>
+
+std::vector<std::string> splitLines(std::string_view text) {
+    std::vector<std::string> out;
+    while (!text.empty()) {
+        size_t end = text.find('\n');
+        std::string_view line = text.substr(0, end);
+        while (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        out.emplace_back(line);
+        if (end == std::string_view::npos) break;
+        text.remove_prefix(end + 1);
+    }
+    return out;
+}
+
+std::string lower(std::string_view s) {
+    std::string out(s);
+    for (char& c : out)
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    return out;
+}
+
+std::string_view trim(std::string_view s) {
+    const char* blank = " \t\r\n";
+    size_t a = s.find_first_not_of(blank);
+    if (a == std::string_view::npos) return {};
+    return s.substr(a, s.find_last_not_of(blank) - a + 1);
+}
+
+bool contains(std::string_view s, std::string_view part) { return s.find(part) != std::string_view::npos; }
+
+size_t indentOf(std::string_view line) {
+    size_t n = line.find_first_not_of(' ');
+    return n == std::string_view::npos ? line.size() : n;
+}
+
+std::string normalPath(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : lower(s)) {
+        if (c == '/') c = '\\';
+        if (c == '\\' && !out.empty() && out.back() == '\\') continue;
+        out += c;
+    }
+    return out;
+}
+
+std::string baseName(std::string_view path) {
+    size_t cut = path.find_last_of("\\/");
+    return std::string(cut == std::string_view::npos ? path : path.substr(cut + 1));
+}

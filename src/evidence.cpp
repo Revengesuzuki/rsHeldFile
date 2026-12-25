@@ -1,0 +1,320 @@
+#include "evidence.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <optional>
+
+#include "text.hpp"
+
+namespace fs = std::filesystem;
+using std::string;
+using std::string_view;
+
+namespace {
+
+std::vector<std::pair<string, string>>& errorTexts() {
+    static std::vector<std::pair<string, string>> texts = {
+        {"being used by another process", "32"},
+        {"another process has locked a portion of the file", "33"},
+        {"access is denied", "5"},
+        {"directory is not empty", "145"},
+        {"enotempty", "145"},
+        {"ebusy", "32"},      // libuv: 32 and 33
+        {"eperm", "5"},       // libuv: 5
+        {"sharing violation", "32"},
+        {"permission denied", "EACCES"},   // the C runtime maps 5 and 32 to the same errno
+        {"eacces", "EACCES"},
+    };
+    return texts;
+}
+
+bool isWord(char c) { return isalnum((unsigned char)c) || c == '_'; }
+
+// "[WinError 32]", "(os error 32)", "winerror=32"
+string numberAfter(string_view line, string_view mark) {
+    size_t at = line.find(mark);
+    if (at == string_view::npos) return {};
+    size_t from = line.find_first_of("0123456789", at + mark.size());
+    if (from == string_view::npos || from > at + mark.size() + 2) return {};
+    size_t end = line.find_first_not_of("0123456789", from);
+    string n(line.substr(from, end == string_view::npos ? end : end - from));
+    return n == "5" || n == "32" || n == "33" || n == "145" ? n : string();
+}
+
+// True when "part" stands in the line as a whole path, not as a piece of a longer one.
+bool namesPath(string_view line, string_view part) {
+    for (size_t at = 0; (at = line.find(part, at)) != string_view::npos; at++) {
+        char before = at ? line[at - 1] : ' ';
+        char after = at + part.size() < line.size() ? line[at + part.size()] : ' ';
+        bool startsClean = !isWord(before) && before != '.' && before != '-';
+        bool endsClean = !isWord(after) && after != '-' && after != '~' && after != '\\';
+        if (after == '.' && at + part.size() + 1 < line.size() && isWord(line[at + part.size() + 1])) endsClean = false;
+        if (startsClean && endsClean) return true;
+    }
+    return false;
+}
+
+// The held file itself, or a folder above it that the program tried to move. On a line that has
+// no error text of its own only the full path counts: a file named LOG would match any sentence.
+string heldPathIn(string_view line, const std::vector<string>& held, bool fullOnly) {
+    string text = normalPath(line);
+    for (const string& path : held) {
+        string p = normalPath(path);
+        if (namesPath(text, p)) return path;
+    }
+    if (fullOnly) return {};
+    for (const string& path : held) {
+        string p = normalPath(path);
+        size_t cut = p.rfind('\\');
+        string name = p.substr(cut + 1);
+        if ((contains(name, ".") && name.size() >= 3 && namesPath(text, name)) || namesPath(text, "\\" + name)) return path;
+        // parents, but not the drive or the first folders on it
+        for (int i = 0; i < 6 && (cut = p.rfind('\\', cut)) != string::npos && std::count(p.begin(), p.begin() + cut, '\\') >= 3; i++, cut--)
+            if (namesPath(text, string_view(p).substr(0, cut))) return path;
+    }
+    return {};
+}
+
+// Paths often contain words like "test_remove_dir", so they are left out before looking for the verb.
+string operationIn(string_view line) {
+    string words = " ", text = lower(line);
+    for (size_t i = 0; i < text.size();) {
+        size_t end = text.find(' ', i);
+        if (end == string::npos) end = text.size();
+        string_view w = string_view(text).substr(i, end - i);
+        if (!contains(w, "\\") && !contains(w, "/")) words.append(w) += ' ';
+        i = end + 1;
+    }
+    if (contains(words, "-> ") || contains(words, "rename") || contains(words, "os.replace") || contains(words, "file.replace") || contains(words, "movefile") || contains(words, "file.move") || contains(words, " move "))
+        return "rename";
+    if (contains(words, "unlink") || contains(words, "remove") || contains(words, "delete") || contains(words, "rmdir") || contains(words, "rmtree") || contains(words, " rm "))
+        return "delete";
+    if (contains(words, "open")) return "open";
+    return "file access";
+}
+
+bool isTestFile(string_view path) {
+    string p = normalPath(path), name = baseName(p);
+    if (contains(name, "_test.") || contains(name, ".test.") || contains(name, ".spec.") || name.starts_with("test_") || name.starts_with("conftest")) return true;
+    for (string_view dir : {"test\\", "tests\\", "__tests__\\", "spec\\"})
+        if (p.starts_with(dir) || contains(p, "\\" + string(dir))) return true;
+    return false;
+}
+
+struct Place { string path; int line = 0; };
+
+// Reads "path:12" where path ends in one of the extensions.
+std::optional<Place> placeIn(string_view line, std::initializer_list<string_view> extensions) {
+    for (string_view ext : extensions)
+        for (size_t at = 0; (at = line.find(string(ext) + ":", at)) != string_view::npos; at++) {
+            size_t digits = at + ext.size() + 1, end = digits;
+            while (end < line.size() && isdigit((unsigned char)line[end])) end++;
+            if (end == digits) continue;
+            size_t from = line.find_last_of(" \t('\"", at);
+            string path(line.substr(from == string_view::npos ? 0 : from + 1, at + ext.size() - (from == string_view::npos ? 0 : from + 1)));
+            if (path.starts_with("file:///")) path.erase(0, 8);
+            return Place{path, atoi(string(line.substr(digits, end - digits)).c_str())};
+        }
+    return {};
+}
+
+string placeText(const Place& p) { return p.path + ":" + std::to_string(p.line); }
+
+// Does the source line itself make this kind of file call?
+bool callsFiles(const std::vector<string>& code, string_view operation) {
+    static const std::vector<string_view> renames = {"os.rename(", "os.replace(", "fs::rename(", "shutil.move("};
+    static const std::vector<string_view> deletes = {"os.remove(", "os.removeall(", "fs::remove_file(", "fs::remove_dir", "fs::remove(", "fs::remove_all(", "os.unlink(", "shutil.rmtree("};
+    for (const string& line : code) {
+        string l = lower(line);
+        for (const auto* list : {&renames, &deletes})
+            if (operation == "file access" || (list == &renames) == (operation == "rename"))
+                for (string_view call : *list)
+                    if (contains(l, call)) return true;
+    }
+    return false;
+}
+
+void decide(Evidence& e, Origin o, const Place& p) {
+    e.origin = o;
+    e.where = placeText(p);
+}
+
+// Go and Rust only print the line that reported the error, so the source has to be read.
+bool originFromReport(Evidence& e, string_view line, Sources& sources, std::initializer_list<string_view> extensions) {
+    auto place = placeIn(line, extensions);
+    if (!place) return false;
+    auto found = sources.around(place->path, place->line - 2, place->line);
+    if (found.empty()) return false;
+    bool own = std::any_of(found.begin(), found.end(), [&](auto& code) { return callsFiles(code, e.operation); });
+    decide(e, own ? Origin::Test : Origin::Project, *place);
+    return true;
+}
+
+// pytest prints one "file.py:12: ..." line per frame, the deepest last.
+bool originFromPython(Evidence& e, const std::vector<string>& lines) {
+    std::optional<Place> deepest;
+    for (size_t i = 0; i < lines.size(); i++) {
+        if (lines[i].empty() || lines[i][0] == ' ' || lines[i][0] == '>' || lines[i].starts_with("E ")) continue;
+        auto p = placeIn(lines[i], {".py"});
+        if (!p) continue;
+        string path = normalPath(p->path);
+        bool library = contains(path, "\\lib\\") && !contains(path, "site-packages");
+        if (!library) deepest = p;
+        if (contains(lines[i], "Error") || contains(lines[i], "Exception")) {   // end of this traceback
+            if (deepest) break;
+        }
+    }
+    if (!deepest) return false;
+    string path = normalPath(deepest->path);
+    bool tool = contains(path, "\\_pytest\\") || contains(path, "\\pluggy\\");
+    decide(e, tool || isTestFile(path) ? Origin::Test : Origin::Project, *deepest);
+    return true;
+}
+
+// Node prints the deepest frame first.
+bool originFromNode(Evidence& e, const std::vector<string>& lines, size_t from) {
+    for (size_t i = from; i < lines.size() && i < from + 30; i++) {
+        if (contains(lines[i], "node:") || contains(lines[i], "location:")) continue;
+        auto p = placeIn(lines[i], {".js", ".mjs", ".cjs", ".ts", ".mts"});
+        if (!p) continue;
+        bool helper = contains(normalPath(p->path), "\\node_modules\\graceful-fs\\");
+        if (helper) continue;
+        decide(e, isTestFile(p->path) ? Origin::Test : Origin::Project, *p);
+        return true;
+    }
+    return false;
+}
+
+void findOrigin(Evidence& e, const std::vector<string>& lines, size_t at, Sources& sources) {
+    if (contains(lines[at], "TempDir RemoveAll cleanup")) {   // Go's own t.TempDir cleanup
+        e.origin = Origin::Test;
+        return;
+    }
+    if (originFromReport(e, lines[at], sources, {".go"})) return;
+    if (originFromPython(e, lines)) return;
+    if (originFromNode(e, lines, at)) return;
+    for (size_t i = at + 1; i-- > 0 && i + 4 > at;)
+        if (contains(lines[i], "panicked at") && originFromReport(e, lines[i], sources, {".rs"})) return;
+}
+
+// A pytest error line may not say what was called, but the "> code" line above it does.
+string operationNear(const std::vector<string>& lines, size_t at) {
+    string op = operationIn(lines[at]);
+    for (size_t i = at; op == "file access" && i-- > 0 && i + 14 > at;)
+        if (lines[i].starts_with(">")) return operationIn(string_view(lines[i]).substr(1));
+    return op;
+}
+
+Evidence evidenceAt(const std::vector<string>& lines, size_t at, const std::vector<string>& held) {
+    Evidence e;
+    string code = errorCode(lines[at]);
+    if (code.empty()) return e;
+    string path = heldPathIn(lines[at], held, false);
+    for (size_t d = 1; path.empty() && d <= 3; d++) {   // some runners put the path on a line nearby
+        if (at >= d) path = heldPathIn(lines[at - d], held, true);
+        if (path.empty() && at + d < lines.size()) path = heldPathIn(lines[at + d], held, true);
+    }
+    if (path.empty()) return e;
+    e.code = code;
+    e.heldPath = path;
+    e.operation = operationNear(lines, at);
+    e.line = trim(lines[at]);
+    return e;
+}
+
+}   // namespace
+
+void addErrorText(const string& code, const string& text) {
+    string t = lower(trim(text));
+    while (!t.empty() && t.back() == '.') t.pop_back();
+    if (t.size() > 5) errorTexts().emplace_back(t, code);
+}
+
+string bestHint(string_view detail) {
+    string first;
+    for (const string& line : splitLines(detail)) {
+        string text(trim(line));
+        if (!errorCode(text).empty()) return text;
+        if (first.empty() && text.size() > 3 && !text.starts_with("---") && !text.starts_with("===")) first = text;
+    }
+    return first;
+}
+
+string errorCode(string_view line) {
+    string l = lower(line);
+    for (string_view mark : {"winerror", "os error", "win32 error", "code:"})
+        if (string n = numberAfter(l, mark); !n.empty()) return n;
+    for (auto& [text, code] : errorTexts())
+        if (size_t at = l.find(text); at != string::npos && (at == 0 || !isWord(l[at - 1]))) return code;
+    return {};
+}
+
+void Sources::index() {
+    indexed = true;
+    std::error_code ec;
+    fs::recursive_directory_iterator it(fs::path(std::u8string(root.begin(), root.end())), fs::directory_options::skip_permission_denied, ec), end;
+    for (; !ec && it != end; it.increment(ec)) {
+        auto u8 = it->path().filename().u8string();
+        string name = lower(string(u8.begin(), u8.end()));
+        if (it->is_directory(ec)) {
+            if (name == ".git" || name == "node_modules" || it->is_symlink(ec)) it.disable_recursion_pending();
+            continue;
+        }
+        if (name.ends_with(".go") || name.ends_with(".rs")) {
+            auto full = it->path().u8string();
+            byName.emplace(name, string(full.begin(), full.end()));
+        }
+    }
+}
+
+std::vector<std::vector<string>> Sources::around(string_view path, int first, int last) {
+    if (!indexed) index();
+    std::vector<std::vector<string>> out;
+    string wanted = normalPath(path);
+    auto [a, b] = byName.equal_range(baseName(wanted));
+    for (; a != b; ++a) {
+        if (!normalPath(a->second).ends_with(wanted)) continue;
+        std::ifstream in(fs::path(std::u8string(a->second.begin(), a->second.end())));
+        std::vector<string> lines;
+        string line;
+        for (int n = 1; n <= last && std::getline(in, line); n++)
+            if (n >= first) lines.push_back(line);
+        out.push_back(std::move(lines));
+    }
+    return out;
+}
+
+Evidence findEvidence(string_view detail, const std::vector<string>& held, Sources& sources) {
+    std::vector<string> lines = splitLines(detail);
+    Evidence best;
+    for (size_t i = 0; i < lines.size(); i++) {
+        Evidence e = evidenceAt(lines, i, held);
+        if (!e) continue;
+        findOrigin(e, lines, i, sources);
+        if (e.countsAsFinding()) return e;
+        if (!best || (best.origin == Origin::Unknown && e.origin == Origin::Test)) best = e;
+    }
+    return best;
+}
+
+Evidence findCrash(string_view output, const std::vector<string>& held) {
+    std::vector<string> lines = splitLines(output);
+    for (size_t i = 0; i < lines.size(); i++) {
+        if (!lines[i].starts_with("panic:") && !contains(lines[i], "terminate called") && !contains(lines[i], "what():") && !contains(lines[i], "Unhandled")) continue;
+        Evidence e = evidenceAt(lines, i, held);
+        if (!e) continue;
+        for (size_t j = i + 1; j < lines.size(); j++) {   // first Go frame outside the runtime
+            auto p = placeIn(lines[j], {".go"});
+            if (!p || lines[j][0] != '\t') continue;
+            string path = normalPath(p->path);
+            if (contains(path, "\\src\\runtime\\") || contains(path, "\\src\\testing\\")) continue;
+            decide(e, path.ends_with("_test.go") ? Origin::Test : Origin::Project, *p);
+            break;
+        }
+        return e;
+    }
+    return {};
+}
