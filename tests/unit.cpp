@@ -230,6 +230,14 @@ static void evidence() {
     CHECK(findEvidence("    store_test.go:11: rename C:\\Temp\\r1\\db\\LOG C:\\Temp\\r1\\db\\LOG.old: Access is denied.\n", {"C:\\Temp\\r1\\db\\LOG"}, src));
 
     // an error about some other file proves nothing
+    // a test that panics with an error the project returned, and one that made the call itself
+    std::string panic = "panic: cannot save: unlinkat C:\\Temp\\r1\\TestSave1\\001\\data.db: The process cannot access the file because it is being used by another process.\n\ngoroutine 7 [running]:\nstore.TestSave(0x1)\n\t" + (dir / "store_test.go").generic_string();
+    CHECK(findCrash(panic + ":11 +0x125\n", held, src).origin == Origin::Project);
+    CHECK(findCrash(panic + ":5 +0x125\n", held, src).origin == Origin::Test);
+
+    // a relative path, as the program was given it
+    CHECK(findEvidence("    store_test.go:11: remove test/1: The process cannot access the file because it is being used by another process.\n", {"D:\\w\\p\\test\\1"}, src));
+    CHECK(!findEvidence("    store_test.go:11: remove test/1: The process cannot access the file because it is being used by another process.\n", {"D:\\w\\p\\mytest\\1", "D:\\w\\1"}, src));
     CHECK(!findEvidence("    store_test.go:11: rename C:\\Temp\\r1\\other.tmp C:\\Temp\\r1\\other: Access is denied.\n", held, src));
     CHECK(!findEvidence("    store_test.go:11: open C:\\Temp\\r1\\TestSave1\\001\\data.db.bak: Access is denied.\n", held, src));
 
