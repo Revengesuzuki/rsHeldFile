@@ -47,6 +47,15 @@ int wmain(int argc, wchar_t** argv) {
         Sleep(60000);
         return 0;
     }
+    if (mode == L"link") {   // sample link <folder>: leaves a link to that folder in the temp folder
+        CreateDirectoryW((temp + L"inner").c_str(), nullptr);
+        put(temp + L"inner\\readonly.txt");
+        SetFileAttributesW((temp + L"inner\\readonly.txt").c_str(), FILE_ATTRIBUTE_READONLY);
+        _wsystem((L"mklink /J \"" + temp + L"inner\\link\" \"" + argv[2] + L"\" >nul").c_str());
+        bool made = GetFileAttributesW((temp + L"inner\\link\\keep.txt").c_str()) != INVALID_FILE_ATTRIBUTES;
+        result("link made", made ? 0 : 1, "", L"", L"", "");
+        return !made;
+    }
     if (mode == L"crash") {
         result("before", 0, "", L"", L"", "");
         put(temp + L"c.txt");

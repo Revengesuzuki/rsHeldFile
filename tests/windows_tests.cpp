@@ -188,6 +188,7 @@ int wmain(int argc, wchar_t** argv) {
 
     a = call(L"run " + in, L"no-such-program-here");
     CHECK(a.code == 2);
+    CHECK(count(a.text, "no-such-program-here") >= 2);   // the command line and the shell's complaint
     a = call(L"run " + in, L"");
     CHECK(a.code == 2);
     a = call(L"run --hold zero " + in, sample);
@@ -197,7 +198,8 @@ int wmain(int argc, wchar_t** argv) {
     fs::path outside = work / L"outside";
     fs::create_directories(outside);
     std::ofstream(outside / L"keep.txt") << "keep";
-    a = call(L"run --runs 1 --keep \"" + (work / L"logs").wstring() + L"\" " + in, L"cmd /c \"mklink /J %^TEMP%\\link \"" + outside.wstring() + L"\"\"");
+    a = call(L"run --runs 1 --keep \"" + (work / L"logs").wstring() + L"\" " + in, sample + L" link \"" + outside.wstring() + L"\"");
+    CHECK(count(a.text, "  plain 1             1       0") == 1);   // the link was really there
     CHECK(fs::exists(outside / L"keep.txt"));
     CHECK(fs::exists(work / L"logs" / L"1-plain-output.txt"));
 
