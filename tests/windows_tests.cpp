@@ -145,6 +145,70 @@ static void languages() {
               "    fn nothing() {}\n"
               "}\n");
         checkLanguage(p, L"cargo test", "tests::saving\n", "tests::cleaning\n", "tests::nothing", "lib.rs:17");
+
+        // Error 5 without a file name: a rename onto a held file, and one with another cause
+        write(p / "src" / "lib.rs",
+              "use std::{ffi::OsStr, fs, io, os::windows::ffi::OsStrExt, path::Path, thread, time::Duration};\n"
+              "\n"
+              "extern \"system\" {\n"
+              "    fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;\n"
+              "}\n"
+              "\n"
+              "fn wide(s: &OsStr) -> Vec<u16> {\n"
+              "    s.encode_wide().chain([0]).collect()\n"
+              "}\n"
+              "\n"
+              "pub fn publish(path: &Path) -> io::Result<()> {\n"
+              "    let tmp = path.with_extension(\"tmp\");\n"
+              "    fs::write(&tmp, \"x\")?;\n"
+              "    thread::sleep(Duration::from_millis(20));\n"
+              "    match unsafe { MoveFileExW(wide(tmp.as_os_str()).as_ptr(), wide(path.as_os_str()).as_ptr(), 1) } {\n"
+              "        0 => Err(io::Error::last_os_error()),\n"
+              "        _ => Ok(()),\n"
+              "    }\n"
+              "}\n"
+              "\n"
+              "pub fn load(path: &Path) -> io::Result<fs::File> {\n"
+              "    fs::File::open(path)\n"
+              "}\n"
+              "\n"
+              "#[cfg(test)]\n"
+              "mod tests {\n"
+              "    use super::*;\n"
+              "\n"
+              "    #[test]\n"
+              "    fn publishing() {\n"
+              "        publish(&std::env::temp_dir().join(\"one.db\")).unwrap();\n"
+              "    }\n"
+              "\n"
+              "    #[test]\n"
+              "    fn publishing_twice() {\n"
+              "        let path = std::env::temp_dir().join(\"two.db\");\n"
+              "        publish(&path).unwrap();\n"
+              "        publish(&path).unwrap();\n"
+              "    }\n"
+              "\n"
+              "    // Error 5 in the third and fourth run, for a reason that has nothing to do with held files\n"
+              "    #[test]\n"
+              "    fn denied() {\n"
+              "        let old = fs::read_to_string(\"runs.txt\").unwrap_or_default();\n"
+              "        fs::write(\"runs.txt\", old.clone() + \"x\").unwrap();\n"
+              "        if old.len() == 2 || old.len() == 3 {\n"
+              "            let folder = std::env::temp_dir();\n"
+              "\n"
+              "            load(&folder).unwrap();\n"
+              "        }\n"
+              "    }\n"
+              "}\n");
+        Answer a = call(L"run --holder shared --dir \"" + p.wstring() + L"\" ", L"cargo test -- publishing");
+        CHECK(a.code == 1);
+        std::string found = section(a.text, "FAILS ONLY WHILE A FILE IS HELD");
+        CHECK(count(found, "  tests::publishing_twice\n") == 1 && count(found, "rename failed with error 5") == 1 && count(found, "two.db") >= 1);
+        CHECK(count(found, "  tests::publishing\n") == 0);
+        fs::remove(p / "runs.txt");
+        a = call(L"run --holder shared --dir \"" + p.wstring() + L"\" ", L"cargo test -- --exact tests::denied tests::publishing");
+        CHECK(a.code == 0);
+        CHECK(count(section(a.text, "Changed, cause not shown"), "  tests::denied\n") == 1);
     }
 }
 
@@ -201,6 +265,27 @@ int wmain(int argc, wchar_t** argv) {
     // a report from an earlier run must not be read again
     a = call(L"run --holder strict --junit out.xml " + in, sample);
     CHECK(a.code == 2);
+
+    a = call(L"run " + in, sample + L" hidden");
+    CHECK(a.code == 1);
+    found = section(a.text, "FAILS ONLY WHILE A FILE IS HELD");
+    CHECK(count(found, "  TestHidden") == 2 && count(found, "a rename did not happen, shared holder") == 1 && count(found, "a rename did not happen, strict holder") == 1);
+
+    a = call(L"run --holder strict --skip A.t?t --skip r " + in, sample);
+    CHECK(a.code == 0);
+    CHECK(!a.has("rename without retry") && !a.has("replace without retry") && a.has("cleanup in the test"));
+    a = call(L"run --skip a\\b " + in, sample);
+    CHECK(a.code == 2);
+
+    fs::path other = work / L"other";
+    fs::create_directories(other);
+    std::wstring elsewhere = sample + L" elsewhere \"" + other.wstring() + L"\"";
+    a = call(L"run --holder strict " + in, elsewhere);
+    CHECK(a.code == 2 && a.has("no file was held"));
+    a = call(L"run --holder strict --watch \"" + other.wstring() + L"\" " + in, elsewhere);
+    CHECK(a.code == 1 && a.has("save elsewhere"));
+    a = call(L"run --watch \"" + (work / L"missing").wstring() + L"\" " + in, sample);
+    CHECK(a.code == 2 && a.has("no such folder"));
 
     a = call(L"run --timeout 1 " + in, sample + L" sleep");
     CHECK(a.code == 2);
