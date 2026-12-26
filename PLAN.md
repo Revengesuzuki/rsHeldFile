@@ -427,7 +427,38 @@ Files in new folders: the Windows tests make 50 folders with a folder in each, a
 
 A failure can also spread. When a rename or a cleanup fails, tests that share the folder find files they do not expect. 17 such tests in three projects are under "Changed, cause not shown".
 
+## The six wrong names, 26 December 2026
+
+They are explained. Wine loses the notices, but only after one particular thing: a folder is renamed and then deleted, and the next new folder gets the inode number of the deleted one. From then on Wine reports nothing about files in new folders. A sample that does this and goes on with 20 folders gets 0 of 20 files reported. With the temp folder on `tmpfs`, which never uses a number twice, it is 20 of 20. The project swaps folders this way, so its plain runs had no notices for 44 of 97 test folders, and the tool did not see that the named file always keeps its name there.
+
+With all notices the six are gone. The same run showed two weaknesses that do not depend on Wine:
+
+1. Tests that differ only in a parameter have folders that differ only in a number, and the tool treats such folders as one. If one of these tests renames `src.txt`, the report could show that rename for a sister test that never does it. A file that keeps its name under the same path in every plain run is left out now.
+2. A test stopped at a temp file that was still there. The report showed the rename that comes later in the test. If the output gives the whole path of a held temp file, renames of other files in the test's folder do not count now.
+
+The project now gives 55 findings and each fits the source. The Windows tests got the swapped folder, to see whether Windows reports everything there. From here on the measurements under Wine have the temp folder and the projects on `tmpfs`. Earlier Wine results may lack notices in projects that swap folders.
+
+## Sixteen more projects, written down before the measurement, 26 December 2026
+
+The build with the two changes above, under Wine. 0.6.2 is run over the saved output of the same runs, so both versions can be compared.
+
+| Pool | Kept if, outside its tests, it calls | Projects | Run with |
+|---|---|---|---|
+| The 15000 most downloaded PyPI packages, tests with functions called `test_` | `os.rename`, `os.replace` or `shutil.move` | 4 | `pytest -rA`, `pytest -v`, JUnit XML twice |
+| The same list | `os.remove`, `os.unlink`, `.unlink()` or `shutil.rmtree`, and none of the three above | 2 | `pytest -rA` and JUnit XML |
+| The same list, tests with `TestCase` and without `import pytest` | `os.rename`, `os.replace` or `shutil.move` | 2 | `unittest -v` |
+| All GitHub projects in the awesome-go list | `os.Rename` | 2 | `go test -v` and `go test -json` |
+| The same list | `os.Remove` or `os.RemoveAll`, and no `os.Rename` | 1 | `go test -v` |
+| npm packages with the keywords used before, with Mocha or `node --test` | `rename` or `renameSync` of `fs` | 2 | TAP |
+| The same list | `unlink`, `rm`, `rmdir` or their `Sync` forms, and no `rename` | 1 | TAP |
+| The crates from the lists used before | `fs::rename`, `persist` or `MoveFileEx` | 2 | `cargo test` |
+
+- The seed is 20261229. Every name in the notes of the earlier tests is left out.
+- A project needs at least 20 held files in one run and two steady tests. Except for npm, its tests must mention temp folders or temp files at least 10 times. Projects that do not reach this are skipped and not counted.
+- The limits for time and the three counts stay: false alarm, missed, reader error. A line that names the wrong file, operation or place is a false alarm.
+- To find what is missed, every test under "Changed, cause not shown" and "Failed in some held runs only" is compared with the source as well.
+
 ## Next
 
-1. Until 20 January: look for tests that 0.6.2 misses or blames wrongly in projects that none of the tests used. Find out why the project with the six wrong file names shows renames that its tests only imitate.
+1. Until 20 January: look for tests that 0.6.2 misses or blames wrongly in projects that none of the tests used.
 2. From 21 January: audits and fixes only. If the comparison or the holder changes before 23 January, repeat a short Windows run.
