@@ -57,7 +57,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: Revengesuzuki/rsHeldFile@v0.6.0
+      - uses: Revengesuzuki/rsHeldFile@v0.6.1
         with:
           command: go test -v ./...
 ```
@@ -111,8 +111,11 @@ Tests that changed for another reason, or for one the output does not show, are 
 | 0.5.0 | 10 projects that save files by renaming, on Windows: 7 Rust, 2 Go, 1 Python | 287 in all 10 | none |
 | 0.5.0 | 31 Rust crates that replace files, under Wine | 564 in 21 crates | none |
 | 0.5.0 | 16 other projects that save files by renaming, under Wine: 5 Python, 4 Go, 4 Node, 3 Rust | 552 in 8 projects | 148 in 2 projects |
+| 0.6.0 | 14 more projects that save files by renaming, under Wine: 7 Python, 3 Go, 2 Node, 2 Rust | 186 in 10 projects | 11 in 3 projects |
 
 Every failure in the table was compared with the source. The 148 false alarms had two causes: helpers in Go tests that delete files, and `unittest` cleaning up after a test. 0.6.0 reports none of them any more. In one of the 16 projects 0.5.0 misread the output of `unittest` and found nothing where 0.6.0 finds 44 failures.
+
+In 7 of the 11 false alarms of 0.6.0 the project did fail, but the report named the wrong file or operation. From the same runs 0.6.1 reports 202 failures in 9 projects. Six of them still name the wrong file, all in one project.
 
 In the second and third row a build close to 0.5.0 made the runs, and 0.5.0 computed the result from their saved output. The 20 projects of the first row have not been run again.
 

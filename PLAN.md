@@ -303,7 +303,73 @@ Nothing that main needs. `matrix.cpp` lives in `tests` in a newer form. `holder.
 
 A workflow without a checkout of this repository wrote a small Python project with `unittest`, called the action as `@v0.6.0`, then downloaded the zip from the release page and ran it on the same project. Both found the one rename that fails, with the right line, and ended with exit code 1. The action needed 64 seconds, of which the tests took nine. The branch with this workflow is deleted.
 
+## Thirteen more projects, written down before the measurement, 26 December 2026
+
+Version 0.6.0 under Wine. The rules are those of the sixteen projects above, with these differences:
+
+| Pool | Kept if, outside its tests, it calls | Projects | Run with |
+|---|---|---|---|
+| The 15000 most downloaded PyPI packages, tests with `TestCase` and without `import pytest` | `os.rename`, `os.replace` or `shutil.move` | 4 | `unittest -v` |
+| The same list, tests with functions called `test_` | the same | 2 | `pytest -rA` for one, JUnit XML for one |
+| All GitHub projects in the awesome-go list | `os.Rename` | 3 | `go test -v` for two, `go test -json` for one |
+| npm packages with the keywords used before, with Mocha or `node --test` | `rename` or `renameSync` of `fs` | 2 | TAP |
+| 4250 crates from the file, cache, configuration, database and log lists of crates.io | `fs::rename`, `persist` or `MoveFileEx` | 2 | `cargo test` |
+
+- The seed is 20261227. Every name in the notes of the earlier tests is left out.
+- A project with fewer than two tests, or whose tests need a network, does not count.
+- `unittest` gets the discovery options `-s tests -t .`, `-s test -t .`, `-s tests`, `-s test`, `-s src`, `-p *_test.py` and `-p *test*.py`, in this order after the plain command. The first that finds more than one test is used.
+- The three counts stay: false alarm, missed, reader error. A line that names the wrong place in the source is a false alarm too.
+
+The number of Go and Cargo tests is checked separately, on Linux, because Wine changes nothing about the output format. The first 10 Go projects and the first 10 crates of the pools whose tests run are taken. Go is run twice, with `-v` and with `-json`. The final `pass`, `fail` and `skip` events of the JSON run are counted by a script that does not use the tool's code. For Cargo the script adds up the lines that start with `test result:`.
+
+### Results, 26 December 2026
+
+Fourteen projects were measured, because one `unittest` project shipped without its test data: 240 of its 242 tests fail anyway. It stays in the list, and a fifth one was added. Findings of 0.6.0, under Wine:
+
+| Pool | Findings | Projects with findings | False alarms |
+|---|---|---|---|
+| Python, `unittest` | 112 | 4 of 5 | 2 in one project |
+| Python, pytest | 39 | 1 of 2 | 5 in one project |
+| Go | 23 | 2 of 3 | none |
+| Node | 8 | 2 of 2 | none |
+| Rust | 4 | 1 of 2 | 4 in one project |
+| Together | 186 | 10 of 14 | 11 in 3 projects |
+
+In 7 of the 11 the test did fail because of the project, but the report named the wrong file or operation. The four Rust ones are plainly wrong. The two crates ran with a build that had the Python changes below. 0.6.0 gives the same result on their saved output.
+
+What it showed. Each point has a test that failed before the change:
+
+1. Missed, 14 tests: the test puts a function of its own in the place of `os.replace` and calls the real one from there. The deepest frame is then in the test. The call now belongs to the project if the project's line makes a file call and the line in the test names none.
+2. Missed, 3 tests: pytest quotes the traceback of a child process inside its own message, with an `E` before each line.
+3. Missed, 2 tests: a program could not delete its temp folder because a file in it was held, and said nothing. The rule for temp files covers such folders now, with the `strict` holder only. The name needs a random part, and the test's own temp folder does not count.
+4. Missed, 2 tests: the test's cleanup trips over a temp file that is only there because the program's rename failed. That rename is reported now.
+5. False alarm: the source lines of a Python traceback were read as messages. `raise PermissionError(errno.EACCES, ...` looked like an error.
+6. An error that a function in the test raises itself, to see what the project does, no longer counts. Neither does the one that the project makes of it.
+7. False alarm: a bare file name was tied to a rename in the folder of another test.
+8. `assertRaises` of `unittest` cuts off the traceback of the exception it catches. Such findings said "file access" and named no operation. The traceback before it in the chain is used now.
+9. False alarm, two Rust tests: the test opens a file with `share_mode(0)` to see whether anybody still has it open. An error 32 without a file name in such a test file proves nothing.
+
+With these changes the saved output of the same runs gives 202 findings in 9 projects. The pytest project was run again, because its XML was not saved. Six findings are still wrong. All six are in that project, the project did fail there, and the report names a rename that the test only imitates. Wine reported no files at all in folders that were a few milliseconds old, so the tool did not know that this rename never happens in the plain runs. Windows has not been tried for this.
+
+Still missed:
+
+- 15 tests of a `unittest` project where the command line of the program answers with exit code 1. The cleanup shows the file, but files of that kind are not renamed in every plain run.
+- 6 Node tests: the program ignores that it could not delete its temp file. The test says "Missing expected rejection" and names no file, and TAP names no folder.
+- 3 pytest tests where `pytest.raises` compares the message, and one Rust test whose error type hides the code.
+
+54 tests failed with the `shared` holder only because Wine keeps the name of a deleted file. 30 of them use SQLite. In the other 24 the output says that something deleted is still there.
+
+### Numbers of tests
+
+| Runner | Projects | Tests in the runner's own count | Read by the tool |
+|---|---|---|---|
+| `go test -json` | 10 | 2312 | the same in all 10 |
+| `go test -v` | 10 | 2312 | the same in 8 |
+| `cargo test` | 10 crates | 1867 | the same in all 10 |
+
+In the two others a test ran into the limit of 120 seconds in the `-v` run only, so the runs were different. There the tool has as many results as the output has result lines, 81 and 433. A test that was running when the process died is listed without a result, in both formats. All five `unittest` projects match the line `Ran N tests`, except where a whole class failed in its setup, which counts as one there.
+
 ## Next
 
-1. Until 20 January: look for tests that 0.6.0 misses or blames wrongly in projects that none of the tests used, with `unittest` first, because its reader is new.
+1. Until 20 January: look for tests that 0.6.1 misses or blames wrongly in projects that none of the tests used. Check on Windows whether files in new folders are seen in the plain runs, together with the next Windows run that is needed anyway.
 2. From 21 January: audits and fixes only. If the comparison or the holder changes before 23 January, repeat a short Windows run.

@@ -209,20 +209,49 @@ bool standardLibrary(string_view path) {
     return (contains(p, "\\lib\\") && !contains(p, "site-packages")) || p.starts_with("<frozen ");
 }
 
-bool originFromFrame(Evidence& e, const Place& p) {
+bool ofTest(const Place& p) {
     string path = normalPath(p.path);
-    bool tool = contains(path, "\\_pytest\\") || contains(path, "\\pluggy\\");
-    decide(e, tool || isTestFile(path) ? Origin::Test : Origin::Project, p);
-    return true;
+    return path.starts_with("<") || contains(path, "\\_pytest\\") || contains(path, "\\pluggy\\") || isTestFile(path);
 }
+
+// Whose call failed? Mostly that of the deepest frame outside the standard library. A test may put
+// a function of its own in the place of os.replace, which calls the real one. That call belongs to
+// the project if its line makes a file call and the line in the test makes none by name.
+std::optional<Place> ownFrame(std::vector<Place> frames, Sources& sources) {
+    std::erase_if(frames, [](const Place& p) { return standardLibrary(p.path); });
+    if (frames.empty()) return {};
+    Place last = frames.back();
+    if (frames.size() < 2 || !ofTest(last)) return last;
+    Place caller = frames[frames.size() - 2];
+    auto calls = [&](const Place& p, const std::vector<string_view>& methods) {
+        for (auto& lines : sources.files(p.path))
+            if (p.line > 0 && p.line <= (int)lines.size())
+                if (string l = lower(lines[p.line - 1]); containsAny(l, renames) || containsAny(l, deletes) || containsAny(l, methods)) return true;
+        return false;
+    };
+    return !ofTest(caller) && calls(caller, {".rename(", ".replace(", ".unlink(", ".rmdir("}) && !calls(last, {".rename(", ".unlink(", ".rmdir("}) ? caller : last;
+}
+
+// Does a function of the test raise the error itself, to see what the project makes of it?
+bool madeUp(const std::vector<Place>& frames, Sources& sources) {
+    auto last = std::find_if(frames.rbegin(), frames.rend(), [](const Place& p) { return !standardLibrary(p.path); });
+    if (last == frames.rend() || !ofTest(*last)) return false;
+    for (auto& lines : sources.files(last->path))
+        if (last->line > 0 && last->line <= (int)lines.size() && trim(lines[last->line - 1]).starts_with("raise ")) return true;
+    return false;
+}
+
+// pytest puts an "E" before each line of a message, also before a traceback in it.
+string unquoted(const string& line) { return line.starts_with("E  ") ? " " + line.substr(1) : line; }
 
 // The lines of Python's own traceback that ends in this error: '  File "x.py", line 12, in f', the
 // deepest frame last. "from" is the first of them.
 std::vector<Place> tracebackAbove(const std::vector<string>& lines, size_t at, size_t& from) {
     std::vector<Place> frames;
-    size_t indent = indentOf(lines[at]);
-    for (from = at; from > 0 && at - from < 200 && indentOf(lines[from - 1]) > indent;) {
-        string_view text = trim(lines[--from]);
+    size_t indent = indentOf(unquoted(lines[at]));
+    for (from = at; from > 0 && at - from < 200 && indentOf(unquoted(lines[from - 1])) > indent;) {
+        string line = unquoted(lines[--from]);
+        string_view text = trim(line);
         size_t end = text.find("\", line ");
         if (text.starts_with("File \"") && end != string::npos) frames.insert(frames.begin(), Place{string(text.substr(6, end - 6)), atoi(string(text.substr(end + 8)).c_str())});
     }
@@ -230,26 +259,70 @@ std::vector<Place> tracebackAbove(const std::vector<string>& lines, size_t at, s
     return frames;
 }
 
+// The exception that was being handled when this one came up. Returns the line of its message.
+std::optional<size_t> causeOf(const std::vector<string>& lines, size_t top) {
+    if (top < 4 || !trim(lines[top - 1]).empty()) return {};
+    if (!contains(lines[top - 2], "During handling of the above exception") && !contains(lines[top - 2], "was the direct cause of the following exception")) return {};
+    size_t i = top - 3;
+    while (i > 0 && trim(lines[i]).empty()) i--;
+    return i;
+}
+
+string operationNear(const std::vector<string>& lines, size_t at);
+
+// unittest's assertRaises cuts off the traceback of the exception it catches. The one before it in
+// the chain still shows who was at work, but not where this error came up.
+bool originFromChain(Evidence& e, const std::vector<string>& lines, size_t at, Sources& sources) {
+    for (auto cause = causeOf(lines, at); cause;) {
+        size_t from = 0;
+        auto frames = tracebackAbove(lines, *cause, from);
+        if (frames.empty()) return false;
+        if (e.operation == "file access" && errorCode(lines[*cause]) == e.code && contains(normalPath(lines[*cause]), baseName(normalPath(e.heldPath)))) e.operation = operationNear(lines, *cause);
+        while (madeUp(frames, sources)) frames.pop_back();
+        if (auto own = ownFrame(frames, sources)) {
+            e.origin = ofTest(*own) ? Origin::Test : Origin::Project;
+            return true;
+        }
+        cause = causeOf(lines, from - 1);
+    }
+    return false;
+}
+
 // pytest prints one "file.py:12: ..." line per frame, the deepest last.
-bool originFromPython(Evidence& e, const std::vector<string>& lines, size_t at) {
+bool originFromPython(Evidence& e, const std::vector<string>& lines, size_t at, Sources& sources) {
     size_t from = 0;
     auto frames = tracebackAbove(lines, at, from);
-    auto own = std::find_if(frames.rbegin(), frames.rend(), [](const Place& p) { return !standardLibrary(p.path); });
-    if (own != frames.rend()) return originFromFrame(e, *own);
+    auto whose = [&](const Place& p) {
+        decide(e, ofTest(p) ? Origin::Test : Origin::Project, p);
+        return true;
+    };
+    size_t before = 0;   // "raise ... from error" in the project passes a made up error on
+    auto cause = !frames.empty() && from > 1 ? causeOf(lines, from - 1) : std::nullopt;
+    bool passedOn = cause && contains(lines[from - 3], "direct cause") && madeUp(tracebackAbove(lines, *cause, before), sources);
+    if (passedOn || madeUp(frames, sources)) {
+        e = {};
+        return true;
+    }
+    if (auto own = ownFrame(frames, sources)) return whose(*own);
+    if (frames.empty() && originFromChain(e, lines, at, sources)) return true;
     bool onlyLibrary = !frames.empty();
 
-    std::optional<Place> deepest;
+    std::vector<Place> deepest;
     for (size_t i = 0; i < lines.size(); i++) {
         if (lines[i].empty() || lines[i][0] == ' ' || lines[i][0] == '>' || lines[i].starts_with("E ")) continue;
         auto p = placeIn(lines[i], {".py"});
         if (!p) continue;
-        if (!standardLibrary(p->path)) deepest = p;
+        if (!standardLibrary(p->path)) deepest.push_back(*p);
         else if (contains(lines[i], ".py:" + std::to_string(p->line) + ": in ")) onlyLibrary = true;
         if (contains(lines[i], "Error") || contains(lines[i], "Exception")) {   // end of this traceback
-            if (deepest) break;
+            if (!deepest.empty()) break;
         }
     }
-    if (deepest) return originFromFrame(e, *deepest);
+    if (madeUp(deepest, sources)) {
+        e = {};
+        return true;
+    }
+    if (auto own = ownFrame(deepest, sources)) return whose(*own);
     if (onlyLibrary) e.origin = Origin::Test;   // unittest runs the cleanups after the test
     return onlyLibrary;
 }
@@ -277,7 +350,7 @@ void findOrigin(Evidence& e, const std::vector<string>& lines, size_t at, Source
     if (originFromReport(e, lines[at], sources, {".go"})) return;
     for (size_t i = at; i-- > 0 && i + 8 > at;)   // testify puts the place a few lines above the error
         if (contains(lines[i], "Error Trace:") && originFromReport(e, lines[i], sources, {".go"})) return;
-    if (originFromPython(e, lines, at)) return;
+    if (originFromPython(e, lines, at, sources)) return;
     if (originFromNode(e, lines, at)) return;
     for (size_t i = at + 1; i-- > 0 && i + 4 > at;)
         if (contains(lines[i], "panicked at") && originFromReport(e, lines[i], sources, {".rs"})) return;
@@ -363,7 +436,7 @@ string errorCode(string_view line) {
         if (string n = numberAfter(l, mark); !n.empty()) return n;
     if (string n = goSyntaxCode(l); !n.empty()) return n;
     for (auto& [text, code] : errorTexts())
-        if (size_t at = l.find(text); at != string::npos && (at == 0 || !isWord(l[at - 1]))) return code;
+        if (size_t at = l.find(text); at != string::npos && (at == 0 || !isWord(l[at - 1])) && !string_view(l).substr(0, at).ends_with("errno.")) return code;
     return {};
 }
 
@@ -452,7 +525,9 @@ bool Sources::hasFileHelper(string_view path) {
                 tests = tests || (l.ends_with("{") && (contains(" " + l, " mod ") || contains(" " + l, " impl")));
                 onlyNext = false;
             }
-            if ((!tests && !onlyThis) || !helper || handlesError(l)) continue;
+            if ((!tests && !onlyThis) || handlesError(l)) continue;
+            if (contains(l, "share_mode(0)")) return true;   // fails on a held file wherever the test calls it
+            if (!helper) continue;
             if (containsAny(l, renames) || containsAny(l, deletes) || contains(l, ".persist(")) return true;
         }
     }
@@ -565,10 +640,15 @@ bool Sources::leavesFilesAlone(const string& name) {
 Evidence findEvidence(string_view detail, const std::vector<string>& held, Sources& sources, const string& test) {
     std::vector<string> lines = splitLines(detail);
     Evidence best;
+    size_t frame = string::npos;   // indent of the last 'File "x.py", line 12', which source lines follow
     for (size_t i = 0; i < lines.size(); i++) {
+        string line = unquoted(lines[i]);
+        if (frame != string::npos && indentOf(line) > frame) continue;
+        frame = trim(line).starts_with("File \"") && contains(line, "\", line ") ? indentOf(line) : string::npos;
         Evidence e = evidenceAt(lines, i, held);
         if (!e) continue;
         findOrigin(e, lines, i, sources);
+        if (!e) continue;
         if (size_t at = e.line.find("Error("); at != string::npos && isdigit((unsigned char)e.line.c_str()[at + 6])) {
             // Python's "PermissionError(13, '...')" is an object that an assertion shows, not the call that failed
             bool own = !test.empty() && (sources.testRenames(test) || sources.testDeletes(test));
