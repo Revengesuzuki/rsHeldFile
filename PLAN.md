@@ -553,7 +553,7 @@ Sixteen projects ran: 8 Python, 3 Go, 3 npm, 2 Rust. No npm package that only de
 | Rust | 39 in 2 of 2 projects | none | 39 in 2 projects |
 | Together | 82 in 10 of 16 projects | 5 in 2 projects | 84 in 11 projects |
 
-All five false alarms were cleanups of the tests. All 84 findings of 0.6.4 fit the source. For the Vitest projects 0.6.3 is shown better than it is: it would have held Vitest's files as well.
+All five false alarms were cleanups of the tests. All 84 findings of 0.6.4 fit the source, except that some in one of the Rust projects name the file of another test (found later, see the next measurement). For the Vitest projects 0.6.3 is shown better than it is: it would have held Vitest's files as well.
 
 What it showed. Each point has a test that failed before the change:
 
@@ -598,7 +598,39 @@ Not pursued from the list of the last measurement:
 - The limits for time and the three counts stay: false alarm, missed, reader error. A line that names the wrong file, operation or place is a false alarm.
 - Every finding is compared with the source. So is every test under "Changed, cause not shown", "Failed in some held runs only" and "The test's own setup or cleanup".
 
+### Results, 27 December 2026
+
+Nineteen projects ran: 3 Go, 5 Python, 4 with Jest, 4 with Vitest, 3 Rust. The Jest lists ran out. Of the 12000 packages 1131 use Jest, and of the rest, which were then asked as well, 1688 do. Two packages from the rename list and two from the delete list met the rules, so there are two fewer than planned. A third one was left out because it is a second edition of one that had already run. Two more Vitest projects and one more Rust project ran than planned.
+
+| Pool | Findings of 0.6.4 | False alarms of 0.6.4 | Findings of 0.6.5 |
+|---|---|---|---|
+| Go | 180 in 3 of 3 projects | none | 211 in 3 projects |
+| Python, pytest | 15 in 2 of 4 projects | none | 15 in 2 projects |
+| Python, `unittest` | 12 in 1 of 1 project | none | 12 in 1 project |
+| Jest | 2 in 2 of 4 projects | none | 7 in 3 projects |
+| Vitest | 51 in 3 of 4 projects | none | 57 in 3 projects |
+| Rust | 15 in 2 of 3 projects | 9 in 1 project | 24 in 3 projects |
+| Together | 275 in 13 of 19 projects | 9 in 1 project | 326 in 15 projects |
+
+All findings of 0.6.5 fit the source, and the held file was compared with the path in the output for each of them. In all nine false alarms the project did fail, but the report named the file of another test. Seven of the 326 come from runs of single tests (point 1), which were made later with the final build.
+
+What it showed. Each point has a test that failed before the change:
+
+1. Missed, 7 results: the program hides that its rename failed, and nothing in the output shows whose file it was. Cargo, `unittest`, Jest and Vitest can run one test alone, so the tool now does that, without a holder and with one. Then every file belongs to that test. The answer counts only if no other test ran, the test passes alone without a holder, and neither the test nor a helper next to it renames files. The two gaps left from the last measurement are of this kind. New runs of those projects with 0.6.5 find the `unittest` test, and two Rust tests that fail with `None`.
+2. Missed, 31 results: in Go a failed delete was not counted if any test in the folder deletes files and stops on the error. Only functions that are not tests themselves can be such helpers.
+3. Missed, 5 results: in Jest the test failed because of a hidden rename, and then its cleanup failed on the same file. Node's promises give no place for the cleanup, so it was not recognised as one.
+4. Missed, 3 results: Vitest printed the program's error in a comparison. The tool took the place of the comparison for that of the call.
+5. False alarm, 9 results: every test had a file of the same name in a folder of its own, and the tool took the first. It now compares the whole path in the output. In one crate of the last measurement the same thing happened. It was overlooked there, because operation and error were right. On new runs of that crate 0.6.4 names the wrong file for 9 of 34 failures and 0.6.5 for none.
+6. No answer: one crate rotates its log many times within one hold. The number of holds that the tool kept in mind doubled again and again, until the system stopped it at more than 5 GB.
+7. After that crash its folder for the check before the first run was still there, and a later run with the same process number refused to start.
+
+Still missed:
+
+- 2 tests, one in Jest and one in Vitest: the program hides that it could not delete a file. The notices of the folder show that the file stayed, but not whether the program or the cleanup of the test should have deleted it. Counting that would blame projects for cleanups, so hidden deletes are left out of point 1.
+
+Not counted as missed: 13 results in three projects with the `shared` holder. They look like deleted files that are still in their folder until the holder lets go. Wine does that. Windows Server 2025 does not, see the table in the README.
+
 ## Next
 
-1. Until 20 January: look for tests that 0.6.4 misses or blames wrongly in projects that none of the tests used. Jest has only been tried on a small sample, not on a project.
+1. Until 20 January: look for tests that 0.6.5 misses or blames wrongly in projects that none of the tests used. npm packages with Jest that write files and ship their tests are nearly used up.
 2. From 21 January: audits and fixes only. If the comparison or the holder changes before 23 January, repeat a short Windows run.

@@ -2,6 +2,27 @@
 
 Dates are the release dates. Every version runs on 64-bit Windows only.
 
+## 0.6.5 (27 December 2026)
+
+### Added
+
+- `cargo test`, `unittest`, Jest and Vitest: tests whose output shows no held file run again alone, without a holder and with one. If a rename is missing only with the holder, the report lists it. Before, a program that hid the failed rename was found only if the test's message had the path.
+- Jest and Vitest: when an error is caught and compared in the test, the report says whose call it was. Before, it was always taken for the test's own.
+- Error lines in `.jsx`, `.tsx` and `.cts` files are read.
+
+### Changed
+
+- When the output of a Rust test names a file that was not held, the report gives the held file whose rename did not happen, if it is in the same folder.
+- `--keep` marks the files of single tests with `-alone`.
+
+### Fixed
+
+- A log that is rotated many times within one hold made the tool use gigabytes of memory until it was stopped.
+- The report could name a file of another test if both files have the same name and the output gives the folder.
+- Go: a failed delete of the program was listed as "cause not shown" if another test in the folder deletes files.
+- Jest and Vitest: a rename that the program hid was missed when the test's cleanup then failed on the same file.
+- The check before the first run failed if a crashed run had left its folder behind.
+
 ## 0.6.4 (26 December 2026)
 
 ### Added
