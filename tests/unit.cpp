@@ -433,6 +433,48 @@ C:\Python312\Lib\tempfile.py:911: PermissionError
     CHECK(e.countsAsFinding() && e.operation == "delete");
 
     std::filesystem::create_directories(dir / "tests");
+    // The test replaces os.replace by a function of its own, which calls the real one. The call is the project's.
+    std::ofstream(dir / "src" / "saver.py") << "def save(tmp, path):\n    try:\n        os.replace(tmp, path)\n    finally:\n        done(path)\n";
+    std::ofstream(dir / "tests" / "test_wrap.py") << "def record(s, d):\n    real(s, d)\n\ndef spoil(s, d):\n    os.unlink(s)\n\ndef before(s, d):\n    record(s, d)\n";
+    Sources wraps(dir.string());
+    const string used = "PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'D:\\\\t\\\\pytest-0\\\\test_set0\\\\.env' -> 'D:\\\\x'\n";
+    auto replaced = [&](int caller, std::vector<int> frames) {
+        string text = "Traceback (most recent call last):\n  File \"" + (dir / "src" / "saver.py").string() + "\", line " + std::to_string(caller) + ", in save\n    code(a, b)\n  File \"C:\\Python312\\Lib\\unittest\\mock.py\", line 1169, in __call__\n    return self._mock_call()\n";
+        for (int line : frames) text += "  File \"" + (dir / "tests" / "test_wrap.py").string() + "\", line " + std::to_string(line) + ", in f\n    code(a, b)\n";
+        return findEvidence(text + used, held, wraps);
+    };
+    e = replaced(3, {2});
+    CHECK(e.countsAsFinding() && e.where.ends_with("saver.py:3") && e.operation == "rename");
+    CHECK(replaced(3, {5}).origin == Origin::Test);      // it deletes the file itself
+    CHECK(replaced(5, {2}).origin == Origin::Test);      // the project makes no file call there
+    CHECK(replaced(3, {8, 2}).origin == Origin::Test);   // called by another function of the test
+    e = findEvidence((dir / "tests" / "test_wrap.py").string() + ":40: in test_save\n    save(a, b)\n" + (dir / "src" / "saver.py").string() + ":3: in save\n    os.replace(tmp, path)\n" + (dir / "tests" / "test_wrap.py").string() + ":2: in record\n    real(s, d)\nE   " + used, held, wraps);
+    CHECK(e.countsAsFinding() && e.where.ends_with("saver.py:3"));
+    // pytest quotes what a child process printed, traceback included
+    e = findEvidence("tests\\test_wrap.py:12: in test_run\n    assert p.returncode == 0, p.stderr\nE   AssertionError: stderr=Traceback (most recent call last):\nE       File \"<string>\", line 5, in <module>\nE       File \"" + (dir / "src" / "saver.py").string() + "\", line 3, in save\nE         os.replace(tmp, path)\nE     " + used + "E     \nE   assert 1 == 0\n", held, wraps);
+    CHECK(e.countsAsFinding() && e.where.ends_with("saver.py:3"));
+    // the source lines of a traceback are not messages
+    e = findEvidence("Traceback (most recent call last):\n  File \"D:\\w\\tests\\test_wrap.py\", line 62, in denied\n    raise PermissionError(errno.EACCES, 'Permission denied',\n                          'D:\\t\\pytest-0\\test_set0\\.env')\nValueError: 'D:\\\\t\\\\pytest-0\\\\test_set0\\\\.env'\n", held, wraps);
+    CHECK(!e);
+    CHECK(errorCode("raise OSError(errno.EACCES, 'x')").empty() && errorCode("EACCES: permission denied") == "EACCES");
+    // unittest's assertRaises cuts the traceback off. The one before it says who was at work.
+    const string gone = used.substr(0, used.find(" -> ")) + "\n";
+    auto cut = [&](const string& file) {
+        return findEvidence("Traceback (most recent call last):\n  File \"" + file + "\", line 3, in save\n    os.replace(tmp, path)\nPermissionError: denied\n\nDuring handling of the above exception, another exception occurred:\n\n"
+                            "Traceback (most recent call last):\n  File \"C:\\Python312\\Lib\\shutil.py\", line 625, in _rmtree_unsafe\n    os.unlink(fullname)\n    ~~~~~~~~~^^^^^^^^^^\n" + gone + "\nDuring handling of the above exception, another exception occurred:\n\n" + gone, held, wraps);
+    };
+    e = cut((dir / "src" / "saver.py").string());
+    CHECK(e.countsAsFinding() && e.operation == "delete" && e.where.empty());
+    CHECK(!cut((dir / "tests" / "test_wrap.py").string()).countsAsFinding());
+    // an error that the test raises itself is made up, whoever called it, and not the one to show
+    std::ofstream(dir / "tests" / "test_raise.py") << "def denied(s, d):\n    raise PermissionError(EACCES, 'Permission denied', s)\n";
+    const string raised = "Traceback (most recent call last):\n  File \"" + (dir / "src" / "saver.py").string() + "\", line 3, in save\n    os.replace(tmp, path)\n  File \"" + (dir / "tests" / "test_raise.py").string() + "\", line 2, in denied\n    raise PermissionError()\n" + used;
+    Sources raises(dir.string());
+    CHECK(!findEvidence(raised, held, raises));
+    // so is the one that the project makes of it
+    CHECK(!findEvidence(raised + "\nThe above exception was the direct cause of the following exception:\n\nTraceback (most recent call last):\n  File \"" + (dir / "src" / "saver.py").string() + "\", line 5, in save\n    raise type(e)(e.errno, path) from e\n" + gone, held, raises));
+    e = findEvidence(raised + "\nDuring handling of the above exception, another exception occurred:\n\n" + gone, held, raises);
+    CHECK(e.countsAsFinding() && e.where.empty());
     // a Rust test that returns its error: no line is printed, so the whole test function is read
     std::ofstream(dir / "tests" / "returns.rs") << "#[test]\nfn stores() -> R {\n    fs::write(&p, b\"x\")?;\n    store.put(&p)?;\n    Ok(())\n}\n\n#[test]\nfn moves() -> R {\n    fs::rename(&p, &q)?;\n    store.put(&p)?;\n    Ok(())\n}\n";
     Sources returns(dir.string());
@@ -717,6 +759,27 @@ static void hidden() {
     CHECK(junit("tests.test_web", "test_put[a.b]", "test_put_a_b_0", "") == 1);
     CHECK(junit("tests.test_web", "test_put[a.b]", "test_put_a_c_0", "") == 0);
     CHECK(junit("WebTest", "put", "junit123", "") == 0);
+    // The test's cleanup trips over a temp file that the program always renames. So the program failed before.
+    auto trips = [&](const char* file) {
+        const string text = "SystemExit: 1\n\nTraceback (most recent call last):\n  File \"D:\\w\\tests\\test_cli.py\", line 9, in tearDown\n    shutil.rmtree(d)\nPermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\\\t\\\\3\\\\one\\\\" + string(file) + "'\n";
+        Run r = run("strict", {{"a", F, text}, {"b", P, ""}}, {"one"});
+        r.heldPaths.push_back("C:\\t\\3\\one\\db.json.tmp-5");
+        return compare(plain, {r}, src);
+    };
+    v = trips("db.json.tmp-5");
+    CHECK(v.findings.size() == 1 && !v.findings[0].moved.empty() && v.testOwn.empty());
+    CHECK(trips("db.json").testOwn.size() == 1);
+    // the output gives a bare name, but the only such file lies in the folder of another test
+    std::vector<TestResult> bare = {{"a", P, ""}, {"b", P, ""}, {"pkg TestSave/web", F, "missing db.json"}, {"pkg TestLoad", P, ""}};
+    CHECK(compare(plain, {run("shared", bare, {"x9\\001"})}, src).findings.size() == 1);
+    CHECK(compare(plain, {run("shared", bare, {"TestLoad77\\001"})}, src).findings.empty());
+    // pytest cuts long names, so several tests share one. The output shows which folder is this test's.
+    std::vector<Run> cuts = {run("", {{"t.py::test_set_options_with_a_long_name_1", P, ""}, {"t.py::test_set_options_with_a_long_name_2", P, ""}}, {"one"})};
+    auto shares = [&](const char* text) {
+        return compare(cuts, {run("shared", {{"t.py::test_set_options_with_a_long_name_1", P, ""}, {"t.py::test_set_options_with_a_long_name_2", F, text}}, {"test_set_options_with_a_long_n0"})}, src).findings.size();
+    };
+    CHECK(shares("p = d / 'db.json'\nassert not Path('C:/t/3/test_set_options_with_a_long_n1/x.old')") == 0);
+    CHECK(shares("p = d / 'db.json'\nassert not Path('C:/t/3/test_set_options_with_a_long_n0/x.old')") == 1);
     // two packages have a test with this name
     std::vector<TestResult> twice = web;
     twice.push_back({"other TestSave", P, ""});
@@ -790,6 +853,9 @@ static void hidden() {
     CHECK(rust("fn help(p: &Path) -> R {\n    fs::remove_file(p)?;\n}", {"one"}).unclear.size() == 1);
     CHECK(rust("fn help(p: &Path) -> R {\n    fs::rename(p, q)?;\n}", {"one"}).findings.empty());
     CHECK(rust("#[test]\nfn b() -> R {\n    fs::rename(p, q)?;\n}", {}).findings.size() == 1);
+    // a test that wants the file for itself gets error 32 from every other reader
+    CHECK(rust("#[test]\nfn b() {\n    let alone = || OpenOptions::new().read(true).share_mode(0).open(&p);\n    alone().unwrap();\n}", {}).findings.empty());
+    CHECK(rust("#[test]\nfn b() {\n    let f = OpenOptions::new().read(true).share_mode(7).open(&p);\n}", {}).findings.size() == 1);
 
     // the program hides that it could not delete its temp file, and the test finds the file
     auto left = [&](const char* holder, const char* text, bool stays, const char* body) {
@@ -812,6 +878,27 @@ static void hidden() {
     CHECK(!left("strict", "temp file leaked", false, "") && !left("strict", "found .state-98", false, ""));
     CHECK(!left("strict", "temp file leaked: [- .state-97 - a.json]", true, ""));   // stays in the plain runs too
     CHECK(!left("strict", "temp file leaked: [- .state-97 - a.json]", false, "\tos.Remove(q)\n"));   // the test may have done it
+    // the same with a folder that could not be deleted because of a file in it
+    auto folder = [&](const char* holder, const char* text, const char* path) {
+        std::vector<Run> before(1, run("", {{"t.py::test_left", P, ""}}, {}));
+        Run now = run(holder, {{"t.py::test_left", F, text}}, {});
+        for (Run* r : {&before[0], &now}) {
+            string root = r == &now ? "C:\\t\\3" : "C:\\t\\1", dir2 = root + path;
+            r->roots = {root};
+            size_t cut = dir2.rfind('\\');
+            r->record.events = {{E::Added, 1, dir2.substr(0, cut), {}, true}, {E::Added, 2, dir2, {}, true}, {E::Added, 3, dir2 + "\\part.txt", {}}, {E::Removed, 4, dir2 + "\\part.txt", {}}, {E::Removed, 5, dir2, {}, true}, {E::Removed, 6, dir2.substr(0, cut), {}, true}};
+        }
+        now.record.allowDelete = string(holder) == "shared";
+        now.record.holds = {{"C:\\t\\3" + string(path) + "\\part.txt", 3, 203}};
+        now.heldPaths = {now.record.holds[0].path};
+        return compare(before, {now}, src);
+    };
+    v = folder("strict", "assert not [WindowsPath('C:/t/3/test_left0/item.k3x9q2.partial')]", "\\test_left0\\item.k3x9q2.partial");
+    CHECK(v.findings.size() == 1 && v.findings[0].left);
+    CHECK(folder("shared", "assert not [WindowsPath('C:/t/3/test_left0/item.k3x9q2.partial')]", "\\test_left0\\item.k3x9q2.partial").findings.empty());
+    CHECK(folder("strict", "nothing in C:/t/3/test_left0", "\\test_left0\\item.k3x9q2.partial").findings.empty());
+    CHECK(folder("strict", "nothing in C:\\t\\3\\TestLeft55\\001", "\\TestLeft55\\001").findings.empty());   // Go's own folder of the test
+    CHECK(folder("strict", "nothing in C:\\t\\3\\tmpk3x9q2", "\\tmpk3x9q2").findings.empty());
 
     // in a file with code and tests, only what is compiled for tests alone can be such a helper
     auto inCode = [&](const string& code) {
