@@ -92,12 +92,12 @@ string nameShape(string_view name) {
     return out;
 }
 
-std::set<string> shortLived(const std::vector<const Record*>& plain) {
+std::set<string> shortLived(const std::vector<const Record*>& plain, bool folders) {
     std::set<string> out;
     for (size_t n = 0; n < plain.size(); n++) {
         std::map<string, bool> there;   // path, still there
         for (const FileEvent& e : plain[n]->events) {
-            if (e.folder) continue;
+            if (e.folder != folders) continue;
             there[normalPath(e.path)] = e.kind == FileEvent::Added;
         }
         std::map<string, bool> gone;    // shape

@@ -43,7 +43,8 @@ void followRenames(Record& r);
 std::vector<BlockedRename> blockedRenames(const std::vector<const Record*>& plain, const Record& held);
 
 // Shapes of files that every plain run made and that were always deleted or renamed again.
-std::set<std::string> shortLived(const std::vector<const Record*>& plain);
+// The same for folders in other folders, except for those that differ in nothing but a number.
+std::set<std::string> shortLived(const std::vector<const Record*>& plain, bool folders = false);
 
 // The same name for files that differ only in a number or a random part, as temp files do.
 // A path is compared folder by folder.

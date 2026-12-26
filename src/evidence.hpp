@@ -33,10 +33,12 @@ public:
     explicit Sources(std::string root) : root(std::move(root)) {}
     // The source line (1-based) and the two above it, from every project file that matches the
     // path from the output. In Rust the whole statement that ends there, if that is longer.
+    // The lines of every project file that this path may mean.
+    std::vector<std::vector<std::string>> files(std::string_view path);
     std::vector<std::vector<std::string>> around(std::string_view path, int line);
 
-    // Does a helper in this Rust file's tests rename or delete files and pass the error on? Then
-    // an error that names no file may be the helper's.
+    // Does a helper in this Rust file's tests rename or delete files and pass the error on, or does a
+    // test open a file that nobody else may have open? Then an error that names no file may be theirs.
     bool hasFileHelper(std::string_view path);
 
     // Could a helper in the Go tests next to this file have caused the error? It renames or deletes
@@ -52,7 +54,6 @@ public:
 
 private:
     void index();
-    std::vector<std::vector<std::string>> files(std::string_view path);
     std::string root;
     bool indexed = false;
     std::multimap<std::string, std::string> byName;   // lowered base name, full path

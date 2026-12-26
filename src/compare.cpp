@@ -53,16 +53,36 @@ string movedText(const BlockedRename& b) {
 // Which test does a folder belong to?
 class Folders {
 public:
-    explicit Folders(const Run& r) : run(r) {}
+    explicit Folders(const Run& r) : run(r) {
+        for (const TestResult& t : run.results.tests) {
+            texts.emplace_back(t.name, normalPath(t.detail));
+            for (const string& name : folderNames(t)) users[name].insert(family(t));
+        }
+    }
 
     bool ownedBy(const string& file, const string& test) {
-        if (texts.empty())
-            for (const TestResult& t : run.results.tests) {
-                texts.emplace_back(t.name, normalPath(t.detail));
-                for (const string& name : folderNames(t)) users[name].insert(family(t));
-            }
         const TestResult* t = run.results.find(test);
         return (t && named(normalPath(file), *t)) || mentioned(normalPath(file.substr(0, file.rfind('\\'))), test);
+    }
+
+    // Is it in a folder that has the name of another test?
+    bool ofAnother(const string& file, const string& test) {
+        const TestResult* t = run.results.find(test);
+        string p = normalPath(file);
+        for (size_t from = 0, to; (to = p.find('\\', from)) != string::npos; from = to + 1)
+            for (size_t end = to; end > from && isdigit((unsigned char)p[end - 1]);)
+                if (auto it = users.find(p.substr(from, --end - from)); it != users.end()) {
+                    if (t && !it->second.contains(family(*t))) return true;
+                    return t && namesOther(normalPath(t->detail), "\\" + it->first, p.substr(end, to - end));
+                }
+        return false;
+    }
+
+    // Is this the name of a test and a number?
+    bool ofTest(string name) {
+        while (!name.empty() && isdigit((unsigned char)name.back()))
+            if (name.pop_back(); users.contains(name)) return true;
+        return false;
     }
 
     // Is there another file with this name in the run, which no blocked rename has to do with?
@@ -79,6 +99,19 @@ public:
     }
 
 private:
+    // Tests that share a cut name differ in the number. Does the text have this name with other numbers only?
+    static bool namesOther(const string& text, const string& name, const string& number) {
+        bool other = false;
+        for (size_t at = 0; (at = text.find(name, at)) != string::npos;) {
+            size_t end = at += name.size();
+            while (end < text.size() && isdigit((unsigned char)text[end])) end++;
+            if (end == at) continue;
+            if (text.substr(at, end - at) == number) return false;
+            other = true;
+        }
+        return other;
+    }
+
     // Go and pytest name a test's temp folder after the test and add a number: "TestSave123",
     // "TestSaveweb7" for "TestSave/web", and "test_save_a_0" for "test_save[a]".
     static std::vector<string> folderNames(const TestResult& t) {
@@ -155,7 +188,7 @@ Tie renameOf(const string& test, const string& detail, const std::vector<Blocked
         for (const string& t : b.targets) names.push_back(b.path.substr(0, b.path.rfind('\\') + 1) + t);
         for (size_t i = 0; i < names.size() && naming != Naming::Exact; i++) {
             Naming n = namesFile(detail, names[i]);
-            if (n != Naming::Loose || !folders.elsewhere(baseName(normalPath(names[i])), blocked)) naming = std::max(naming, n);
+            if (n != Naming::Loose || (!folders.ofAnother(b.path, test) && !folders.elsewhere(baseName(normalPath(names[i])), blocked))) naming = std::max(naming, n);
         }
         if (naming == Naming::No) continue;
         Tie t{&b, naming == Naming::Loose};
@@ -176,8 +209,20 @@ bool shownByTest(const BlockedRename& b, const Results& results) {
 
 // The output names a held file that the plain runs always delete or rename. Only a unique name
 // counts, one with a number or a random part.
-string leftover(const string& detail, const Run& run, const std::set<string>& shortLived) {
+// A folder that could not go because a held file was in it counts too, if its name has a random
+// part and it is not the test's own temp folder: that one goes after every test.
+string leftover(const string& detail, const Run& run, const std::set<string>& shortLived, const std::set<string>& shortLivedFolders, Folders& folders) {
+    auto random = [](const string& name) {   // a letter follows a digit
+        return std::adjacent_find(name.begin(), name.end(), [](unsigned char a, unsigned char b) { return isdigit(a) && isalpha(b); }) != name.end();
+    };
+    auto inside = [&](const string& path) {   // not a watched folder, nor right in one
+        return std::any_of(run.roots.begin(), run.roots.end(), [&](const string& r) { return path.starts_with(r + '\\') && path.find('\\', r.size() + 1) != string::npos; });
+    };
     for (const Hold& h : run.record.holds) {
+        for (string path = h.path.substr(0, h.path.rfind('\\')); inside(path); path.resize(path.rfind('\\'))) {
+            string name = baseName(normalPath(path));
+            if (random(name) && shortLivedFolders.contains(nameShape(name)) && !folders.ofTest(name) && namesFile(detail, path) == Naming::Exact) return h.path;
+        }
         string name = baseName(normalPath(h.path)), shape = nameShape(name);
         if (shape != name && shortLived.contains(shape) && namesFile(detail, h.path) != Naming::No) return h.path;
     }
@@ -223,7 +268,7 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
         std::vector<Folders> folders;
         std::vector<const Record*> before;
         for (const Run& r : plain) before.push_back(&r.record);
-        const std::set<string> brief = shortLived(before);
+        const std::set<string> brief = shortLived(before), briefFolders = shortLived(before, true);
         for (const Run* r : runs) {
             maps.push_back(byName(r->results));
             if (r->results.format == "unittest") addClassFailures(maps.back(), stable);
@@ -257,6 +302,27 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
             Change c{name, holder, best, {}, {}, {}, {}};
             if (failed == runs.size()) {
                 if (hasFailingChild(name, sampleRun->results)) continue;
+                // The test's cleanup may trip over a file that is only there because the program's
+                // rename failed before.
+                if (best && best.origin == Origin::Test && best.operation == "delete" && !sources.testRenames(shortName(sample->own.empty() ? name : sample->own))) {
+                    bool all = true;
+                    for (size_t i = 0; i < runs.size() && all; i++) {
+                        const string& detail = maps[i].find(name)->second->detail;
+                        auto b = std::find_if(blocked[i].begin(), blocked[i].end(), [&](const BlockedRename& x) { return x.sure && namesFile(detail, x.path) == Naming::Exact; });
+                        all = b != blocked[i].end();
+                        if (!all) break;
+                        c.moved = movedText(*b);
+                        c.clue = b->blocker;
+                        tied.insert(b->path);
+                    }
+                    if (all) {
+                        c.hint = best.line;
+                        c.evidence = {};
+                        v.findings.push_back(c);
+                        continue;
+                    }
+                    c.moved = c.clue = {};
+                }
                 if (!best) {
                     c.hint = bestHint(sample->detail);
                     bool all = true, sure = true;
@@ -280,9 +346,9 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                     sure = sure && !(all && sources.testRenames(shortName(sample->own.empty() ? name : sample->own)));
                     // No rename explains it. A temp file that the program could not delete may.
                     bool tap = sampleRun->results.format == "tap", lets = sampleRun->record.allowDelete;
-                    string rest = tap || lets || (all && sure) ? "" : leftover(sample->detail, *sampleRun, brief);
+                    string rest = tap || lets || (all && sure) ? "" : leftover(sample->detail, *sampleRun, brief, briefFolders, folders[runs.size() - 1]);
                     for (size_t i = 0; i < runs.size() && !rest.empty(); i++)
-                        if (leftover(maps[i].find(name)->second->detail, *runs[i], brief).empty()) rest.clear();
+                        if (leftover(maps[i].find(name)->second->detail, *runs[i], brief, briefFolders, folders[i]).empty()) rest.clear();
                     if (!rest.empty() && !sources.testDeletes(shortName(sample->own.empty() ? name : sample->own))) {
                         c.moved.clear();
                         c.shape.clear();
