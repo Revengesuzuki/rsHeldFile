@@ -2,6 +2,26 @@
 
 Dates are the release dates. Every version runs on 64-bit Windows only.
 
+## 0.6.3 (26 December 2026)
+
+### Added
+
+- `--keep` also saves the JUnit XML of every run.
+
+### Changed
+
+- pytest: an error that the program printed and the test compares, or that is in the captured output, counts unless the test renames or deletes files itself. Before, it was listed as the test's own.
+- Mocha: tests that did not run because a hook of their suite failed show the error of that hook. Before, they were under "Did not finish".
+
+### Fixed
+
+- pytest: when a test and its cleanup both failed, the second error was judged by the traceback of the first. The report named the wrong file or missed the failure.
+- pytest with JUnit XML: a failed cleanup after an error that the test expects was taken for the project's failure.
+- A rename was shown for a test that never makes it, because a test with other parameters does.
+- When the output gives the path of a temp file that is still there, renames of other files are no longer shown for that test.
+- Python: held files with letters that the output cannot show, printed as `\u6d4b`, are recognised.
+- When a cleanup tripped over a temp file, the file and the output in the report could come from different runs.
+
 ## 0.6.2 (26 December 2026)
 
 ### Added

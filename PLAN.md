@@ -458,7 +458,42 @@ The build with the two changes above, under Wine. 0.6.2 is run over the saved ou
 - The limits for time and the three counts stay: false alarm, missed, reader error. A line that names the wrong file, operation or place is a false alarm.
 - To find what is missed, every test under "Changed, cause not shown" and "Failed in some held runs only" is compared with the source as well.
 
+- Changed during the measurement: Python 3.13 copies files with `CopyFile2`, which this Wine does not have, so every project that calls `shutil.copy2` crashed. Partway through, Python was changed: it uses its older way of copying under Wine. The seven projects that had crashed there were put back at the front of their lists. The Python projects of the earlier Wine tests were drawn without such projects.
+
+### Results, 26 December 2026
+
+Fourteen projects ran, one of them with two runners: 7 Python, 3 Go, 2 Node, 2 Rust. Four of them only delete. The npm list had no second project that renames files and meets the rules, so there is one less than planned. A project whose tests ran into the limit of 90 seconds was dropped.
+
+| Pool | Findings of 0.6.2 | False alarms of 0.6.2 | Findings of 0.6.3 |
+|---|---|---|---|
+| Python, pytest | 61 in 3 of 6 projects | 21 in 2 projects | 82 in 4 projects |
+| Python, `unittest` | 61 in 1 of 2 projects, also in the row above | none | 61 |
+| Go | 14 in 2 of 3 projects | none | 14 |
+| Node | 1 in 1 of 2 projects | none | 1 |
+| Rust | 25 in 2 projects | none | 25 |
+| Together | 162 in 8 of 14 projects | 21 in 2 projects | 183 in 9 projects |
+
+In 19 of the 21 the project had failed, but the report named the wrong file. The other 2 were cleanups of the tests. All findings of 0.6.3 fit the source. The two about one Rust project are vague: they show the lock error 33 that came after a rename failed without a message.
+
+What it showed. Each point has a test that failed before the change:
+
+1. Wrong file, 19 tests: pytest shows two failures for a test whose cleanup fails as well. The tool judged every error by the first traceback, so it missed the project's own error 5 or 32 and fell back to a rename that it guessed. In two more tests nothing was found at all. Each error is judged by its own traceback now.
+2. False alarm, 2 tests: in JUnit XML the message comes before the tracebacks. It belongs to the last error, and the tool took the first.
+3. Missed, 21 tests of one project: the program prints the error, and the test compares what it printed. The traceback leads to the assertion in the test, so the failure was listed as the test's own. The place is unknown there, and the finding counts unless the test renames or deletes files itself. The same goes for captured output. 4 tests in the project of the six wrong names, where `pytest.raises` compares the message, are found by this too.
+4. Mocha runs no more tests of a suite after one of its hooks failed. 3 tests were listed as "Did not finish" without a reason. They show the error of the hook now.
+5. Python writes letters that its output cannot show as `\u6d4b`. A held file with such a name was not recognised, 1 test.
+6. When a cleanup trips over a temp file that the program left, the report could show the file from one run and the output from another.
+
+Still missed:
+
+- 6 pytest tests with JUnit XML: the program prints the error, and by default pytest leaves printed text out of the XML. With `pytest -rA` the same project has 37 findings instead of 21, and 5 of the 6 are among them.
+- 3 Node tests: the program could not delete an old file, which it hides on purpose. The cleanup in `finally` then replaced the message of the assertion.
+- The 3 Mocha tests of point 4. The program's own `clear()` failed, but Node gives no place for it and another part of the tests deletes files. They are listed with the file and do not count.
+- One Rust test with `assert!(x.is_ok())`.
+
+Deleted files that show up again after a delete with the `shared` holder, and folders that are "not empty" because of them, come from Wine, which keeps the name until the last handle is closed. 11 of the 21 new findings in point 3 are from the `shared` holder and may not happen on Windows.
+
 ## Next
 
-1. Until 20 January: look for tests that 0.6.2 misses or blames wrongly in projects that none of the tests used.
+1. Until 20 January: look for tests that 0.6.3 misses or blames wrongly in projects that none of the tests used. Read `<system-out>` and `<system-err>` in JUnit XML, and find out which runners write them.
 2. From 21 January: audits and fixes only. If the comparison or the holder changes before 23 January, repeat a short Windows run.

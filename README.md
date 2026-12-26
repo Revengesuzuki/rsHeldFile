@@ -57,7 +57,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: Revengesuzuki/rsHeldFile@v0.6.2
+      - uses: Revengesuzuki/rsHeldFile@v0.6.3
         with:
           command: go test -v ./...
 ```
@@ -113,6 +113,7 @@ Tests that changed for another reason, or for one the output does not show, are 
 | 0.5.0 | 16 other projects that save files by renaming, under Wine: 5 Python, 4 Go, 4 Node, 3 Rust | 552 in 8 projects | 148 in 2 projects |
 | 0.6.0 | 14 more projects that save files by renaming, under Wine: 7 Python, 3 Go, 2 Node, 2 Rust | 186 in 10 projects | 11 in 3 projects |
 | 0.6.1 | 16 more projects under Wine, 5 of which only delete files: 9 Python, 3 Go, 2 Node, 2 Rust | 84 in 10 projects | 30 in 4 projects |
+| 0.6.2 | 14 more projects under Wine, 4 of which only delete files: 7 Python, 3 Go, 2 Node, 2 Rust | 162 in 8 projects | 21 in 2 projects |
 
 Every failure in the table was compared with the source. The 148 false alarms had two causes: helpers in Go tests that delete files, and `unittest` cleaning up after a test. 0.6.0 reports none of them any more. In one of the 16 projects 0.5.0 misread the output of `unittest` and found nothing where 0.6.0 finds 44 failures.
 
@@ -120,7 +121,9 @@ In 7 of the 11 false alarms of 0.6.0 the project did fail, but the report named 
 
 Of the 30 false alarms of 0.6.1, 26 were cleanups of the tests, which pytest and `node --test` print in a way that 0.6.1 misread. In the other 4 the report named the wrong file or operation. 0.6.2 reports 58 failures in the same projects, all of them right.
 
-In the second and third row a build close to 0.5.0 made the runs, and 0.5.0 computed the result from their saved output. The 20 projects of the first row have not been run again.
+In 19 of the 21 false alarms of 0.6.2 the project did fail, but the report named the wrong file. The other 2 were cleanups of the tests. From the same runs 0.6.3 reports 183 failures in 9 projects, and all of them fit the source.
+
+In the second, third and last row a build close to 0.5.0 or 0.6.3 made the runs, and the version in the table computed the result from their saved output. The 20 projects of the first row have not been run again.
 
 Only the first row was drawn at random from all projects. The others were picked because they rename or delete files, so their numbers say nothing about projects in general. Wine also has no POSIX rename, and Rust programs fail there more often than on Windows. [PLAN.md](PLAN.md) has the details, and the false alarms of versions 0.2.0 to 0.4.0 that were found and fixed on the way.
 
@@ -131,6 +134,7 @@ Only the first row was drawn at random from all projects. The others were picked
 - After three similar file names in quick succession the tool lets the next ones pass, so that a program that retries with new names can succeed. The report counts them as "let through".
 - A program can be faster than the tool. The report counts files that were gone too soon as "missed".
 - When a program hides the error of a delete, the tool finds out only if the test's output names the file that stayed. Otherwise the report lists such temp files without a test, except for Go and pytest. It never finds out about a hidden move into another folder. Such tests are listed under "Changed, cause not shown".
+- pytest leaves what a program prints out of its JUnit XML. A program that only prints its error is found more often with `pytest -rA`.
 - `unittest`, Node, Cargo and most JUnit XML files do not say which folder a test uses. A hidden rename is tied to such a test only if its error message contains the path. With Mocha, printing the path in the test is enough.
 - If a helper in your tests renames or deletes files, a failure can land in the wrong list.
 - Failures can come and go between runs. In three projects a longer `--hold` hardly changed that.
