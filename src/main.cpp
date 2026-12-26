@@ -233,7 +233,7 @@ bool Session::run(int holderIndex, Run& r, string& error) {
     for (const HeldFile& f : holder.files) {
         r.heldPaths.push_back(f.path);
         r.record.holds.push_back({f.path, f.from, f.from + o.holdMs});
-        if (!f.renamed && f.delayMs >= 0) delays.push_back(f.delayMs);
+        if (!f.renamed && f.delayMs >= 0 && f.delayMs < 10000) delays.push_back(f.delayMs);   // a copy may keep the old time
     }
     std::sort(delays.begin(), delays.end());
     if (!delays.empty()) {

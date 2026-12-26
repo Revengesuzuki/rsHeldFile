@@ -55,6 +55,18 @@ void addHookFailures(std::unordered_map<string, const TestResult*>& results, con
     }
 }
 
+// Vitest and pytest give a file that they cannot load one result with the file's name, and none to
+// its tests.
+void addFileFailures(std::unordered_map<string, const TestResult*>& results, const std::vector<string>& tests) {
+    std::vector<std::pair<string, const TestResult*>> files;   // "a.test.ts", result
+    for (const auto& [name, result] : results)
+        if (result->status == Status::Fail && (result->own.empty() ? name.ends_with(".py") : name == result->own && contains(baseName(name), "."))) files.emplace_back(name, result);
+    for (const string& test : tests)
+        if (!results.contains(test))
+            for (const auto& [file, result] : files)
+                if (test.starts_with(file + ".") || test.starts_with(file + "::")) results[test] = result;
+}
+
 // The test's function: "testsave" for "pkg TestSave/sub", "test_save" for "a.py::TestC::test_save[x]"
 string shortName(const string& test) {
     string s = test.substr(0, test.find_first_of("[/", test.rfind("::") == string::npos ? test.rfind(' ') + 1 : test.rfind("::")));
@@ -347,6 +359,7 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
             maps.push_back(byName(r->results));
             if (r->results.format == "unittest") addClassFailures(maps.back(), stable);
             if (r->results.format == "tap") addHookFailures(maps.back(), stable);
+            if (r->results.format == "junit" || r->results.format == "pytest") addFileFailures(maps.back(), stable);
             folders.emplace_back(*r);
             blocked.push_back(blockedRenames(before, r->record));
             // A lost notice may be the missing rename.
@@ -378,8 +391,8 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
             if (failed == runs.size()) {
                 if (hasFailingChild(name, sampleRun->results)) continue;
                 // The test's cleanup may trip over a file that is only there because the program's
-                // rename failed before.
-                if (best && best.origin == Origin::Test && best.operation == "delete" && !sources.testRenames(shortName(sample->own.empty() ? name : sample->own))) {
+                // rename failed before. Or the program printed the error, and does not say what it called.
+                if (best && best.origin == Origin::Test && (best.operation == "delete" || best.operation == "file access") && !sources.testRenames(shortName(sample->own.empty() ? name : sample->own))) {
                     bool all = true;
                     for (size_t i = 0; i < runs.size() && all; i++) {
                         const string& detail = maps[i].find(name)->second->detail;
@@ -427,7 +440,15 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                     // No rename explains it. A temp file that the program could not delete may.
                     bool tap = sampleRun->results.format == "tap", lets = sampleRun->record.allowDelete;
                     string rest = tap || lets || (all && sure) ? "" : leftover(sample->detail, *sampleRun, brief, briefFolders, usual, folders[runs.size() - 1]);
-                    for (size_t i = 0; i < runs.size() && !rest.empty(); i++)
+                    // Not in the output either, but still in the test's own temp folder?
+                    if (rest.empty() && !tap && !lets && !(all && sure))
+                        for (size_t i = 0; i < runs.size(); i++) {
+                            std::vector<string> left = stayedFiles(*runs[i], brief, usual);
+                            auto own = std::find_if(left.begin(), left.end(), [&](const string& p) { return folders[i].ownedBy(p, name); });
+                            rest = own == left.end() ? "" : *own;
+                            if (rest.empty()) break;
+                        }
+                    else for (size_t i = 0; i < runs.size() && !rest.empty(); i++)
                         if (leftover(maps[i].find(name)->second->detail, *runs[i], brief, briefFolders, usual, folders[i]).empty()) rest.clear();
                     if (!rest.empty() && !sources.testDeletes(shortName(sample->own.empty() ? name : sample->own))) {
                         c.moved.clear();

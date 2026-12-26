@@ -20,6 +20,29 @@ jobs:
       - run: cmake -S . -B build
       - run: cmake --build build --config Release
       - run: ctest --test-dir build -C Release -V
+      # Vitest 4 renames temp files of its own. If one of them is held, no test runs.
+      - run: |
+          mkdir build\vitest | Out-Null
+          cd build\vitest
+          @'
+          import { expect, test } from 'vitest'
+          import fs from 'node:fs'
+          import os from 'node:os'
+          import path from 'node:path'
+          test('saves', () => {
+            const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'store-')), 'data.json')
+            fs.writeFileSync(file + '.tmp', 'x')
+            fs.renameSync(file + '.tmp', file)
+            expect(fs.readFileSync(file, 'utf8')).toBe('x')
+          })
+          test('adds', () => expect(1 + 1).toBe(2))
+          '@ | Set-Content store.test.mjs
+          '{ "private": true }' | Set-Content package.json
+          npm install --silent --no-audit --no-fund --legacy-peer-deps vitest@4 vite
+          $report = ..\Release\rsheldfile.exe run --all --junit results.xml -- node node_modules/vitest/vitest.mjs run --reporter=junit --outputFile=results.xml | Out-String
+          $report
+          if ($report -match 'Did not finish|NOT TESTED' -or $report -notmatch 'of 2 steady tests|in 2 steady tests') { throw 'Vitest did not run its tests while files were held' }
+          exit 0
       # Only when started by hand: try the action and pack the download.
       - if: github.event_name == 'workflow_dispatch'
         id: action

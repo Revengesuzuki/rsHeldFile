@@ -2,6 +2,29 @@
 
 Dates are the release dates. Every version runs on 64-bit Windows only.
 
+## 0.6.4 (26 December 2026)
+
+### Added
+
+- Vitest and pytest: tests of a file that could not be loaded show the error of that file. Before, they were under "Did not finish" without a reason.
+- Go and pytest: a temp file that the program could not delete counts without being named in the output, if it is still in the temp folder of the failed test.
+- Go: a failed delete that the program only logs counts if no test in that folder deletes files.
+
+### Changed
+
+- JUnit XML: what a test printed now follows its failure and is treated as printed text, whichever tool wrote the file. This helps with pytest's `junit_logging`, unittest-xml-reporting and Vitest.
+- Vitest's own temp and cache files are not held any more. A held one stopped the whole run.
+- Names from jest-junit are shown once and not twice.
+
+### Fixed
+
+- pytest with `junit_logging`: errors that the program printed were listed as the test's own.
+- Vitest: a printed error was judged by the place where the test failed.
+- JUnit XML from `unittest`: a failed cleanup of the test was taken for the project's failure.
+- Python: errors inside an `ExceptionGroup` were not tied to their traceback, so a failed cleanup counted as a finding.
+- Python: when the program printed an error about its own temp file and the test deletes another file itself, the failure was listed as the test's own.
+- The time from creation to opening could show many minutes, because a copied file may keep its old creation time.
+
 ## 0.6.3 (26 December 2026)
 
 ### Added

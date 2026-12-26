@@ -493,7 +493,90 @@ Still missed:
 
 Deleted files that show up again after a delete with the `shared` holder, and folders that are "not empty" because of them, come from Wine, which keeps the name until the last handle is closed. 11 of the 21 new findings in point 3 are from the `shared` holder and may not happen on Windows.
 
+## Printed text in JUnit XML, 26 December 2026
+
+Tried with the current version of each runner, on Linux, with one failing test that prints a line to each stream.
+
+| Writer | Where the printed text is |
+|---|---|
+| pytest | nowhere by default. With `junit_logging` (`system-out`, `system-err`, `out-err` or `all`) in `<system-out>` and `<system-err>` of the test, after the failure |
+| unittest-xml-reporting | in both elements of the test, after the failure |
+| Vitest | in both elements of the test, before the failure |
+| CTest | in `<system-out>` of the test. The failure itself only says "Failed" |
+| go-junit-report | in the failure of a failed test, in `<system-out>` of a passed one |
+| gotestsum | in the failure |
+| jest-junit | nowhere by default. With `includeConsoleOutput` in one `<system-out>` for the whole file, as JSON |
+| Node's own `junit` reporter | nowhere |
+| cargo-nextest (source read, not run) | in both elements of a failed test |
+
+The tool already took this text, because it took everything inside a test. Three things went wrong with it, and each has a test that failed before the change:
+
+1. pytest starts the element on the line where the traceback ends, and its heading is `Captured Out` instead of `Captured stdout`. The tool did not see that the text was only printed. In one project of the last measurement 18 of 40 failures were listed as the test's own because of this.
+2. Vitest puts the text first, so the report showed a printed line instead of the failure.
+3. For unittest-xml-reporting a test that renames or deletes files itself was not treated like one in pytest.
+
+The printed text now always follows the failure, under a heading of its own. Where the failure has no text, as with CTest, there is no heading: the output of a whole test program stands there. Text that belongs to a whole file and not to one test is not used.
+
+## Seventeen more projects, written down before the measurement, 26 December 2026
+
+The build with the change above, under Wine, with the temp folder and the projects on `tmpfs`. 0.6.3 is run over the saved output of the same runs.
+
+| Pool | Kept if, outside its tests, it calls | Projects | Run with |
+|---|---|---|---|
+| The 15000 most downloaded PyPI packages, tests with functions called `test_` | `os.rename`, `os.replace` or `shutil.move` | 4 | JUnit XML with `junit_logging=all` twice, `pytest -rA`, JUnit XML |
+| The same list | `os.remove`, `os.unlink`, `.unlink()` or `shutil.rmtree`, and none of the three above | 2 | JUnit XML with `junit_logging=all`, `pytest -rA` |
+| The same list, tests with `TestCase` and without `import pytest` | `os.rename`, `os.replace` or `shutil.move` | 2 | `unittest -v`, unittest-xml-reporting |
+| npm packages with the keywords used before, with Vitest or Jest | `rename` or `renameSync` of `fs` | 3 | JUnit XML from Vitest or jest-junit |
+| The same list | `unlink`, `rm`, `rmdir` or their `Sync` forms, and no `rename` | 1 | the same |
+| All GitHub projects in the awesome-go list | `os.Rename` | 2 | `go test -v` and `go test -json` |
+| The same list | `os.Remove` or `os.RemoveAll`, and no `os.Rename` | 1 | `go test -v` |
+| The crates from the lists used before | `fs::rename`, `persist` or `MoveFileEx` | 2 | `cargo test` |
+
+- Vitest and Jest were in none of the earlier tests. The npm packages with Mocha or `node --test` that rename files are used up.
+- The seed is 20261230. Every name in the notes of the earlier tests is left out.
+- A project needs at least 20 held files in one run and two steady tests. Except for npm, its tests must mention temp folders or temp files at least 10 times. Projects that do not reach this are skipped and not counted.
+- The limits for time and the three counts stay: false alarm, missed, reader error. A line that names the wrong file, operation or place is a false alarm.
+- To find what is missed, every test under "Changed, cause not shown" and "Failed in some held runs only" is compared with the source as well.
+
+- Changed during the measurement: the first Vitest project stopped in every `strict` run, because Vitest renames its own temp files and one of them was held. The tool leaves those files alone now, and the npm projects were run again with that build. The Windows tests run a small Vitest sample for this. The other fixes below were made while the measurement went on. All results of the new version come from the final build and the saved output.
+
+### Results, 26 December 2026
+
+Sixteen projects ran: 8 Python, 3 Go, 3 npm, 2 Rust. No npm package that only deletes files met the rules, so there is one less than planned. The first npm project was dropped: apart from the files of Vitest nothing was held there. One Go project ran into the limit of 90 seconds and the next one in the list took its place. The Python lists were too short and were continued further down the pool.
+
+| Pool | Findings of 0.6.3 | False alarms of 0.6.3 | Findings of 0.6.4 |
+|---|---|---|---|
+| Python, pytest | 26 in 4 of 6 projects | 2 in 1 project | 25 in 4 projects |
+| Python, `unittest` | 6 in 1 of 2 projects | 3 in 1 project | 3 in 1 project |
+| Vitest | none in 3 projects | none | 4 in 1 project |
+| Go | 11 in 3 of 3 projects | none | 13 in 3 projects |
+| Rust | 39 in 2 of 2 projects | none | 39 in 2 projects |
+| Together | 82 in 10 of 16 projects | 5 in 2 projects | 84 in 11 projects |
+
+All five false alarms were cleanups of the tests. All 84 findings of 0.6.4 fit the source. For the Vitest projects 0.6.3 is shown better than it is: it would have held Vitest's files as well.
+
+What it showed. Each point has a test that failed before the change:
+
+1. False alarm, 3 results: JUnit XML from `unittest` starts with the message of the error, without the name of the exception. The tool judged that line before the traceback, found no place for it and counted it.
+2. False alarm, 2 results: a test with threads failed with an `ExceptionGroup`. Python draws a margin of `|` around the tracebacks in it, so the tool found no traceback above the errors.
+3. Missed, 4 tests: Vitest printed the program's error before the failure. The tool took the place of the failure in the test for the place of the error.
+4. Missed, 1 test: the program printed the error of its own rename, and the test itself deletes another file. The held file is one that the plain runs always rename, so the failure is the program's.
+5. Missed, 1 test: the program logs a failed delete and goes on. In Go such a line has no place in the source. It counts if no test in the folder deletes files.
+6. Missed, 1 test: the program hides that it could not delete its temp file, and the test finds its folder not empty. The file lies in the temp folder that has the test's name.
+7. Files that pytest or Vitest cannot load give one result for the file and none for its tests. 6 tests were listed as "Did not finish" without a reason, with both holders.
+
+Still missed:
+
+- 1 `unittest` test: the program hides the failed rename. JUnit XML does not name the test's folder. The report lists the rename without a test.
+- 3 Rust tests: the program hides the error, and the test fails with `None` or a list that is not empty. Tests of a Rust program share one process, and nothing in the output names the file.
+
+Not pursued from the list of the last measurement:
+
+- A hidden delete under a failed cleanup in Node's `finally`: the cleanup fails on the held file as well, so the test would fail even if the program did everything right.
+- A delete without a place in Mocha: Node's promises give none, and with another deleting test in the project there is no telling them apart.
+- `assert!(x.is_ok())` in Rust: the same as the Rust tests above. One blocked rename and one such test would fit together, but both Rust projects here had several blocked renames in a run.
+
 ## Next
 
-1. Until 20 January: look for tests that 0.6.3 misses or blames wrongly in projects that none of the tests used. Read `<system-out>` and `<system-err>` in JUnit XML, and find out which runners write them.
+1. Until 20 January: look for tests that 0.6.4 misses or blames wrongly in projects that none of the tests used. Jest has only been tried on a small sample, not on a project.
 2. From 21 January: audits and fixes only. If the comparison or the holder changes before 23 January, repeat a short Windows run.

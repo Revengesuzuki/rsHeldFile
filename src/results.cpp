@@ -186,6 +186,13 @@ Results readPytest(string_view output) {
             addLine(sections.back().second, line);
             continue;
         }
+        // "ERROR tests/a.py - ...": a file that could not be imported stands for its tests
+        for (auto& [head, text] : sections)
+            if (head.starts_with("ERROR collecting ") && line.starts_with("ERROR " + head.substr(17)) && !contains(line, "::")) {
+                TestResult& t = b.at(head.substr(17));
+                t.status = Status::Fail;
+                t.detail = text;
+            }
         for (auto [word, status] : words) {
             string id;
             if (line.starts_with(string(word) + " ")) {   // summary: "FAILED path::name - message"
@@ -207,6 +214,7 @@ Results readPytest(string_view output) {
     }
     for (TestResult& t : b.out.tests) {
         size_t cut = t.name.find("::");
+        if (cut == string::npos) continue;
         string file = baseName(t.name.substr(0, cut)), key = t.name.substr(cut + 2);
         for (size_t p; (p = key.find("::")) != string::npos;) key.replace(p, 2, ".");
         for (auto& [head, text] : sections)
@@ -423,16 +431,35 @@ string xmlAttribute(string_view tag, string_view name) {
 
 Results readJunit(string_view xml) {
     Builder b;
-    string current;
+    string current, printed;   // the test, and what stands in its <system-out> and <system-err>
+    bool inPrinted = false, explained = false;   // explained: there was text in <failure>
+    auto text = [&](const string& s) {
+        if (current.empty()) return;
+        (inPrinted ? printed : b.at(current).detail) += s;
+        explained = explained || (!inPrinted && !trim(s).empty());
+    };
+    // The printed text goes last, wherever the file has it. The line above it is the one pytest
+    // prints there. It is left out if the runner says nothing else about the failure.
+    auto finish = [&] {
+        if (!current.empty() && !trim(printed).empty()) {
+            string& detail = b.at(current).detail;
+            if (!detail.empty() && detail.back() != '\n') detail += '\n';
+            if (explained) addLine(detail, "---- Captured stdout and stderr ----");
+            detail += printed;
+        }
+        current.clear();
+        printed.clear();
+        inPrinted = explained = false;
+    };
     size_t i = 0;
     while (i < xml.size()) {
         size_t open = xml.find('<', i);
-        if (!current.empty() && open != i) b.at(current).detail += xmlText(xml.substr(i, open == string_view::npos ? open : open - i));
+        if (open != i) text(xmlText(xml.substr(i, open == string_view::npos ? open : open - i)));
         if (open == string_view::npos) break;
         if (xml.substr(open).starts_with("<![CDATA[")) {
             size_t end = xml.find("]]>", open);
             if (end == string_view::npos) break;
-            if (!current.empty()) b.at(current).detail += xml.substr(open + 9, end - open - 9);
+            text(string(xml.substr(open + 9, end - open - 9)));
             i = end + 3;
             continue;
         }
@@ -453,13 +480,19 @@ Results readJunit(string_view xml) {
         bool closed = tag.ends_with("/");
         string_view word = tag.substr(0, tag.find_first_of(" \t\r\n/", 1));
         if (word == "testcase") {
-            string cls = xmlAttribute(tag, "classname"), name = xmlAttribute(tag, "name");
-            current = b.unique(cls.empty() ? name : cls + "." + name);
+            finish();
+            string cls = xmlAttribute(tag, "classname"), name(trim(xmlAttribute(tag, "name")));
+            current = b.unique(cls.empty() || trim(cls) == name ? name : cls + "." + name);
             b.at(current).own = name;
             b.set(current, xmlAttribute(tag, "status") == "notrun" ? Status::Skip : Status::Pass);
             if (closed) current.clear();
         } else if (word == "/testcase") {
-            current.clear();
+            finish();
+        } else if (word == "system-out" || word == "system-err") {
+            inPrinted = !closed;
+        } else if (word == "/system-out" || word == "/system-err") {
+            inPrinted = false;
+            if (!printed.empty() && printed.back() != '\n') printed += '\n';
         } else if (!current.empty() && (word == "failure" || word == "error" || word == "skipped")) {
             TestResult& t = b.at(current);
             t.status = word == "skipped" ? Status::Skip : Status::Fail;
@@ -467,6 +500,7 @@ Results readJunit(string_view xml) {
         }
         i = end + 1;
     }
+    finish();
     b.out.format = "junit";
     return b.out;
 }
