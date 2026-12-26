@@ -493,6 +493,51 @@ Still missed:
 
 Deleted files that show up again after a delete with the `shared` holder, and folders that are "not empty" because of them, come from Wine, which keeps the name until the last handle is closed. 11 of the 21 new findings in point 3 are from the `shared` holder and may not happen on Windows.
 
+## Printed text in JUnit XML, 26 December 2026
+
+Tried with the current version of each runner, on Linux, with one failing test that prints a line to each stream.
+
+| Writer | Where the printed text is |
+|---|---|
+| pytest | nowhere by default. With `junit_logging` (`system-out`, `system-err`, `out-err` or `all`) in `<system-out>` and `<system-err>` of the test, after the failure |
+| unittest-xml-reporting | in both elements of the test, after the failure |
+| Vitest | in both elements of the test, before the failure |
+| CTest | in `<system-out>` of the test. The failure itself only says "Failed" |
+| go-junit-report | in the failure of a failed test, in `<system-out>` of a passed one |
+| gotestsum | in the failure |
+| jest-junit | nowhere by default. With `includeConsoleOutput` in one `<system-out>` for the whole file, as JSON |
+| Node's own `junit` reporter | nowhere |
+| cargo-nextest (source read, not run) | in both elements of a failed test |
+
+The tool already took this text, because it took everything inside a test. Three things went wrong with it, and each has a test that failed before the change:
+
+1. pytest starts the element on the line where the traceback ends, and its heading is `Captured Out` instead of `Captured stdout`. The tool did not see that the text was only printed. In one project of the last measurement 18 of 40 failures were listed as the test's own because of this.
+2. Vitest puts the text first, so the report showed a printed line instead of the failure.
+3. For unittest-xml-reporting a test that renames or deletes files itself was not treated like one in pytest.
+
+The printed text now always follows the failure, under a heading of its own. Where the failure has no text, as with CTest, there is no heading: the output of a whole test program stands there. Text that belongs to a whole file and not to one test is not used.
+
+## Seventeen more projects, written down before the measurement, 26 December 2026
+
+The build with the change above, under Wine, with the temp folder and the projects on `tmpfs`. 0.6.3 is run over the saved output of the same runs.
+
+| Pool | Kept if, outside its tests, it calls | Projects | Run with |
+|---|---|---|---|
+| The 15000 most downloaded PyPI packages, tests with functions called `test_` | `os.rename`, `os.replace` or `shutil.move` | 4 | JUnit XML with `junit_logging=all` twice, `pytest -rA`, JUnit XML |
+| The same list | `os.remove`, `os.unlink`, `.unlink()` or `shutil.rmtree`, and none of the three above | 2 | JUnit XML with `junit_logging=all`, `pytest -rA` |
+| The same list, tests with `TestCase` and without `import pytest` | `os.rename`, `os.replace` or `shutil.move` | 2 | `unittest -v`, unittest-xml-reporting |
+| npm packages with the keywords used before, with Vitest or Jest | `rename` or `renameSync` of `fs` | 3 | JUnit XML from Vitest or jest-junit |
+| The same list | `unlink`, `rm`, `rmdir` or their `Sync` forms, and no `rename` | 1 | the same |
+| All GitHub projects in the awesome-go list | `os.Rename` | 2 | `go test -v` and `go test -json` |
+| The same list | `os.Remove` or `os.RemoveAll`, and no `os.Rename` | 1 | `go test -v` |
+| The crates from the lists used before | `fs::rename`, `persist` or `MoveFileEx` | 2 | `cargo test` |
+
+- Vitest and Jest were in none of the earlier tests. The npm packages with Mocha or `node --test` that rename files are used up.
+- The seed is 20261230. Every name in the notes of the earlier tests is left out.
+- A project needs at least 20 held files in one run and two steady tests. Except for npm, its tests must mention temp folders or temp files at least 10 times. Projects that do not reach this are skipped and not counted.
+- The limits for time and the three counts stay: false alarm, missed, reader error. A line that names the wrong file, operation or place is a false alarm.
+- To find what is missed, every test under "Changed, cause not shown" and "Failed in some held runs only" is compared with the source as well.
+
 ## Next
 
 1. Until 20 January: look for tests that 0.6.3 misses or blames wrongly in projects that none of the tests used. Read `<system-out>` and `<system-err>` in JUnit XML, and find out which runners write them.
