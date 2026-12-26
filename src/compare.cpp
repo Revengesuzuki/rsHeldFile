@@ -27,6 +27,17 @@ bool hasFailingChild(const string& name, const Results& r) {
     return false;
 }
 
+// unittest runs no test of a class whose setUpClass failed, so that result stands for them all.
+void addClassFailures(std::unordered_map<string, const TestResult*>& results, const std::vector<string>& tests) {
+    for (const string& test : tests) {
+        size_t cut = test.rfind('.');
+        if (cut == string::npos || results.contains(test)) continue;
+        auto it = results.find(test.substr(0, cut) + ".setUpClass");
+        if (it == results.end() && (cut = test.rfind('.', cut - 1)) != string::npos) it = results.find(test.substr(0, cut) + ".setUpModule");
+        if (it != results.end() && it->second->status == Status::Fail) results[test] = it->second;
+    }
+}
+
 // The test's function: "testsave" for "pkg TestSave/sub", "test_save" for "a.py::TestC::test_save[x]"
 string shortName(const string& test) {
     string s = test.substr(0, test.find_first_of("[/", test.rfind("::") == string::npos ? test.rfind(' ') + 1 : test.rfind("::")));
@@ -206,6 +217,7 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
         const std::set<string> brief = shortLived(before);
         for (const Run* r : runs) {
             maps.push_back(byName(r->results));
+            if (r->results.format == "unittest") addClassFailures(maps.back(), stable);
             folders.emplace_back(*r);
             blocked.push_back(blockedRenames(before, r->record));
             // A lost notice may be the missing rename.
@@ -366,12 +378,16 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
 }
 
 void confirm(Verdict& v, const Run& after) {
+    std::set<string> missing;
     for (auto* list : {&v.findings, &v.unclear}) {
         auto bad = std::stable_partition(list->begin(), list->end(), [&](const Change& c) {
             const TestResult* t = after.results.find(c.test);
-            return !t ? c.test.starts_with("(the test process") : t->status == Status::Pass;
+            if (t && t->status != Status::Started) return t->status == Status::Pass;
+            if (!c.test.starts_with("(the test process")) missing.insert(c.test);   // that run stopped early
+            return true;
         });
         v.stillFailing.insert(v.stillFailing.end(), bad, list->end());
         list->erase(bad, list->end());
     }
+    v.unchecked = (int)missing.size();
 }

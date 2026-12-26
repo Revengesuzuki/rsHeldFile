@@ -10,11 +10,11 @@ struct TestResult {
     std::string name;
     Status status = Status::Started;
     std::string detail;   // the output that belongs to this test
-    std::string own = {};   // JUnit XML: the name without the class
+    std::string own = {};   // JUnit XML and unittest: the name without the class
 };
 
 struct Results {
-    std::string format;   // "go", "pytest", "tap", "cargo", "junit" or "command"
+    std::string format;   // "go", "pytest", "tap", "cargo", "unittest", "junit" or "command"
     std::vector<TestResult> tests;
     bool cached = false;  // go test answered from its cache and ran nothing
 
@@ -26,6 +26,7 @@ Results readGoJson(std::string_view output);
 Results readPytest(std::string_view output);
 Results readTap(std::string_view output);
 Results readCargo(std::string_view output);
+Results readUnittest(std::string_view output);
 Results readJunit(std::string_view xml);
 
 // format "auto" tries every text reader. If none finds a test, the command as a whole is the only test.

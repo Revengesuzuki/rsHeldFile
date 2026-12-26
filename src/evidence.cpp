@@ -79,6 +79,7 @@ string heldPathIn(string_view line, const std::vector<string>& held, bool fullOn
         size_t cut = p.rfind('\\');
         string name = p.substr(cut + 1);
         if ((contains(name, ".") && name.size() >= 3 && namesPath(text, name)) || namesPath(text, "\\" + name)) return true;
+        if (contains(text, "'" + name + "'") || contains(text, "\"" + name + "\"")) return true;
         // a relative path, such as test/1
         for (size_t at = p.rfind('\\', cut - 1), n = 0; n < 8 && at != string::npos && at > 2; at = p.rfind('\\', at - 1), n++)
             if (namesPath(text, string_view(p).substr(at + 1))) return true;
@@ -117,7 +118,7 @@ string operationIn(string_view line) {
         if (!contains(w, "\\") && !contains(w, "/")) words.append(w) += ' ';
         i = end + 1;
     }
-    if (contains(words, "-> ") || contains(words, "rename") || contains(words, "os.replace") || contains(words, "file.replace") || contains(words, "movefile") || contains(words, "file.move") || contains(words, " move ") || contains(words, " replace "))
+    if (contains(words, "-> ") || contains(words, "rename") || contains(words, "os.replace") || contains(words, "shutil.move") || contains(words, "file.replace") || contains(words, "movefile") || contains(words, "file.move") || contains(words, " move ") || contains(words, " replace "))
         return "rename";
     if (contains(words, "unlink") || contains(words, "remove") || contains(words, "delete") || contains(words, "rmdir") || contains(words, "rmtree") || contains(words, " rm "))
         return "delete";
@@ -203,25 +204,54 @@ bool originFromReport(Evidence& e, string_view line, Sources& sources, std::init
     return true;
 }
 
+bool standardLibrary(string_view path) {
+    string p = normalPath(path);
+    return (contains(p, "\\lib\\") && !contains(p, "site-packages")) || p.starts_with("<frozen ");
+}
+
+bool originFromFrame(Evidence& e, const Place& p) {
+    string path = normalPath(p.path);
+    bool tool = contains(path, "\\_pytest\\") || contains(path, "\\pluggy\\");
+    decide(e, tool || isTestFile(path) ? Origin::Test : Origin::Project, p);
+    return true;
+}
+
+// The lines of Python's own traceback that ends in this error: '  File "x.py", line 12, in f', the
+// deepest frame last. "from" is the first of them.
+std::vector<Place> tracebackAbove(const std::vector<string>& lines, size_t at, size_t& from) {
+    std::vector<Place> frames;
+    size_t indent = indentOf(lines[at]);
+    for (from = at; from > 0 && at - from < 200 && indentOf(lines[from - 1]) > indent;) {
+        string_view text = trim(lines[--from]);
+        size_t end = text.find("\", line ");
+        if (text.starts_with("File \"") && end != string::npos) frames.insert(frames.begin(), Place{string(text.substr(6, end - 6)), atoi(string(text.substr(end + 8)).c_str())});
+    }
+    if (from == 0 || !contains(lines[from - 1], "Traceback (most recent call last)")) frames.clear();
+    return frames;
+}
+
 // pytest prints one "file.py:12: ..." line per frame, the deepest last.
-bool originFromPython(Evidence& e, const std::vector<string>& lines) {
+bool originFromPython(Evidence& e, const std::vector<string>& lines, size_t at) {
+    size_t from = 0;
+    auto frames = tracebackAbove(lines, at, from);
+    auto own = std::find_if(frames.rbegin(), frames.rend(), [](const Place& p) { return !standardLibrary(p.path); });
+    if (own != frames.rend()) return originFromFrame(e, *own);
+    bool onlyLibrary = !frames.empty();
+
     std::optional<Place> deepest;
     for (size_t i = 0; i < lines.size(); i++) {
         if (lines[i].empty() || lines[i][0] == ' ' || lines[i][0] == '>' || lines[i].starts_with("E ")) continue;
         auto p = placeIn(lines[i], {".py"});
         if (!p) continue;
-        string path = normalPath(p->path);
-        bool library = contains(path, "\\lib\\") && !contains(path, "site-packages");
-        if (!library) deepest = p;
+        if (!standardLibrary(p->path)) deepest = p;
+        else if (contains(lines[i], ".py:" + std::to_string(p->line) + ": in ")) onlyLibrary = true;
         if (contains(lines[i], "Error") || contains(lines[i], "Exception")) {   // end of this traceback
             if (deepest) break;
         }
     }
-    if (!deepest) return false;
-    string path = normalPath(deepest->path);
-    bool tool = contains(path, "\\_pytest\\") || contains(path, "\\pluggy\\");
-    decide(e, tool || isTestFile(path) ? Origin::Test : Origin::Project, *deepest);
-    return true;
+    if (deepest) return originFromFrame(e, *deepest);
+    if (onlyLibrary) e.origin = Origin::Test;   // unittest runs the cleanups after the test
+    return onlyLibrary;
 }
 
 // Node prints the deepest frame first.
@@ -247,7 +277,7 @@ void findOrigin(Evidence& e, const std::vector<string>& lines, size_t at, Source
     if (originFromReport(e, lines[at], sources, {".go"})) return;
     for (size_t i = at; i-- > 0 && i + 8 > at;)   // testify puts the place a few lines above the error
         if (contains(lines[i], "Error Trace:") && originFromReport(e, lines[i], sources, {".go"})) return;
-    if (originFromPython(e, lines)) return;
+    if (originFromPython(e, lines, at)) return;
     if (originFromNode(e, lines, at)) return;
     for (size_t i = at + 1; i-- > 0 && i + 4 > at;)
         if (contains(lines[i], "panicked at") && originFromReport(e, lines[i], sources, {".rs"})) return;
@@ -258,6 +288,10 @@ string operationNear(const std::vector<string>& lines, size_t at) {
     string op = operationIn(lines[at]);
     for (size_t i = at; op == "file access" && i-- > 0 && i + 14 > at;)
         if (lines[i].starts_with(">")) return operationIn(string_view(lines[i]).substr(1));
+    size_t from = at;
+    if (op == "file access" && !tracebackAbove(lines, at, from).empty())   // the source line under the deepest frame that has one
+        for (size_t i = at; op == "file access" && i-- > from;)
+            if (!trim(lines[i]).starts_with("File ")) op = operationIn(lines[i]);
     for (size_t i = at > 6 ? at - 6 : 0; op == "file access" && i < lines.size() && i <= at + 6; i++)   // a printed Node error
         if (contains(lines[i], "syscall: '")) return operationIn(lines[i]);
     return op;
@@ -311,6 +345,11 @@ string bestHint(string_view detail) {
             for (size_t k = i + 1; k < lines.size() && value.size() < 200 && (trim(lines[k]).empty() || indentOf(lines[k]) > indent); k++)
                 if (!trim(lines[k]).empty()) value += (value.empty() ? "" : " ") + string(trim(lines[k]));
             return value;
+        }
+        if (text == "Traceback (most recent call last):") {   // the error stands below the frames
+            size_t k = i + 1;
+            while (k < lines.size() && (trim(lines[k]).empty() || indentOf(lines[k]) > indentOf(lines[i]))) k++;
+            if (k < lines.size()) return string(trim(lines[k]));
         }
         if (contains(text, "panicked at") && i + 1 < lines.size()) return string(trim(lines[i + 1]));   // Rust
         if (first.empty() && text.size() > 3 && !text.starts_with("---") && !text.starts_with("===")) first = text;
@@ -530,11 +569,24 @@ Evidence findEvidence(string_view detail, const std::vector<string>& held, Sourc
         Evidence e = evidenceAt(lines, i, held);
         if (!e) continue;
         findOrigin(e, lines, i, sources);
+        if (size_t at = e.line.find("Error("); at != string::npos && isdigit((unsigned char)e.line.c_str()[at + 6])) {
+            // Python's "PermissionError(13, '...')" is an object that an assertion shows, not the call that failed
+            bool own = !test.empty() && (sources.testRenames(test) || sources.testDeletes(test));
+            e.origin = own ? Origin::Test : Origin::Unknown;
+            if (!own) e.where.clear();
+        }
         if (e.origin == Origin::Unknown && e.heldPath.empty() && e.where.empty() && e.line.starts_with("Error: ") && sources.leavesFilesAlone(test)) e.origin = Origin::Project;
         // 32 and 33 always mean that someone else has the file. 5 can mean many things, so it
         // is kept only for a project call, and compare() looks for the blocked rename.
         if (e.heldPath.empty() && e.code != "32" && e.code != "33" && (e.code != "5" || e.origin != Origin::Project)) continue;
-        if (e.countsAsFinding()) return e;
+        if (e.countsAsFinding() && e.operation != "file access") {   // a better line than one that does not say what was called
+            if (!best.countsAsFinding() || (best.heldPath == e.heldPath && best.code == e.code)) return e;
+        }
+        if (best.countsAsFinding()) continue;
+        if (e.countsAsFinding()) {
+            best = e;
+            continue;
+        }
         bool named = !e.heldPath.empty() && best.heldPath.empty();
         if (!best || named || (best.origin == Origin::Unknown && e.origin == Origin::Test)) best = e;
     }

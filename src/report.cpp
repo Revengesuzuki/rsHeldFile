@@ -160,8 +160,8 @@ string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {
     if (!v.blocked.empty()) {
         out += "\nRenames that did not happen while a file was held (" + std::to_string(v.blocked.size()) + ")\n  They work in the plain runs. The output does not show which test they belong to.\n";
         const string& reader = runs[0].results.format;
-        if (reader == "tap" || reader == "cargo" || reader == "junit")
-            out += string("  ") + (reader == "tap" ? "TAP" : reader == "cargo" ? "Cargo" : "JUnit XML") + " does not say which folder a test uses. If the error message of a test contains the path of\n  its temp folder, the next report can tie the rename to it.\n";
+        if (reader == "tap" || reader == "cargo" || reader == "unittest" || reader == "junit")
+            out += string("  ") + (reader == "tap" ? "TAP" : reader == "cargo" ? "Cargo" : reader == "unittest" ? "unittest" : "JUnit XML") + " does not say which folder a test uses. If the error message of a test contains the path of\n  its temp folder, the next report can tie the rename to it.\n";
         out += "\n";
         for (size_t i = 0; i < v.blocked.size() && (s.showAll || i < 10); i++) out += "  " + shorten(v.blocked[i], s) + "\n";
     }
@@ -201,5 +201,6 @@ string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {
         out += "\n";
         sometimes("");
     }
+    if (v.unchecked) out += "The last plain run gave no result for " + plural(v.unchecked, "changed test") + ", so what an earlier run left behind may be the cause there.\n";
     return out;
 }
