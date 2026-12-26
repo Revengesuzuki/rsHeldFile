@@ -576,6 +576,28 @@ Not pursued from the list of the last measurement:
 - A delete without a place in Mocha: Node's promises give none, and with another deleting test in the project there is no telling them apart.
 - `assert!(x.is_ok())` in Rust: the same as the Rust tests above. One blocked rename and one such test would fit together, but both Rust projects here had several blocked renames in a run.
 
+## Eighteen more projects, written down before the measurement, 26 December 2026
+
+0.6.4 under Wine, with the temp folder and the projects on `tmpfs`. If a rule changes on the way, both versions are run over the saved output of the same runs.
+
+| Pool | Kept if, outside its tests, it calls | Projects | Run with |
+|---|---|---|---|
+| npm packages with Jest in their `test` script | `rename` or `renameSync` of `fs` | 4 | jest-junit |
+| The same list | `unlink`, `rm`, `rmdir` or their `Sync` forms, and no `rename` | 2 | jest-junit |
+| npm packages with Vitest in their `test` script | `rename` or `renameSync` of `fs` | 2 | JUnit XML from Vitest |
+| The 15000 most downloaded PyPI packages, tests with functions called `test_` | `os.rename`, `os.replace` or `shutil.move` | 3 | `pytest -rA`, JUnit XML, `pytest -v` |
+| The same list | `os.remove`, `os.unlink`, `.unlink()` or `shutil.rmtree`, and none of the three above | 1 | `pytest -rA` |
+| The same list, tests with `TestCase` and without `import pytest` | `os.rename`, `os.replace` or `shutil.move` | 1 | `unittest -v` |
+| All GitHub projects in the awesome-go list | `os.Rename` | 2 | `go test -v` and `go test -json` |
+| The same list | `os.Remove` or `os.RemoveAll`, and no `os.Rename` | 1 | `go test -v` |
+| The crates from the lists used before | `fs::rename`, `persist` or `MoveFileEx` | 2 | `cargo test` |
+
+- The npm list is new. It has the packages found with 55 keywords, up to 750 for each, from `file` and `cache` to `cli`, `build` and `plugin`. 12000 of them, drawn at random, were asked for their `test` script. The keywords used before gave no package with Jest that could be run.
+- The seed is 20261231. Every name in the notes of the earlier tests is left out.
+- The other rules stay as they were: at least 20 held files in one run, two steady tests, and at least 10 mentions of temp folders or temp files in the tests except for npm. Projects that do not reach this are skipped and not counted. If a list runs out, the results say so.
+- The limits for time and the three counts stay: false alarm, missed, reader error. A line that names the wrong file, operation or place is a false alarm.
+- Every finding is compared with the source. So is every test under "Changed, cause not shown", "Failed in some held runs only" and "The test's own setup or cleanup".
+
 ## Next
 
 1. Until 20 January: look for tests that 0.6.4 misses or blames wrongly in projects that none of the tests used. Jest has only been tried on a small sample, not on a project.
