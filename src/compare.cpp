@@ -165,6 +165,15 @@ Tie renameOf(const string& test, const string& detail, const std::vector<Blocked
     return found;
 }
 
+// Does the output of a failed test show this rename with an error?
+bool shownByTest(const BlockedRename& b, const Results& results) {
+    return std::any_of(results.tests.begin(), results.tests.end(), [&](const TestResult& t) {
+        if (t.status != Status::Fail || !contains(t.detail, baseName(b.path))) return false;
+        std::vector<string> lines = splitLines(t.detail);
+        return std::any_of(lines.begin(), lines.end(), [&](const string& l) { return !errorCode(l).empty() && namesFile(l, b.path) == Naming::Exact; });
+    });
+}
+
 // The output names a held file that the plain runs always delete or rename. Only a unique name
 // counts, one with a number or a random part.
 string leftover(const string& detail, const Run& run, const std::set<string>& shortLived) {
@@ -357,7 +366,7 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
         }
         if (fives.empty())
             for (const BlockedRename& b : blocked.back())
-                if (b.sure && !tied.contains(b.path) && v.unclear.size() + v.unsteady.size() > 0) v.blocked.push_back(movedText(b) + ", " + holder + " holder");
+                if (b.sure && !tied.contains(b.path) && v.unclear.size() + v.unsteady.size() > 0 && !shownByTest(b, runs.back()->results)) v.blocked.push_back(movedText(b) + ", " + holder + " holder");
 
         // When the process dies, another test may be running each time, so look at the crash itself.
         if (v.unfinished.size() > unfinishedBefore) {
