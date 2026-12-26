@@ -62,7 +62,7 @@ jobs:
           command: go test -v ./...
 ```
 
-The action builds the tool from the version you name, which takes about half a minute, and puts the report in the job summary. The step fails with exit code 1 or 2 (see below). Add `continue-on-error: true` if you only want the report. `options` passes options such as `--hold 500` or `--junit results.xml`, and `working-directory` sets the folder.
+The action builds the tool from the version you name, which takes about a minute, and puts the report in the job summary. The step fails with exit code 1 or 2 (see below). Add `continue-on-error: true` if you only want the report. `options` passes options such as `--hold 500` or `--junit results.xml`, and `working-directory` sets the folder.
 
 ## Telling it about your tests
 

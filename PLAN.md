@@ -271,10 +271,9 @@ Points 1, 4, 5, 6 and 7 for Node were also computed from the saved output of ear
 
 Numbers of tests: `unittest` runs a test class again in every module that imports it, under the same name. 8530 tests were run and 8357 names are listed. In the other Python projects and in Node the numbers matched the runner's own total where they were checked. Go and Cargo were not compared.
 
-Still open:
+478 tests of one project fail with the `shared` holder and give no reason. They use SQLite, which deletes its journal after every change. Wine keeps the name of a deleted file until it is closed, SQLite then finds the journal again and undoes the change. A small test of our own with Python's `sqlite3` fails the same way under Wine and passes on Windows Server 2025, with the `DELETE` journal and with `WAL`. So this is Wine alone, and such failures under Wine say nothing.
 
-1. 478 tests of one project fail with the `shared` holder and give no reason. They use SQLite, which deletes its journal after every change. Wine keeps the name of a deleted file until it is closed, SQLite then finds the journal again and undoes the change. Windows drops the name at once, so this should be Wine alone. The next Windows run has to show it.
-2. Node: a program that answers "500" for a failed rename stays unexplained, as the README says.
+Still open: in Node, a program that answers "500" for a failed rename stays unexplained, as the README says.
 
 ## Failures that come and go
 
@@ -300,8 +299,11 @@ With 50 ms failures are lost, and with 1000 ms about as many come and go as with
 
 Nothing that main needs. `matrix.cpp` lives in `tests` in a newer form. `holder.cpp`, `writer.cpp`, `trial.py` and `spike.yml` are the first experiment, and its numbers are in this file. The branch stays because the owner asked for it.
 
+## The action and the package of 0.6.0, 26 December 2026
+
+A workflow without a checkout of this repository wrote a small Python project with `unittest`, called the action as `@v0.6.0`, then downloaded the zip from the release page and ran it on the same project. Both found the one rename that fails, with the right line, and ended with exit code 1. The action needed 64 seconds, of which the tests took nine. The branch with this workflow is deleted.
+
 ## Next
 
-1. Version 0.6.0: pull request, Windows tests, package.
-2. Try the GitHub Action from a clean workflow with that version, together with the package from the release page. This run can also answer the question about SQLite.
-3. From 21 January: audits and fixes only. If the comparison or the holder changes before 23 January, repeat a short Windows run.
+1. Until 20 January: look for tests that 0.6.0 misses or blames wrongly in projects that none of the tests used, with `unittest` first, because its reader is new.
+2. From 21 January: audits and fixes only. If the comparison or the holder changes before 23 January, repeat a short Windows run.
