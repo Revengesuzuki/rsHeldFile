@@ -689,6 +689,10 @@ static void hidden() {
     v = compare(plain, {run("shared", {{"a", P, ""}, {"b", P, ""}, {"pkg TestSave/web", F, "    web_test.go:40: got 500, want 200\n"}}, {"TestSaveAll123\\001"})}, src);
     CHECK(v.findings.empty() && v.unclear.size() == 1 && v.unclear[0].moved.empty() && v.blocked.size() == 1);
 
+    // a rename that a failed test shows itself is not listed as one without a test
+    v = compare(plain, {run("shared", {{"a", F, "rename C:\\t\\3\\one\\db.json.tmp-5 C:\\t\\3\\one\\db.json: Access is denied."}, {"b", F, "got 500"}}, {"one", "two"})}, src);
+    CHECK(v.findings.size() == 1 && v.unclear.size() == 1 && v.blocked.size() == 1 && contains(v.blocked[0], "\\two\\"));
+
     Run tap = run("shared", {{"a", P, ""}, {"b", P, ""}, {"pkg TestSave/web", F, "got 500"}}, {"store-x1y2z3w4"});
     std::vector<Run> tapBefore = plain;
     tap.results.format = tapBefore[0].results.format = "tap";
