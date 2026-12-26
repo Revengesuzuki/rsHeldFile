@@ -57,7 +57,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: Revengesuzuki/rsHeldFile@v0.6.1
+      - uses: Revengesuzuki/rsHeldFile@v0.6.2
         with:
           command: go test -v ./...
 ```
@@ -88,7 +88,7 @@ New files are held in the project folder and in a new temp folder that the tests
 
 The tests run twice as usual, then twice with each kind of holder. A test is listed under "FAILS ONLY WHILE A FILE IS HELD" if it passes in every plain run, fails in every run of one holder, and one of these is true:
 
-- Its output shows error 5, 32, 33 or 145 for a file that was held, and the call is not the test's own setup or cleanup.
+- Its output shows error 5, 32, 33 or 145 for a file that was held, and the call is not the test's own setup or cleanup. Node's promises do not say where the call was made. A failed delete counts there only if no test file of the project deletes anything.
 - Its output shows no file, but a rename that happens in the plain runs did not happen because a held file was in the way. The file must be this test's own: it is in the test's temp folder, or the output gives its path or the path of its folder. The name alone is enough only if no other file of that name was left alone in the run.
 - Its output names a temp file that was held, and the plain runs always delete or rename files of that kind. The program could not delete it and did not say so. Only the `strict` holder can cause this.
 - It is a Rust test that shows error 32, 33 or 5. Rust does not name the file, so the tool reads the source line that reported the error, or the whole test function if the test returned the error. If the test made the file call itself, it does not count. Error 5 has many causes, so it also needs a blocked rename for each test that shows it.
@@ -112,14 +112,17 @@ Tests that changed for another reason, or for one the output does not show, are 
 | 0.5.0 | 31 Rust crates that replace files, under Wine | 564 in 21 crates | none |
 | 0.5.0 | 16 other projects that save files by renaming, under Wine: 5 Python, 4 Go, 4 Node, 3 Rust | 552 in 8 projects | 148 in 2 projects |
 | 0.6.0 | 14 more projects that save files by renaming, under Wine: 7 Python, 3 Go, 2 Node, 2 Rust | 186 in 10 projects | 11 in 3 projects |
+| 0.6.1 | 16 more projects under Wine, 5 of which only delete files: 9 Python, 3 Go, 2 Node, 2 Rust | 84 in 10 projects | 30 in 4 projects |
 
 Every failure in the table was compared with the source. The 148 false alarms had two causes: helpers in Go tests that delete files, and `unittest` cleaning up after a test. 0.6.0 reports none of them any more. In one of the 16 projects 0.5.0 misread the output of `unittest` and found nothing where 0.6.0 finds 44 failures.
 
 In 7 of the 11 false alarms of 0.6.0 the project did fail, but the report named the wrong file or operation. From the same runs 0.6.1 reports 202 failures in 9 projects. Six of them still name the wrong file, all in one project.
 
+Of the 30 false alarms of 0.6.1, 26 were cleanups of the tests, which pytest and `node --test` print in a way that 0.6.1 misread. In the other 4 the report named the wrong file or operation. 0.6.2 reports 58 failures in the same projects, all of them right.
+
 In the second and third row a build close to 0.5.0 made the runs, and 0.5.0 computed the result from their saved output. The 20 projects of the first row have not been run again.
 
-Only the first row was drawn at random from all projects. The others were picked because they rename files, so their numbers say nothing about projects in general. Wine also has no POSIX rename, and Rust programs fail there more often than on Windows. [PLAN.md](PLAN.md) has the details, and the false alarms of versions 0.2.0 to 0.4.0 that were found and fixed on the way.
+Only the first row was drawn at random from all projects. The others were picked because they rename or delete files, so their numbers say nothing about projects in general. Wine also has no POSIX rename, and Rust programs fail there more often than on Windows. [PLAN.md](PLAN.md) has the details, and the false alarms of versions 0.2.0 to 0.4.0 that were found and fixed on the way.
 
 ## Before you trust it
 
@@ -127,7 +130,7 @@ Only the first row was drawn at random from all projects. The others were picked
 - Tests often rewrite a file they created a moment earlier, so they meet a held file far more often than your users do.
 - After three similar file names in quick succession the tool lets the next ones pass, so that a program that retries with new names can succeed. The report counts them as "let through".
 - A program can be faster than the tool. The report counts files that were gone too soon as "missed".
-- When a program hides the error of a delete, the tool finds out only if the test's output names the file that stayed. It never finds out about a hidden move into another folder. Such tests are listed under "Changed, cause not shown".
+- When a program hides the error of a delete, the tool finds out only if the test's output names the file that stayed. Otherwise the report lists such temp files without a test, except for Go and pytest. It never finds out about a hidden move into another folder. Such tests are listed under "Changed, cause not shown".
 - `unittest`, Node, Cargo and most JUnit XML files do not say which folder a test uses. A hidden rename is tied to such a test only if its error message contains the path. With Mocha, printing the path in the test is enough.
 - If a helper in your tests renames or deletes files, a failure can land in the wrong list.
 - Failures can come and go between runs. In three projects a longer `--hold` hardly changed that.
