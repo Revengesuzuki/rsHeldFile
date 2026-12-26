@@ -265,6 +265,38 @@ static void junit() {
     CHECK(contains(r.find("A.bad")->detail, "x.cpp:4 <here>"));
     CHECK(statusOf(r, "off") == Status::Skip);
     CHECK(contains(r.find("err")->detail, "text & more"));
+
+    // What the test printed. Vitest writes it before the failure, the others after it.
+    r = readJunit(R"(<testsuites><testsuite name="a.test.mjs"><testcase classname="a.test.mjs" name="bad">
+            <system-out>
+out 1
+            </system-out>
+            <failure message="expected 1 to be 2">
+AssertionError: expected 1 to be 2
+            </failure>
+        </testcase><testcase name="good"><system-out>C:\t\x1</system-out></testcase><system-out>of the suite</system-out></testsuite></testsuites>)");
+    const string bad = r.find("a.test.mjs.bad")->detail;
+    CHECK(trim(bad).starts_with("expected 1 to be 2") && bad.find("out 1") > bad.find("AssertionError") && contains(bad, "out 1"));
+    CHECK(contains(r.find("good")->detail, "C:\\t\\x1") && !contains(r.find("good")->detail, "suite"));
+    // pytest with junit_logging starts it on the line where the traceback ends
+    r = readJunit("<testcase classname=\"a\" name=\"bad\"><failure message=\"x\">a.py:4: AssertionError</failure><system-err>---- Captured Err ----\nerr 1\n\n</system-err></testcase>");
+    CHECK(contains(r.tests[0].detail, "\na.py:4: AssertionError\n") && contains(r.tests[0].detail, "\nerr 1\n"));
+    // jest-junit gives both names the same text
+    r = readJunit("<testcase classname=\"Store saves\" name=\"Store saves\"/><testcase classname=\" plain\" name=\" plain\"/>");
+    CHECK(r.tests[0].name == "Store saves" && r.tests[1].name == "plain" && r.tests[1].own == "plain");
+    // CTest has no other text than this
+    r = readJunit("<testcase name=\"bad\" status=\"fail\"><failure message=\"Failed\"/><properties/><system-out>out 1\nerr 1\n</system-out></testcase>");
+    CHECK(r.tests[0].detail == "Failed\nout 1\nerr 1\n");
+}
+
+static void runnerFiles() {
+    for (const wchar_t* path : {L"C:\\T\\go-build12\\b001\\x.exe", L"D:\\p\\.git\\index.lock", L"C:\\T\\jest\\haste-map-1a", L"D:\\p\\tests\\__pycache__\\a.pyc",
+                                L"C:\\T\\r1\\MC2oVyYUqfYr2geQm5mJv\\ssr\\.tmp-1798294818384-to23vi3u5w", L"C:\\T\\r1\\MC2oVyYUqfYr2geQ-5m_v\\client\\fc0811e621fdd4cbc56b3b30b717a39eaa90cf32",
+                                L"D:\\p\\node_modules\\.vite\\vitest\\results.json", L"D:\\p\\node_modules\\.vite-temp\\vitest.config.ts.timestamp-1.mjs", L"D:\\p\\node_modules\\.vitest\\x"})
+        CHECK(runnerFile(path));
+    for (const wchar_t* path : {L"D:\\p\\go-builder\\x", L"D:\\p\\data\\.tmp-1798294818384-to23vi3u5w", L"C:\\T\\r1\\MC2oVyYUqfYr2geQm5mJv\\ssr\\data.json", L"C:\\T\\MC2oVyYUqfYr2geQm5mJv\\.tmp-1798294818384-to23vi3u5w",
+                                L"C:\\T\\pytest-of-runneradmin1\\pytest-0\\a.tmp", L"D:\\p\\node_modules\\conf\\a.tmp", L"C:\\T\\MC2oVyYUqfYr2geQm5mJ\\ssr\\.tmp-1798294818384-to23vi3u5w"})
+        CHECK(!runnerFile(path));
 }
 
 static void wholeCommand() {
@@ -334,6 +366,16 @@ static void evidence() {
 
     // an error about some other file proves nothing
     // a test that panics with an error the project returned, and one that made the call itself
+    // The program logs a failed delete, so the line has no place in the source. It is the project's if no test here deletes files.
+    std::filesystem::create_directories(dir / "logs");
+    auto logged = [&](const char* own) {
+        std::ofstream(dir / "logs" / "logs_test.go") << "package logs\n\nfunc TestTrim(t *testing.T) {\n" << own << "\tif got := Trim(p); got != 1 {\n\t\tt.Fatal(got)\n\t}\n}\n";
+        Sources fresh(dir.string());
+        return findEvidence("{\"level\":\"WARN\",\"err\":\"remove C:\\\\Temp\\\\r1\\\\TestSave1\\\\001\\\\data.db: The process cannot access the file because it is being used by another process.\"}\n    logs_test.go:5: 0\n", held, fresh).countsAsFinding();
+    };
+    CHECK(logged(""));
+    CHECK(!logged("\tdefer os.RemoveAll(p)\n"));
+    std::filesystem::remove_all(dir / "logs");
     std::string panic = "panic: cannot save: unlinkat C:\\Temp\\r1\\TestSave1\\001\\data.db: The process cannot access the file because it is being used by another process.\n\ngoroutine 7 [running]:\nstore.TestSave(0x1)\n\t" + (dir / "store_test.go").generic_string();
     CHECK(findCrash(panic + ":11 +0x125\n", held, src).origin == Origin::Project);
     CHECK(findCrash(panic + ":5 +0x125\n", held, src).origin == Origin::Test);
@@ -552,6 +594,28 @@ C:\Python312\Lib\tempfile.py:911: PermissionError
     e = findEvidence(code, held, tests, "test_check");
     CHECK(e.countsAsFinding() && e.where.empty());
     CHECK(!findEvidence(code, held, tests, "test_clean").countsAsFinding());
+    // Python draws a margin around the tracebacks of an ExceptionGroup
+    string group = "  + Exception Group Traceback (most recent call last):\n  |   File \"D:\\site\\_pytest\\runner.py\", line 353, in from_call\n  |     result = func()\n  | ExceptionGroup: errors (1 sub-exception)\n  +-+---------------- 1 ----------------\n"
+                         "    | Traceback (most recent call last):\n    |   File \"D:\\w\\tests\\test_a.py\", line 7, in worker\n    |     with tempfile.TemporaryDirectory() as d:\n    |   File \"C:\\py\\Lib\\tempfile.py\", line 911, in onexc\n    |     _os.unlink(path)\n    | PermissionError: " + printed + "\n    +------------------------------------\n";
+    e = findEvidence(group, held, tests, "test_clean");
+    CHECK(e.origin == Origin::Test && e.where == "D:\\w\\tests\\test_a.py:7" && e.line.starts_with("PermissionError"));
+    group.replace(group.find("tests\\test_a.py"), 15, "store\\disk.py");
+    CHECK(findEvidence(group, held, tests, "test_clean").where == "D:\\w\\store\\disk.py:7");
+    // the same in JUnit XML: pytest with junit_logging, then unittest-xml-reporting
+    const string asserted = "<testcase classname=\"tests.test_a\" name=\"test_check\"><failure message=\"assert 3 == 0\">out = 3\n\n&gt;   assert code == 0\nE   assert 3 == 0\n\ntests\\test_a.py:3: AssertionError</failure>";
+    for (const char* tag : {"system-out", "system-err"}) {
+        const string text = readJunit(asserted + "<" + tag + ">--------------------------------- Captured Err ---------------------------------\nError: " + printed + "\n\n</" + tag + "></testcase>").tests[0].detail;
+        e = findEvidence(text, held, tests, "test_check");
+        CHECK(e.countsAsFinding() && e.origin == Origin::Unknown && e.where.empty());
+        CHECK(!findEvidence(text, held, tests, "test_clean").countsAsFinding());
+    }
+    // The message at the top is that of the traceback, without the name of the error
+    const string removed = readJunit("<testcase classname=\"tests.test_a.T\" name=\"test_check\"><error type=\"PermissionError\" message=\"" + printed + "\"><![CDATA[Traceback (most recent call last):\n  File \"D:\\w\\tests\\test_a.py\", line 9, in tearDown\n    os.unlink(self.path)\n    ~~~~~~~~~^^^^^^^^^^^\nPermissionError: " + printed + "\n]]></error></testcase>").tests[0].detail;
+    e = findEvidence(removed, held, tests, "test_check");
+    CHECK(e.origin == Origin::Test && e.operation == "delete" && e.where == "D:\\w\\tests\\test_a.py:9");
+    const string listed = readJunit("<testcase classname=\"tests.test_a.T\" name=\"test_check\"><failure type=\"AssertionError\" message=\"3 != 0\"><![CDATA[Traceback (most recent call last):\n  File \"tests\\test_a.py\", line 3, in test_check\n    self.assertEqual(code, 0)\nAssertionError: 3 != 0\n]]></failure>\n<system-out><![CDATA[Error: " + printed + "\n]]></system-out></testcase>").tests[0].detail;
+    CHECK(findEvidence(listed, held, tests, "test_check").countsAsFinding());
+    CHECK(!findEvidence(listed, held, tests, "test_clean").countsAsFinding());
     std::filesystem::remove_all(py);
     // Node: file URLs and the deepest frame first
     held = {"D:\\w\\test.db"};
@@ -881,6 +945,18 @@ static void hidden() {
     v = trips("db.json.tmp-5");
     CHECK(v.findings.size() == 1 && !v.findings[0].moved.empty() && v.testOwn.empty());
     CHECK(trips("db.json").testOwn.size() == 1);
+    // The program prints the error, and the test deletes another file itself. The temp file is the program's.
+    std::filesystem::create_directories(dir / "tests");
+    auto prints = [&](const char* own) {
+        std::ofstream(dir / "tests" / "test_prints.py") << "def a(tmp):\n    " << own << "(tmp)\n    assert run(tmp) == 0\n";
+        Sources fresh(dir.string());
+        Run r = run("strict", {{"a", F, "E   AssertionError: [WinError 32] in use: 'C:\\\\t\\\\3\\\\one\\\\db.json.tmp-5'\nE   assert 1 == 0\n\ntests\\test_prints.py:3: AssertionError\n"}, {"b", P, ""}}, {"one"});
+        r.heldPaths.push_back("C:\\t\\3\\one\\db.json.tmp-5");
+        return compare(plain, {r}, fresh);
+    };
+    CHECK(prints("os.remove").findings.size() == 1);
+    CHECK(prints("os.replace").findings.empty());
+    std::filesystem::remove(dir / "tests" / "test_prints.py");
     // Every run has its own temp folder. The file and the output shown have to be from the same one.
     auto oneRun = [&](const string& folder) {
         Run r = run("strict", {{"a", F, "Traceback (most recent call last):\n  File \"D:\\w\\tests\\test_cli.py\", line 9, in tearDown\n    shutil.rmtree(d)\nPermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\\\t\\\\3\\\\" + folder + "\\\\db.json.tmp-5'\n"}, {"b", P, ""}}, {folder});
@@ -925,6 +1001,28 @@ static void hidden() {
     CHECK(v.findings.size() == 1 && !v.findings[0].moved.empty());
     v = twoNames("left: [\".db.json.k3x9q2.tmp\", \"db.json\"]");
     CHECK(v.findings.size() == 1 && v.findings[0].left && v.findings[0].moved.empty());
+    // The program hides that it could not delete its temp file. No output names it, but it lies in the test's folder.
+    auto retained = [&](const char* folder, const char* own) {
+        std::ofstream(dir / "fetch_test.go") << "func TestFetch(t *testing.T) {\n" << own << "\tfetch(d)\n}\n";
+        Sources fresh(dir.string());
+        std::vector<TestResult> good = {{"pkg TestFetch", P, ""}, {"pkg TestOther", P, ""}}, bad = good;
+        bad[0] = {"pkg TestFetch", F, "    fetch_test.go:3: failed download retained\n"};
+        std::vector<Run> was = {run("", good, {})};
+        was[0].record.events = {{E::Added, 30, string("C:\\t\\1\\") + folder + "5\\001\\.download-81", {}}, {E::Removed, 31, string("C:\\t\\1\\") + folder + "5\\001\\.download-81", {}}};
+        Run r = run("strict", bad, {});
+        r.record.allowDelete = false;
+        const string file = string("C:\\t\\3\\") + folder + "77\\001\\.download-92";
+        r.record.events = {{E::Added, 30, file, {}}};
+        r.record.holds = {{file, 30, 230}};
+        r.heldPaths = {file};
+        r.held = 1;
+        return compare(was, {r}, fresh);
+    };
+    v = retained("TestFetch", "");
+    CHECK(v.findings.size() == 1 && v.findings[0].left && contains(v.findings[0].clue, ".download-92"));
+    CHECK(retained("TestOther", "").findings.empty());
+    CHECK(retained("TestFetch", "\tos.Remove(d)\n").findings.empty());
+    std::filesystem::remove(dir / "fetch_test.go");
     // The test stops at a temp file that is still there, so it never got to the rename of another file.
     auto stopped = [&](const char* holder, const char* text) {
         std::vector<Run> runs = {run("", {{"t.py::test_undo", P, ""}}, {}), run(holder, {{"t.py::test_undo", F, text}}, {})};
@@ -1102,6 +1200,20 @@ static void hidden() {
     CHECK(spread("    run(|| {\n        fs::remove_file(&from)?;\n        n += 1;\n        Ok(())\n    })\n\n    .unwrap();\n}\n") == 0);
     CHECK(spread("    fs::write(&from, b\"1\").unwrap();\n    log.update(|v| {\n        n += 1;\n        Ok(())\n    })\n\n    .unwrap();\n}\n") == 1);
 
+    // Vitest: a file that cannot be loaded has a result of its own and none for its tests
+    const string vfile = "C:\\t\\r1\\conf.json.tmp";
+    auto vitest = [&](const char* cases) { Run r = run("strict", {}, {}); r.heldPaths = {vfile}; r.results = readJunit(string("<testsuite>") + cases + "</testsuite>"); return r; };
+    const char* passed = "<testcase classname=\"a.test.ts\" name=\"s &gt; one\"/><testcase classname=\"b.test.ts\" name=\"two\"/>";
+    Run asUsual = vitest(passed);
+    asUsual.holder.clear();
+    v = compare({asUsual, asUsual}, {vitest("<testcase classname=\"a.test.ts\" name=\"a.test.ts\"><failure message=\"EBUSY: resource busy or locked, rename 'C:\\t\\r1\\conf.json.tmp' -&gt; 'C:\\t\\r1\\conf.json'\"/></testcase><testcase classname=\"b.test.ts\" name=\"two\"/>")}, src);
+    CHECK(v.unfinished.empty() && v.findings.size() == 1 && v.findings[0].test == "a.test.ts.s > one");
+    // pytest: the same for a file that it cannot import
+    auto pytest = [&](const char* text) { Run r = run("strict", {}, {}); r.heldPaths = {vfile}; r.results = readPytest(text); return r; };
+    asUsual = pytest("tests/test_a.py::test_one PASSED [ 50%]\ntests/test_b.py::test_two PASSED [100%]\n");
+    asUsual.holder.clear();
+    v = compare({asUsual, asUsual}, {pytest("tests/test_b.py::test_two PASSED [100%]\n==== ERRORS ====\n____ ERROR collecting tests/test_a.py ____\ntests\\test_a.py:3: in <module>\n    CONFIG = conf.load()\nsrc\\conf.py:9: in load\n    os.replace(tmp, path)\nE   PermissionError: [WinError 32] in use: 'C:\\\\t\\\\r1\\\\conf.json.tmp'\n==== short test summary info ====\nERROR tests/test_a.py - PermissionError: [WinError 32]\nERROR something else\n")}, src);
+    CHECK(v.unfinished.empty() && v.findings.size() == 1 && v.findings[0].test == "tests/test_a.py::test_one" && v.findings[0].evidence.where == "src\\conf.py:9");
     // only a clue: the output names a held file
     v = compare(plain, {run("shared", {{"a", F, "expected C:\\t\\3 to have no db.json\n"}, {"b", P, ""}}, {})}, src);
     CHECK(v.unclear.size() == 1 && v.unclear[0].clue.empty());
@@ -1120,6 +1232,7 @@ int main() {
     tapOutput();
     cargo();
     junit();
+    runnerFiles();
     unittest();
     wholeCommand();
     codes();
