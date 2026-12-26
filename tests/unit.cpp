@@ -350,6 +350,13 @@ static void evidence() {
     CHECK(!dropped(wrapped, "clean up: ") && dropped(wrapped, "drop: ") && dropped(wrapped, ""));
     CHECK(!dropped("\tif err := os.RemoveAll(p); err != nil {\n\t\tt.Fatal(err)\n\t}\n", "") && dropped("\tif err := os.RemoveAll(p); err != nil {\n\t\tt.Fatal(err)\n\t}\n", "drop: "));
     CHECK(dropped("\tdefer os.RemoveAll(p)\n\t_ = os.Remove(q)\n", ""));
+    // Another test that deletes a folder itself is no helper
+    auto beside = [&](const char* test) {
+        std::ofstream(dir / "kv" / "helper_test.go") << "package kv\n\nfunc open(t *testing.T) *Store {\n\treturn New(p)\n}\n\nfunc TestGone(t *testing.T) {\n\tif err := os.RemoveAll(p); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n";
+        Sources fresh(dir.string());
+        return findEvidence("    kv_test.go:8: remove C:\\Temp\\r1\\TestSave1\\001\\data.db: The process cannot access the file because it is being used by another process.\n", held, fresh, test).countsAsFinding();
+    };
+    CHECK(beside("testdrop") && !beside("testgone") && !beside(""));
     // "replace a b" is how a library may word its rename
     e = findEvidence("    kv_test.go:8: open store: replace C:\\Temp\\r1\\TestSave1\\001\\data.db C:\\x: Access is denied.\n", held, src);
     CHECK(e.operation == "rename");
@@ -564,6 +571,30 @@ C:\Python312\Lib\tempfile.py:911: PermissionError
     CHECK(findEvidence(quoted, {"D:\\t\\pytest-0\\a.tmp"}, cli, "test_run").countsAsFinding());
     e = findEvidence(quoted, {"D:\\t\\pytest-0\\a.tmp"}, cli, "test_own");
     CHECK(e && !e.countsAsFinding());
+    // Every test has a file of this name in a folder of its own. The held one is in the folder of another test.
+    e = findEvidence("called `Result::unwrap()` on an `Err` value: Io { path: \"C:\\\\t\\\\.tmpM2TReR\\\\prefs.json\", source: Os { code: 32, kind: Uncategorized, message: \"x\" } }\n", {"C:\\t\\.tmpLsm4rw\\prefs.json", "C:\\t\\.tmpM2TReR\\.tmpQ1w2E3"}, src);
+    CHECK(e.heldPath.empty());
+    auto heldFor = [&](const char* shown, const char* path) { return !findEvidence(string("EBUSY: resource busy or locked, rename '") + shown + "' -> 'b'\n", {path}, src).heldPath.empty(); };
+    CHECK(!heldFor("C:\\t\\3\\.tmpM2TReR\\ws\\out\\fresh.bin", "C:\\t\\3\\.tmpLsm4rw\\ws\\out\\fresh.bin"));   // the difference may be further up
+    CHECK(!heldFor("C:\\t\\3\\x\\a\\out\\fresh.bin", "C:\\t\\3\\x\\b\\out\\fresh.bin") && !heldFor("ws\\out\\fresh.bin", "C:\\t\\3\\a\\out\\fresh.bin"));
+    CHECK(heldFor("ws\\out\\fresh.bin", "C:\\t\\3\\ws\\out\\fresh.bin") && heldFor(".\\out\\fresh.bin", "C:\\t\\3\\out\\fresh.bin") && heldFor("..\\out\\fresh.bin", "C:\\t\\3\\out\\fresh.bin"));
+    CHECK(heldFor("C:\\Users\\RUNNER~1\\my app\\out\\fresh.bin", "C:\\Users\\runneradmin\\my app\\out\\fresh.bin") && heldFor("D:\\link\\out\\fresh.bin", "C:\\real\\out\\fresh.bin"));
+    e = findEvidence("EPERM: operation not permitted, rename 'C:\\Users\\RUNNER~1\\prefs.json' -> 'b'\n", {"C:\\Users\\runneradmin\\prefs.json"}, src);
+    CHECK(e.heldPath == "C:\\Users\\runneradmin\\prefs.json");
+    CHECK(findEvidence("EPERM: operation not permitted, rename 'my app\\prefs.json' -> 'b'\n", {"C:\\Users\\my app\\prefs.json"}, src).heldPath == "C:\\Users\\my app\\prefs.json");
+    // Vitest and Jest show what they compare as a difference. An error in it was caught, and the place is that of the assertion.
+    e = findEvidence("expected Error: EPERM: operation not permitted, re... to match object\n+   \"message\": \"EPERM: operation not permitted, rename 'C:\\\\Temp\\\\r1\\\\TestSave1\\\\001\\\\data.db' -> 'b'\",\n    at C:\\w\\test\\save.test.ts:129:5\n", {"C:\\Temp\\r1\\TestSave1\\001\\data.db"}, src);
+    CHECK(e && e.countsAsFinding() && e.where.empty());
+    // The line of the assertion tells who made the call: the test itself, or the project's function in it
+    std::filesystem::create_directories(dir / "test");
+    auto thrown = [&](const char* line) {
+        std::ofstream(dir / "test" / "gone.test.ts") << "test('goes', () => {\n  save()\n  " << line << "\n})\nafterEach(() => { fs.rmSync(tmp) })\n";
+        Sources fresh(dir.string());
+        return findEvidence("AssertionError: expected [Function] to not throw an error but 'Error: EBUSY: resource busy...' was thrown\n\n- Expected:\nundefined\n\n+ Received:\n\"Error: EBUSY: resource busy or locked, unlink 'C:\\\\Temp\\\\r1\\\\TestSave1\\\\001\\\\data.db'\"\n\n \u276F test/gone.test.ts:3:59\n", {"C:\\Temp\\r1\\TestSave1\\001\\data.db"}, fresh);
+    };
+    CHECK(thrown("expect(() => uninstall(dir)).not.toThrow()").countsAsFinding() && thrown("expect(() => fs.unlinkSync(file)).not.toThrow()").origin == Origin::Test);
+    std::filesystem::remove(dir / "test" / "gone.test.ts");
+    CHECK(findEvidence("EBUSY: resource busy or locked, rename 'C:\\Temp\\r1\\TestSave1\\001\\data.db' -> 'b'\n    at save (src/Store.tsx:12:5)\n    at test/Store.test.tsx:3:1\n", {"C:\\Temp\\r1\\TestSave1\\001\\data.db"}, src).where == "src/Store.tsx:12");
     e = findEvidence("  expected [Error: EPERM: operation not permitted, rename 'C:\\Temp\\r1\\TestSave1\\001\\data.db' -> 'b'] to be falsy\n      at Context.<anonymous> (test/expect.js:96:13)\n", {"C:\\Temp\\r1\\TestSave1\\001\\data.db"}, src);
     CHECK(e.countsAsFinding() && e.origin == Origin::Unknown);
 
@@ -816,6 +847,18 @@ static void blocked() {
     b = blockedRenames({&plain}, r);
     CHECK(b.size() == 1 && b[0].onto && b[0].blocker == "C:\\t\\3\\x\\db.json");
     CHECK(r.holds.size() == 2 && r.holds[1].from == 2 && r.holds[1].to == 201);
+    CHECK(r.holds[0].to == 2);   // nothing has the old name any more
+    // a log that is rotated again and again within one hold, each file up to its fourth name
+    Record rotated;
+    long long now = 0;
+    auto named = [](int n) { return "C:\\t\\3\\app.log" + (n ? "." + std::to_string(n) : string()); };
+    for (int i = 0; i < 12; i++) {
+        for (int k = std::min(i, 4); k-- > 0;) rotated.events.push_back({E::Renamed, ++now, named(k), named(k + 1)});
+        rotated.events.push_back({E::Added, ++now, named(0), {}});
+        rotated.holds.push_back({named(0), now, now + 200});
+    }
+    followRenames(rotated);
+    CHECK(rotated.holds.size() < 60);
     r.holds.resize(1);
     r.holds[0].to = 1;   // let go before the rename
     followRenames(r);
@@ -887,6 +930,7 @@ static void hidden() {
     Verdict v = compare(plain, {run("shared", {{"a", F, five}, {"b", P, ""}}, {"one"})}, src);
     CHECK(v.findings.size() == 1 && v.findings[0].test == "a" && v.findings[0].evidence.operation == "rename" && v.findings[0].evidence.heldPath == "C:\\t\\3\\one\\db.json");
     CHECK(contains(report({}, plain, v), "rename failed with error 5, shared holder"));
+    CHECK(compare(plain, {run("shared", {{"a", F, "no reason"}, {"b", P, ""}}, {"one"})}, src).unexplained.contains("shared") && compare(plain, {run("shared", {{"a", F, "no reason"}, {"b", P, ""}}, {})}, src).unexplained.empty());
     // the same error with every rename done has another cause
     v = compare(plain, {run("shared", {{"a", F, five}, {"b", P, ""}}, {})}, src);
     CHECK(v.findings.empty() && v.unclear.size() == 1 && contains(v.unclear[0].hint, "code: 5"));
@@ -945,6 +989,15 @@ static void hidden() {
     v = trips("db.json.tmp-5");
     CHECK(v.findings.size() == 1 && !v.findings[0].moved.empty() && v.testOwn.empty());
     CHECK(trips("db.json").testOwn.size() == 1);
+    // Jest: the program hides why it failed, and then the test's cleanup trips over the file. A promise gives no place.
+    auto promises = [&](const char* file) {
+        Run r = run("strict", {{"a", F, "Error: could not save\n    at save (C:\\w\\src\\store.js:63:11)\n    at C:\\w\\src\\store.test.js:87:5\nError: EBUSY: resource busy or locked, unlink 'C:\\t\\3\\one\\" + string(file) + "'\n"}, {"b", P, ""}}, {"one"});
+        r.heldPaths.push_back("C:\\t\\3\\one\\db.json.tmp-5");
+        return compare(plain, {r}, src);
+    };
+    v = promises("db.json.tmp-5");
+    CHECK(v.findings.size() == 1 && contains(v.findings[0].moved, "db.json.tmp-5 -> ") && v.unclear.empty());
+    CHECK(promises("db.json").findings.empty());
     // The program prints the error, and the test deletes another file itself. The temp file is the program's.
     std::filesystem::create_directories(dir / "tests");
     auto prints = [&](const char* own) {
@@ -1126,6 +1179,17 @@ static void hidden() {
     CHECK(rust("#[test]\nfn b() {\n    let alone = || OpenOptions::new().read(true).share_mode(0).open(&p);\n    alone().unwrap();\n}", {}).findings.empty());
     CHECK(rust("#[test]\nfn b() {\n    let f = OpenOptions::new().read(true).share_mode(7).open(&p);\n}", {}).findings.size() == 1);
 
+    // the program adds the path it wanted to write, which was never held. The rename that did not happen has the file.
+    {
+        std::ofstream(dir / "tests" / "roll.rs") << "#[test]\nfn a() {\n    log.write(1);\n\n\n\n\n    log.write(2);\n    log.write(3).unwrap();\n}\n";
+        Sources fresh(dir.string());
+        const string wanted = "thread 'x' panicked at tests\\roll.rs:9:15:\ncalled `Result::unwrap()` on an `Err` value: Io { path: \"C:\\\\t\\\\3\\\\x1y2z3q\\\\new.json\", source: Os { code: 32, kind: Uncategorized } }\n";
+        v = compare(plain, {run("strict", {{"a", F, wanted}, {"b", P, ""}}, {"x1y2z3q"})}, fresh);
+        CHECK(v.findings.size() == 1 && v.findings[0].evidence.operation == "rename" && v.findings[0].evidence.heldPath == "C:\\t\\3\\x1y2z3q\\db.json");
+        v = compare(plain, {run("strict", {{"a", F, wanted}, {"b", P, ""}}, {"other"})}, fresh);
+        CHECK(v.findings.size() == 1 && v.findings[0].evidence.heldPath.empty());
+    }
+
     // the program hides that it could not delete its temp file, and the test finds the file
     auto left = [&](const char* holder, const char* text, bool stays, const char* body, string was = ".state-3511", string is = ".state-97", size_t listed = 0) {
         std::ofstream(dir / "src" / "left_test.go") << "package a\n\nfunc TestLeft(t *testing.T) {\n" << body << "\tSave(p)\n}\n";
@@ -1224,6 +1288,83 @@ static void hidden() {
     std::filesystem::remove_all(dir);
 }
 
+void alone() {
+    using Args = std::vector<string>;
+    CHECK(aloneCommand({"cargo", "test"}, "store::tests::save") == Args({"cargo", "test", "--", "--exact", "store::tests::save"}));
+    CHECK(aloneCommand({"C:\\bin\\Cargo.exe", "+nightly", "test", "--", "--nocapture"}, "save - should panic") == Args({"C:\\bin\\Cargo.exe", "+nightly", "test", "--", "--nocapture", "--exact", "save"}));
+    CHECK(aloneCommand({"cargo", "test"}, "save #2").empty() && aloneCommand({"cargo", "test"}, "src\\lib.rs - save (line 3)").empty());
+    CHECK(aloneCommand({"cargo test && dir"}, "save").empty() && aloneCommand({"cargo", "nextest", "run"}, "save").empty());
+    CHECK(aloneCommand({"python", "-m", "unittest", "-v"}, "tests.test_a.T.test_save") == Args({"python", "-m", "unittest", "-v", "-k", "*tests.test_a.T.test_save"}));
+    CHECK(aloneCommand({"py", "-3", "-m", "xmlrunner", "discover"}, "test_a.T.test_save") == Args({"py", "-3", "-m", "xmlrunner", "discover", "-k", "*test_a.T.test_save"}));
+    // Jest and Vitest take a pattern. What cmd or a pattern could misread is left open in it.
+    CHECK(aloneCommand({"npx", "vitest", "run"}, "store > save (new)", "store > save (new)") == Args({"npx", "vitest", "run", "-t", "^store.+save .+new.+$"}));
+    CHECK(aloneCommand({"node", "node_modules\\jest\\bin\\jest.js"}, "saves a&b", "saves a&b") == Args({"node", "node_modules\\jest\\bin\\jest.js", "-t", "^saves a.+b$"}));
+    CHECK(aloneCommand({"npm", "test"}, "saves", "saves").empty() && aloneCommand({"npx", "vitest"}, "?!", "?!").empty());
+    CHECK(aloneCommand({"cargo", "test"}, "a&b").empty() && aloneCommand({"python", "-m", "unittest"}, "a.T.test_\"x").empty());
+    CHECK(aloneCommand({"python", "-m", "pytest"}, "a.py::test_save").empty() && aloneCommand({"go", "test", "-v"}, "TestSave").empty());
+
+    const auto dir = std::filesystem::temp_directory_path() / "rsheldfile-alone-test";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir / "src");
+    auto write = [&](const char* tests) { std::ofstream(dir / "src" / "lib.rs") << "fn save() {\n    let _ = fs::rename(a, b);\n}\n#[cfg(test)]\nmod tests {\n" << tests << "}\n"; return Sources(dir.string()); };
+    const string body = "    #[test]\n    fn saves() {\n        super::save();\n        assert_eq!(super::load(), Some(1));\n    }\n";
+    auto run = [&](const char* holder, Status s) {
+        Run r;
+        r.holder = holder;
+        r.results.format = "cargo";
+        r.results.tests = {{"tests::saves", s, s == Status::Fail ? "thread panicked at src\\lib.rs:9:9:\nassertion failed: None\n" : "", {}}};
+        r.record.events.push_back({FileEvent::Added, 10, "C:\\t\\1\\a.tmp", "", false});
+        if (s == Status::Pass) r.record.events.push_back({FileEvent::Renamed, 11, "C:\\t\\1\\a.tmp", "C:\\t\\1\\a.db", false});
+        else r.record.holds.push_back({"C:\\t\\1\\a.tmp", 10, 210});
+        r.record.temp = "C:\\t\\1";
+        return r;
+    };
+    const Run plain = run("", Status::Pass), held = run("strict", Status::Fail);
+    Run all = plain;
+    all.results.tests.push_back({"tests::other", Status::Pass, "", {}});
+    auto tell = [&](const Run& plain, const Run& held, Sources sources, Change c = {"tests::saves", "strict", {}, "None", {}, {}, {}}) { return explainAlone(c, all, plain, held, sources) ? c.moved + " | " + c.clue : ""; };
+    CHECK(tell(plain, held, write(body.c_str())) == "C:\\t\\1\\a.tmp -> a.db | C:\\t\\1\\a.tmp");
+    CHECK(tell(run("", Status::Fail), held, write(body.c_str())).empty());   // needs the other tests
+    CHECK(tell(plain, run("strict", Status::Pass), write(body.c_str())).empty());
+    Run more = held;   // the runner did not leave the others out
+    more.results.tests.push_back({"tests::other", Status::Pass, "", {}});
+    CHECK(tell(plain, more, write(body.c_str())).empty());
+    more.results.tests[1].status = Status::Skip;
+    CHECK(!tell(plain, more, write(body.c_str())).empty());
+    more.results.tests[1].status = Status::Fail;
+    CHECK(tell(plain, more, write(body.c_str())).empty());
+    more.results.tests[1].name = "tearDownClass (tests)";   // no test, and only there because of the held file
+    CHECK(!tell(plain, more, write(body.c_str())).empty());
+    Run usual = held;   // the rename worked, so something else went wrong
+    usual.record.events = plain.record.events;
+    CHECK(tell(plain, usual, write(body.c_str())).empty());
+    usual = held;
+    usual.record.holds.clear();
+    CHECK(tell(plain, usual, write(body.c_str())).empty());
+    // a rotated log gets a new file with the old name, which keeps it. No rename at all is still telling, one of two is not.
+    Run log = plain, stuck = held;
+    log.record.events.push_back({FileEvent::Added, 12, "C:\\t\\1\\a.tmp", "", false});
+    CHECK(tell(log, stuck, write(body.c_str())) == "C:\\t\\1\\a.tmp -> a.db | C:\\t\\1\\a.tmp");
+    stuck.record.events.push_back({FileEvent::Added, 12, "C:\\t\\1\\x\\a.tmp", "", false});
+    stuck.record.events.push_back({FileEvent::Renamed, 13, "C:\\t\\1\\x\\a.tmp", "C:\\t\\1\\x\\a.db", false});
+    CHECK(tell(log, stuck, write(body.c_str())).empty());
+    // the test or a helper next to it renames files itself
+    CHECK(tell(plain, held, write("    #[test]\n    fn saves() {\n        let _ = fs::rename(a, b);\n    }\n")).empty());
+    CHECK(tell(plain, held, write((body + "    fn swap() -> io::Result<()> {\n        fs::rename(a, b)\n    }\n").c_str())).empty());
+    CHECK(!tell(plain, held, write((body + "    fn clean() -> io::Result<()> {\n        fs::remove_file(a)\n    }\n").c_str())).empty());
+    // Vitest: the same, unless the test's file renames files
+    std::filesystem::create_directories(dir / "test");
+    auto js = [&](const char* line) {
+        std::ofstream(dir / "test" / "a.test.ts") << "import { save } from '../src/save'\ntest('saves it', () => {\n  " << line << "\n})\n";
+        std::ofstream(dir / "test" / "b.test.ts") << "test('moves it', () => { fs.renameSync(a, b) })\n";
+        Run p = plain, h = held;
+        for (Run* r : {&p, &h}) r->results.format = "junit", r->results.tests[0].name = "test/a.test.ts.store > saves it", r->results.tests[0].own = "store > saves it";
+        return tell(p, h, Sources(dir.string()), {"test/a.test.ts.store > saves it", "strict", {}, "", {}, {}, {}});
+    };
+    CHECK(!js("save(a)").empty() && js("fs.renameSync(a, b)").empty());
+    std::filesystem::remove_all(dir);
+}
+
 int main() {
     goText();
     goJson();
@@ -1240,6 +1381,7 @@ int main() {
     comparing();
     blocked();
     hidden();
+    alone();
     puts(failures ? "unit tests FAILED" : "unit tests passed");
     return failures != 0;
 }
