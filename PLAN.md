@@ -436,7 +436,7 @@ With all notices the six are gone. The same run showed two weaknesses that do no
 1. Tests that differ only in a parameter have folders that differ only in a number, and the tool treats such folders as one. If one of these tests renames `src.txt`, the report could show that rename for a sister test that never does it. A file that keeps its name under the same path in every plain run is left out now.
 2. A test stopped at a temp file that was still there. The report showed the rename that comes later in the test. If the output gives the whole path of a held temp file, renames of other files in the test's folder do not count now.
 
-The project now gives 55 findings and each fits the source. The Windows tests got the swapped folder, to see whether Windows reports everything there. From here on the measurements under Wine have the temp folder and the projects on `tmpfs`. Earlier Wine results may lack notices in projects that swap folders.
+The project now gives 55 findings and each fits the source. The Windows tests got the swapped folder: Windows Server 2025 reports all 20 files and all 20 renames there, so this is a fault of Wine only. From here on the measurements under Wine have the temp folder and the projects on `tmpfs`. Earlier Wine results may lack notices in projects that swap folders.
 
 ## Sixteen more projects, written down before the measurement, 26 December 2026
 
