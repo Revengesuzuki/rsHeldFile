@@ -38,6 +38,23 @@ void addClassFailures(std::unordered_map<string, const TestResult*>& results, co
     }
 }
 
+// Mocha runs no more tests of a suite after one of its hooks failed. It names the hook in their
+// place: 'suite "after each" hook for "saves"'.
+void addHookFailures(std::unordered_map<string, const TestResult*>& results, const std::vector<string>& tests) {
+    std::vector<std::pair<string, const TestResult*>> hooks;   // suite, result
+    for (const auto& [name, result] : results)
+        for (const char* title : {"\"before all\" hook", "\"before each\" hook", "\"after each\" hook", "\"after all\" hook"})
+            if (size_t at = name.find(title); at != string::npos && result->status == Status::Fail) hooks.emplace_back(name.substr(0, at), result);
+    for (const string& test : tests) {
+        if (results.contains(test)) continue;
+        const TestResult* nearest = nullptr;
+        size_t length = 0;
+        for (const auto& [suite, result] : hooks)
+            if (test.starts_with(suite) && (!nearest || suite.size() > length)) nearest = result, length = suite.size();
+        if (nearest) results[test] = nearest;
+    }
+}
+
 // The test's function: "testsave" for "pkg TestSave/sub", "test_save" for "a.py::TestC::test_save[x]"
 string shortName(const string& test) {
     string s = test.substr(0, test.find_first_of("[/", test.rfind("::") == string::npos ? test.rfind(' ') + 1 : test.rfind("::")));
@@ -182,22 +199,26 @@ struct Tie {
 
 Tie renameOf(const string& test, const string& detail, const std::vector<BlockedRename>& blocked, const Run& run, Folders& folders) {
     Tie found;
-    // A held file with a random name in the output shows which folder the test is in.
-    std::set<string> homes;
+    // A held file with a random name in the output shows which folder the test is in. If the output
+    // gives its whole path, the test stopped there, and a rename of other files says nothing.
+    std::set<string> homes, stopped;
     const string text = lower(detail);
     for (const Hold& h : run.record.holds) {
         string path = normalPath(h.path), name = baseName(path);
-        if (contains(text, name) && contains(nameShape(name), "*")) homes.insert(path.substr(0, path.rfind('\\')));
+        if (!contains(text, name) || !contains(nameShape(name), "*")) continue;
+        homes.insert(path.substr(0, path.rfind('\\')));
+        if (namesFile(detail, h.path) == Naming::Exact) stopped.insert(path);
     }
     for (const BlockedRename& b : blocked) {
-        Naming naming = folders.ownedBy(b.path, test) ? Naming::Exact : Naming::No;
         std::vector<string> names = {b.path, b.blocker};
         for (const string& t : b.targets) names.push_back(b.path.substr(0, b.path.rfind('\\') + 1) + t);
+        const bool about = stopped.empty() || std::any_of(names.begin(), names.end(), [&](const string& n) { return stopped.contains(normalPath(n)); });
+        Naming naming = about && folders.ownedBy(b.path, test) ? Naming::Exact : Naming::No;
         for (size_t i = 0; i < names.size() && naming != Naming::Exact; i++) {
             Naming n = namesFile(detail, names[i]);
             if (n != Naming::Loose || (!folders.ofAnother(b.path, test) && !folders.elsewhere(baseName(normalPath(names[i])), blocked))) naming = std::max(naming, n);
         }
-        if (naming == Naming::No) continue;
+        if (naming == Naming::No || (!about && naming == Naming::Loose)) continue;
         if (naming == Naming::Loose && !homes.empty() && !homes.contains(normalPath(b.path.substr(0, b.path.rfind('\\'))))) continue;
         Tie t{&b, naming == Naming::Loose};
         auto worth = [](const Tie& x) { return x.rename->sure + !x.loose * 2; };
@@ -266,6 +287,19 @@ std::vector<string> stayedFiles(const Run& run, const std::set<string>& shortLiv
 
 }   // namespace
 
+void spellNames(Run& run) {
+    std::map<string, string> names;   // escaped, as they are
+    for (const string& path : run.heldPaths)
+        for (size_t from = 0, to; from < path.size(); from = to + 1) {
+            to = std::min(path.find('\\', from), path.size());
+            string name = path.substr(from, to - from), escaped = pythonEscaped(name);
+            if (escaped != name) names[escaped] = name;
+        }
+    for (TestResult& t : run.results.tests)
+        for (const auto& [escaped, name] : names)
+            for (size_t at = 0; (at = t.detail.find(escaped, at)) != string::npos; at += name.size()) t.detail.replace(at, escaped.size(), name);
+}
+
 int Verdict::exitCode() const {
     if (!findings.empty()) return 1;
     return stable == 0 || !notTested.empty() || !unfinished.empty() ? 2 : 0;
@@ -312,6 +346,7 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
         for (const Run* r : runs) {
             maps.push_back(byName(r->results));
             if (r->results.format == "unittest") addClassFailures(maps.back(), stable);
+            if (r->results.format == "tap") addHookFailures(maps.back(), stable);
             folders.emplace_back(*r);
             blocked.push_back(blockedRenames(before, r->record));
             // A lost notice may be the missing rename.
@@ -360,7 +395,8 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                         tied.insert(b->path);
                     }
                     if (all) {
-                        c.hint = best.line;
+                        Evidence last = findEvidence(sample->detail, sampleRun->heldPaths, sources, shortName(sample->own.empty() ? name : sample->own));
+                        c.hint = last ? last.line : best.line;   // from the same run as the rename
                         c.evidence = {};
                         v.findings.push_back(c);
                         continue;

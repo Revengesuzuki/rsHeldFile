@@ -13,4 +13,6 @@ size_t indentOf(std::string_view line);
 // Forward slashes become backslashes, doubled backslashes become one, ASCII is lowered.
 // Test output prints the same path in all of these ways.
 std::string normalPath(std::string_view s);
+// "\\xe9" for "é" and so on, as Python writes letters that its output cannot show
+std::string pythonEscaped(std::string_view utf8);
 std::string baseName(std::string_view path);

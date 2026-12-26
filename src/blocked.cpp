@@ -60,6 +60,22 @@ std::map<string, Fate> fates(const Record& r) {
     return out;
 }
 
+// The path without the temp folder, which every run has under another name
+string inRun(const Record& r, const string& path) {
+    string p = normalPath(path), temp = normalPath(r.temp);
+    return !temp.empty() && p.starts_with(temp + '\\') ? p.substr(temp.size()) : p;
+}
+
+// Files and folders that this run made and never renamed
+std::set<string> keptNames(const Record& r) {
+    std::set<string> kept;
+    for (const FileEvent& e : r.events)
+        if (e.kind == FileEvent::Added) kept.insert(inRun(r, e.path));
+    for (const FileEvent& e : r.events)
+        if (e.kind == FileEvent::Renamed) kept.erase(inRun(r, e.path));
+    return kept;
+}
+
 }   // namespace
 
 string nameShape(string_view name) {
@@ -131,7 +147,11 @@ std::vector<BlockedRename> blockedRenames(const std::vector<const Record*>& plai
     std::vector<BlockedRename> out;
     if (plain.empty()) return out;
     std::vector<std::map<string, Fate>> before;
-    for (const Record* r : plain) before.push_back(fates(*r));
+    std::vector<std::set<string>> kept;
+    for (const Record* r : plain) {
+        before.push_back(fates(*r));
+        kept.push_back(keptNames(*r));
+    }
     std::map<string, size_t> last = lastRenames(held), lastInFolder;
     for (auto& [path, i] : last) {
         size_t& at = lastInFolder[folderOf(path) + '\\' + nameShape(baseName(path))];
@@ -147,6 +167,8 @@ std::vector<BlockedRename> blockedRenames(const std::vector<const Record*>& plai
         auto later = lastInFolder.find(folderOf(path) + '\\' + shape);
         if (renamedLater(held.events, last, i, path) || (later != lastInFolder.end() && later->second > i)) continue;
         if (!seen.insert(path).second) continue;
+        // Tests that differ in a number share a shape, but not every one of them renames its file.
+        if (string own = inRun(held, e.path); std::all_of(kept.begin(), kept.end(), [&](auto& run) { return run.contains(own); })) continue;
 
         std::set<string> shapes, names;
         BlockedRename b{e.path, {}, false, true, {}, 0, {}, {}};

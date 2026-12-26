@@ -290,6 +290,13 @@ bool originFromChain(Evidence& e, const std::vector<string>& lines, size_t at, S
 
 // pytest prints one "file.py:12: ..." line per frame, the deepest last.
 bool originFromPython(Evidence& e, const std::vector<string>& lines, size_t at, Sources& sources) {
+    // The message at the top of a JUnit failure is that of the last error with this text.
+    if (!lines[at].starts_with("E "))
+        for (size_t i = lines.size(); i-- > at + 1;)
+            if (lines[i].starts_with("E ") && trim(string_view(lines[i]).substr(1)) == trim(lines[at])) {
+                at = i;
+                break;
+            }
     size_t from = 0;
     auto frames = tracebackAbove(lines, at, from);
     auto whose = [&](const Place& p) {
@@ -307,7 +314,8 @@ bool originFromPython(Evidence& e, const std::vector<string>& lines, size_t at, 
     if (frames.empty() && originFromChain(e, lines, at, sources)) return true;
     bool onlyLibrary = !frames.empty();
 
-    std::vector<Place> deepest;
+    std::vector<Place> deepest, earlier;   // of the traceback that this line is in, and of the first one
+    bool earlierLibrary = false;
     for (size_t i = 0; i < lines.size(); i++) {
         if (lines[i].empty() || lines[i][0] == ' ' || lines[i][0] == '>' || lines[i].starts_with("E ")) continue;
         auto p = placeIn(lines[i], {".py"});
@@ -315,9 +323,14 @@ bool originFromPython(Evidence& e, const std::vector<string>& lines, size_t at, 
         if (!standardLibrary(p->path)) deepest.push_back(*p);
         else if (contains(lines[i], ".py:" + std::to_string(p->line) + ": in ")) onlyLibrary = true;
         if (contains(lines[i], "Error") || contains(lines[i], "Exception")) {   // end of this traceback
-            if (!deepest.empty()) break;
+            if (deepest.empty()) continue;
+            if (i >= at) break;
+            if (earlier.empty()) earlier = deepest, earlierLibrary = onlyLibrary;
+            deepest.clear();
+            onlyLibrary = !frames.empty();
         }
     }
+    if (deepest.empty()) deepest = earlier, onlyLibrary = onlyLibrary || earlierLibrary;
     if (madeUp(deepest, sources)) {
         e = {};
         return true;
@@ -670,6 +683,21 @@ bool Sources::leavesFilesAlone(const string& name) {
     return found;
 }
 
+// Does pytest show this line only because the program printed it? Then the traceback leads to the
+// test's assertion and not to the call: a line of a compared text, or of the captured output.
+bool printedText(const std::vector<string>& lines, size_t at) {
+    size_t from = 0;
+    if (!tracebackAbove(lines, at, from).empty()) return false;
+    for (size_t i = 0; i < at; i++)
+        if (lines[i].starts_with("---") && (contains(lines[i], " Captured std") || contains(lines[i], " Captured log "))) return true;
+    const bool marked = lines[at].starts_with("E ");
+    size_t head = at;
+    while (head > 0 && !trim(lines[head - 1]).empty() && lines[head - 1].starts_with("E ") == marked) head--;
+    if (!marked && head > 0) return false;   // without the mark it is the message at the top of a JUnit failure
+    string_view text = trim(string_view(lines[head]).substr(marked));
+    return text.starts_with("AssertionError") || text.starts_with("assert ");
+}
+
 Evidence findEvidence(string_view detail, const std::vector<string>& held, Sources& sources, const string& test) {
     std::vector<string> lines = splitLines(detail);
     Evidence best, object;
@@ -682,6 +710,12 @@ Evidence findEvidence(string_view detail, const std::vector<string>& held, Sourc
         if (!e) continue;
         findOrigin(e, lines, i, sources);
         if (!e) continue;
+        if (contains(e.where, ".py:") && printedText(lines, i)) {
+            bool own = !test.empty() && (sources.testRenames(test) || sources.testDeletes(test));
+            e.origin = own ? Origin::Test : Origin::Unknown;
+            e.operation = operationIn(lines[i]);
+            if (!own) e.where.clear();
+        }
         if (size_t at = e.line.find("Error("); at != string::npos && isdigit((unsigned char)e.line.c_str()[at + 6])) {
             // Python's "PermissionError(13, '...')" is an object that an assertion shows, not the call that failed
             bool own = !test.empty() && (sources.testRenames(test) || sources.testDeletes(test));
