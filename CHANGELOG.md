@@ -2,6 +2,19 @@
 
 Dates are the release dates. Every version runs on 64-bit Windows only.
 
+## 0.6.1 (26 December 2026)
+
+### Fixed
+
+- Python: a test that puts its own function in the place of `os.replace` and calls the real one was blamed for the project's call.
+- Python: a traceback that pytest quotes from a child process is read.
+- Python: source lines in a traceback are no longer taken for messages, and errors that a test raises itself are left out.
+- Python: an error whose traceback `assertRaises` cut off now shows its operation.
+- A temp folder that the program could not delete, and did not say so, counts if the test's output names it.
+- When a test's cleanup trips over a temp file that the program failed to rename, the report shows that rename.
+- A file name without a folder is not tied to a rename in the folder of another test.
+- Rust: error 32 without a file name does not count if a test in that file opens files with `share_mode(0)`.
+
 ## 0.6.0 (26 December 2026)
 
 ### Added
