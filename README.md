@@ -72,6 +72,7 @@ Put the test command after `--`. The tool recognises the output of these runners
 |---|---|
 | Go | `go test -v` or `go test -json` |
 | pytest | `pytest -rA` or `pytest -v` |
+| unittest | `python -m unittest -v` |
 | Node and Mocha | `node --test --test-reporter=tap`, `mocha --reporter tap` |
 | Cargo | `cargo test` |
 | anything that writes JUnit XML | add `--junit results.xml` |
@@ -109,10 +110,13 @@ Tests that changed for another reason, or for one the output does not show, are 
 | 0.1.0 | 20 projects drawn at random from package lists, on Windows | 124 in 7 projects | none |
 | 0.5.0 | 10 projects that save files by renaming, on Windows: 7 Rust, 2 Go, 1 Python | 287 in all 10 | none |
 | 0.5.0 | 31 Rust crates that replace files, under Wine | 564 in 21 crates | none |
+| 0.5.0 | 16 other projects that save files by renaming, under Wine: 5 Python, 4 Go, 4 Node, 3 Rust | 552 in 8 projects | 148 in 2 projects |
 
-Every failure in the table was compared with the source. In the last two rows a build close to 0.5.0 made the runs, and 0.5.0 computed the result from their saved output. The 20 projects of the first row have not been run again.
+Every failure in the table was compared with the source. The 148 false alarms had two causes: helpers in Go tests that delete files, and `unittest` cleaning up after a test. 0.6.0 reports none of them any more. In one of the 16 projects 0.5.0 misread the output of `unittest` and found nothing where 0.6.0 finds 44 failures.
 
-Only the first row was drawn at random. The other projects were picked because they rename files, so their numbers say nothing about projects in general. Wine also has no POSIX rename, and Rust programs fail there more often than on Windows. [PLAN.md](PLAN.md) has the details, and the false alarms of versions 0.2.0 to 0.4.0 that were found and fixed on the way.
+In the second and third row a build close to 0.5.0 made the runs, and 0.5.0 computed the result from their saved output. The 20 projects of the first row have not been run again.
+
+Only the first row was drawn at random from all projects. The others were picked because they rename files, so their numbers say nothing about projects in general. Wine also has no POSIX rename, and Rust programs fail there more often than on Windows. [PLAN.md](PLAN.md) has the details, and the false alarms of versions 0.2.0 to 0.4.0 that were found and fixed on the way.
 
 ## Before you trust it
 
@@ -121,8 +125,9 @@ Only the first row was drawn at random. The other projects were picked because t
 - After three similar file names in quick succession the tool lets the next ones pass, so that a program that retries with new names can succeed. The report counts them as "let through".
 - A program can be faster than the tool. The report counts files that were gone too soon as "missed".
 - When a program hides the error of a delete, the tool finds out only if the test's output names the file that stayed. It never finds out about a hidden move into another folder. Such tests are listed under "Changed, cause not shown".
-- Node, Cargo and most JUnit XML files do not say which folder a test uses. A hidden rename is tied to such a test only if its error message contains the path. With Mocha, printing the path in the test is enough.
+- `unittest`, Node, Cargo and most JUnit XML files do not say which folder a test uses. A hidden rename is tied to such a test only if its error message contains the path. With Mocha, printing the path in the test is enough.
 - If a helper in your tests renames or deletes files, a failure can land in the wrong list.
+- Failures can come and go between runs. In three projects a longer `--hold` hardly changed that.
 - Tests run up to seven times. Whatever they do outside their temp folder happens seven times too.
 
 The tool opens files for reading only. It creates one temp folder and removes it at the end.

@@ -2,7 +2,12 @@
 
 Dates are the release dates. Every version runs on 64-bit Windows only.
 
-## 0.6.0 (unreleased)
+## 0.6.0 (26 December 2026)
+
+### Added
+
+- The output of `python -m unittest -v` is read. Before, the tool compared the command as a whole, or took a few lines for Cargo's output and said that nothing was wrong.
+- Python's own tracebacks show whose call failed, not only those of pytest.
 
 ### Changed
 
@@ -15,7 +20,10 @@ Dates are the release dates. Every version runs on 64-bit Windows only.
 
 - Go: a helper of the tests that deletes files was taken for the project.
 - Go: `replace a b` in an error is a rename, not an open or a delete.
-- Node: an assertion that quotes a file error was taken for the place of the call.
+- Python: a temp folder that `unittest` removes after a test was taken for the project's call.
+- Renames that a failed test shows itself were listed a second time as renames without a test.
+- When the last plain run stopped early, changed tests without a result were listed as "Still fails without a holder". They keep their place, and the report counts them.
+- Node and pytest: an assertion that quotes a file error was taken for the place of the call.
 
 ## 0.5.0 (25 December 2026)
 
