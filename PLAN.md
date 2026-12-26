@@ -369,6 +369,24 @@ Still missed:
 
 In the two others a test ran into the limit of 120 seconds in the `-v` run only, so the runs were different. There the tool has as many results as the output has result lines, 81 and 433. A test that was running when the process died is listed without a result, in both formats. All five `unittest` projects match the line `Ran N tests`, except where a whole class failed in its setup, which counts as one there.
 
+## Fifteen more projects, written down before the measurement, 26 December 2026
+
+Version 0.6.1 under Wine. All projects so far were picked because they rename files. Four of these never do. They only delete, which is the other call that a held file breaks.
+
+| Pool | Kept if, outside its tests, it calls | Projects | Run with |
+|---|---|---|---|
+| The 15000 most downloaded PyPI packages, tests with functions called `test_` | `os.rename`, `os.replace` or `shutil.move` | 3 | `pytest -rA`, `pytest -v` and JUnit XML |
+| The same list | `os.remove`, `os.unlink`, `.unlink()` or `shutil.rmtree`, and none of the three above | 2 | `pytest -rA` and JUnit XML |
+| The same list, tests with `TestCase` and without `import pytest` | `os.rename`, `os.replace` or `shutil.move` | 2 | `unittest -v` |
+| All GitHub projects in the awesome-go list | `os.Rename` | 2 | `go test -v` and `go test -json` |
+| The same list | `os.Remove` or `os.RemoveAll`, and no `os.Rename` | 1 | `go test -v` |
+| npm packages with the keywords used before, with Mocha or `node --test` | `rename` or `renameSync` of `fs` | 2 | TAP |
+| The same list | `unlink`, `rm`, `rmdir` or their `Sync` forms, and no `rename` | 1 | TAP |
+| 4259 crates from the lists used before | `fs::rename`, `persist` or `MoveFileEx` | 2 | `cargo test` |
+
+- The seed is 20261228. Every name in the notes of the earlier tests is left out.
+- The other rules and the three counts are those of the thirteen projects above.
+
 ## Next
 
 1. Until 20 January: look for tests that 0.6.1 misses or blames wrongly in projects that none of the tests used. Check on Windows whether files in new folders are seen in the plain runs, together with the next Windows run that is needed anyway.
