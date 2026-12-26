@@ -103,6 +103,24 @@ int wmain(int argc, wchar_t** argv) {
         result("fresh folders", moved != 50, "", L"", L"", "");
         return moved != 50;
     }
+    if (mode == L"swapped") {   // moves a folder away, deletes it, and goes on with new folders next to it
+        CreateDirectoryW((temp + L"base").c_str(), nullptr);
+        CreateDirectoryW((temp + L"base\\one").c_str(), nullptr);
+        CreateDirectoryW((temp + L"base\\one\\data").c_str(), nullptr);
+        move(temp + L"base\\one\\data", temp + L"base\\one\\data.old");
+        RemoveDirectoryW((temp + L"base\\one\\data.old").c_str());
+        int moved = 0;
+        for (int i = 0; i < 20; i++) {
+            wstring dir = temp + L"base\\next" + std::to_wstring(i);
+            CreateDirectoryW(dir.c_str(), nullptr);
+            put(dir + L"\\one.tmp");
+            moved += move(dir + L"\\one.tmp", dir + L"\\one.txt") == 0;
+            DeleteFileW((dir + L"\\one.txt").c_str());
+            RemoveDirectoryW(dir.c_str());
+        }
+        result("folders after a swap", moved != 20, "", L"", L"", "");
+        return moved != 20;
+    }
     if (mode == L"elsewhere") {   // sample elsewhere <folder>
         wstring a = argv[2] + wstring(L"\\e.tmp"), b = argv[2] + wstring(L"\\e.txt");
         DeleteFileW(a.c_str());   // left over from an earlier run

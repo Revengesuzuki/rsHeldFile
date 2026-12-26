@@ -281,7 +281,8 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(a.has("(the test process crashed)"));
     CHECK(count(section(a.text, "Did not finish"), "  after") == 1);
 
-    a = call(L"run --holder strict --junit out.xml " + in, sample + L" junit out.xml");
+    a = call(L"run --holder strict --junit out.xml --keep \"" + (work / L"xml").wstring() + L"\" " + in, sample + L" junit out.xml");
+    CHECK(fs::exists(work / L"xml" / L"1-plain-results.xml") && fs::exists(work / L"xml" / L"3-strict-results.xml"));
     CHECK(a.code == 1);
     CHECK(count(section(a.text, "FAILS ONLY WHILE A FILE IS HELD"), "  S.save") == 1);
 
@@ -343,13 +344,18 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(fs::exists(work / L"logs" / L"1-plain-output.txt"));
 
     // files in folders that are a moment old are seen in the plain runs too
-    call(L"run --runs 1 --holder shared --keep \"" + (work / L"fresh").wstring() + L"\" " + in, sample + L" folders");
-    std::ifstream events(work / L"fresh" / L"1-plain-events.txt", std::ios::binary);
-    std::stringstream all;
-    all << events.rdbuf();
-    int made = count(all.str(), "\tadded\t"), moved = count(all.str(), "\trenamed\t");
-    printf("in 50 new folders: %d files added, %d renamed\n", made, moved);
-    CHECK(made == 50 && moved == 50);   // not under Wine, which notices new folders late
+    auto notices = [&](const std::wstring& mode, int expected) {
+        fs::path logs = work / (L"logs-" + mode);
+        call(L"run --runs 1 --holder shared --keep \"" + logs.wstring() + L"\" " + in, sample + L" " + mode);
+        std::ifstream events(logs / L"1-plain-events.txt", std::ios::binary);
+        std::stringstream all;
+        all << events.rdbuf();
+        int made = count(all.str(), "\tadded\t"), moved = count(all.str(), "\trenamed\t");
+        printf("%ls: %d files added, %d renamed\n", mode.c_str(), made, moved);
+        CHECK(made == expected && moved == expected);
+    };
+    notices(L"folders", 50);
+    notices(L"swapped", 20);   // not under Wine, which loses new folders once a renamed one is deleted
 
     languages();
 
