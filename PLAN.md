@@ -423,9 +423,11 @@ Still missed:
 - One `unittest` test and one Rust test in which the program hides that it could not delete a file. In the first the cleanup shows the file, but the test's own cleanup would have failed on it as well. In the second the output names no file.
 - The 6 Node tests above are not counted, only listed.
 
+Files in new folders: the Windows tests make 50 folders with a folder in each, and write and rename a file there at once. The plain run saw all 50 files and all 50 renames, on Windows Server 2025 and under Wine. So young folders alone do not explain the six findings above that name a wrong file. Their cause is open again.
+
 A failure can also spread. When a rename or a cleanup fails, tests that share the folder find files they do not expect. 17 such tests in three projects are under "Changed, cause not shown".
 
 ## Next
 
-1. Until 20 January: look for tests that 0.6.2 misses or blames wrongly in projects that none of the tests used.
+1. Until 20 January: look for tests that 0.6.2 misses or blames wrongly in projects that none of the tests used. Find out why the project with the six wrong file names shows renames that its tests only imitate.
 2. From 21 January: audits and fixes only. If the comparison or the holder changes before 23 January, repeat a short Windows run.
