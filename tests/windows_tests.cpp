@@ -342,6 +342,15 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(fs::exists(outside / L"keep.txt"));
     CHECK(fs::exists(work / L"logs" / L"1-plain-output.txt"));
 
+    // files in folders that are a moment old are seen in the plain runs too
+    call(L"run --runs 1 --holder shared --keep \"" + (work / L"fresh").wstring() + L"\" " + in, sample + L" folders");
+    std::ifstream events(work / L"fresh" / L"1-plain-events.txt", std::ios::binary);
+    std::stringstream all;
+    all << events.rdbuf();
+    int made = count(all.str(), "\tadded\t"), moved = count(all.str(), "\trenamed\t");
+    printf("in 50 new folders: %d files added, %d renamed\n", made, moved);
+    CHECK(made == 50 && moved == 50);   // not under Wine, which notices new folders late
+
     languages();
 
     // nothing of ours stays behind

@@ -420,6 +420,33 @@ E                   PermissionError: [WinError 32] The process cannot access the
 C:\Python312\Lib\tempfile.py:911: PermissionError
 )", held, src);
     CHECK(e && e.origin == Origin::Test);
+    // pytest prints the arguments of a standard library function under the traceback of a test's own cleanup
+    const string cleanup = R"(>                   os.unlink(fullname)
+E                   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'D:\\t\\pytest-0\\test_set0\\.env'
+
+C:\Python312\Lib\shutil.py:625: PermissionError
+
+During handling of the above exception, another exception occurred:
+
+>       with tempfile.TemporaryDirectory() as base:
+
+tests\test_set.py:185: 
+_ _ _
+C:\Python312\Lib\tempfile.py:952: in __exit__
+    self.cleanup()
+
+path = 'D:\\t\\pytest-0\\test_set0\\.env'
+exc = PermissionError(13, 'The process cannot access the file because it is being used by another process')
+
+>                   _os.unlink(path)
+E                   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'D:\\t\\pytest-0\\test_set0\\.env'
+
+C:\Python312\Lib\tempfile.py:911: PermissionError
+)";
+    e = findEvidence(cleanup, held, src);
+    CHECK(e.origin == Origin::Test && e.operation == "delete" && !e.countsAsFinding());
+    // with nothing but the object, it still counts
+    CHECK(findEvidence("exc = PermissionError(13, 'The process cannot access the file because it is being used by another process', 'D:\\t\\pytest-0\\test_set0\\.env')\n", held, src).countsAsFinding());
     // Python's own traceback, as in JUnit XML from unittest or in what a child process printed
     auto native = [&](const string& file, const string& code) {
         return findEvidence("Traceback (most recent call last):\n  File \"D:\\w\\p\\tests\\test_set.py\", line 9, in test_set\n    save(p)\n  File \"" + file + "\", line 215, in save\n    " + code +
@@ -512,6 +539,29 @@ C:\Python312\Lib\tempfile.py:911: PermissionError
     // no stack: a delete proves nothing, a rename does
     e = findEvidence("  Error: EBUSY: resource busy or locked, unlink 'D:\\w\\test.db'\n", held, src);
     CHECK(e && !e.countsAsFinding());
+    // the test's afterEach deletes its folder; the stack ends inside Node, and the code stands on a line of its own
+    e = findEvidence(R"(  type: 'test'
+  failureType: 'hookFailed'
+  error: "EBUSY: resource busy or locked, unlink 'D:\\w\\test.db'"
+  code: 'EBUSY'
+  stack: |-
+    unlinkSync (node:fs:1948:11)
+    rimrafSync (node:internal/fs/rimraf:196:7)
+)", held, src);
+    CHECK(e.operation == "delete" && e.origin == Origin::Test);
+    // Node's promises give no place. If no test file deletes anything, the project did.
+    auto promise = [&](const char* body) {
+        std::filesystem::path js = std::filesystem::temp_directory_path() / "rsheldfile-unit-js";
+        std::filesystem::create_directories(js / "test");
+        std::ofstream(js / "test" / "a.js") << body;
+        std::ofstream(js / "index.js") << "await fs.promises.unlink(p);\n";
+        Sources files(js.string());
+        bool counts = findEvidence("  Error: EBUSY: resource busy or locked, unlink 'D:\\w\\test.db'\n", held, files).countsAsFinding();
+        std::filesystem::remove_all(js);
+        return counts;
+    };
+    CHECK(promise("it('rmfr', async () => { await dir.rmfr(p); });\n"));
+    CHECK(!promise("after(() => fs.rmSync(d, { recursive: true }));\n") && !promise("const { rm } = require('fs/promises');\nawait rm(d);\n") && !promise("const rimraf = require('rimraf');\n"));
     e = findEvidence("  Error: EBUSY: resource busy or locked, rename 'D:\\w\\test.db' -> 'D:\\w\\old.db'\n", held, src);
     CHECK(e.countsAsFinding());
     std::filesystem::remove_all(dir);
@@ -575,6 +625,15 @@ static void comparing() {
     plain = {run("", {{"a", P, ""}, {"b", P, ""}})};
     v = compare(plain, {run("strict", {{"a", P, ""}}), run("strict", {{"a", P, ""}, {"b", Status::Started, ""}})}, src);
     CHECK(v.unfinished.size() == 1 && v.unfinished[0].test == "b" && v.exitCode() == 2);
+
+    // but a test that the last plain run does not know either has a name that changes from run to run
+    Verdict names = v;
+    confirm(names, run("", {{"a", P, ""}, {"c", P, ""}}));
+    CHECK(names.unfinished.empty() && names.renamed == 1 && names.exitCode() == 0);
+    CHECK(contains(report({}, plain, names), "1 test was left out, because its name changes from run to run.\n"));
+    names = v;
+    confirm(names, run("", {{"a", P, ""}}));   // that run stopped early as well
+    CHECK(names.unfinished.size() == 1 && names.renamed == 0);
 
     // a crash that names a held file is a finding, whichever test was running
     Run c1 = run("strict", {{"a", P, ""}}), c2 = run("strict", {{"b", P, ""}});
@@ -769,10 +828,42 @@ static void hidden() {
     v = trips("db.json.tmp-5");
     CHECK(v.findings.size() == 1 && !v.findings[0].moved.empty() && v.testOwn.empty());
     CHECK(trips("db.json").testOwn.size() == 1);
+    // Some files of this kind stay in the plain runs too. Then the test must also have failed by itself.
+    auto stays = [&](const string& text, int more) {
+        std::vector<Run> some = plain;
+        some[0].record.events.push_back({E::Added, 20, "C:\\t\\1\\one\\db.json.tmp-6", {}});
+        std::vector<string> dirs = {"one"};
+        for (int i = 0; i < more; i++) dirs.push_back("more" + std::to_string(i));
+        Run r = run("strict", {{"a", F, text + "\nTraceback (most recent call last):\n  File \"D:\\w\\tests\\test_cli.py\", line 9, in tearDown\n    shutil.rmtree(d)\nPermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\\\t\\\\3\\\\one\\\\db.json.tmp-5'\n"}, {"b", P, ""}}, dirs);
+        r.heldPaths.push_back("C:\\t\\3\\one\\db.json.tmp-5");
+        Verdict now = compare(some, {r}, src);
+        return now.findings.size() == 1 && !now.findings[0].moved.empty() && now.testOwn.empty();
+    };
+    const string exits = "Traceback (most recent call last):\n  File \"D:\\w\\tests\\test_cli.py\", line 5, in test_a\n    main(['x'])\nSystemExit: 1\n";
+    CHECK(stays(exits, 1));
+    CHECK(!stays(exits, 0));   // only the file that always stays
+    CHECK(!stays("", 1));
+    CHECK(!stays(exits + "\nDuring handling of the above exception, another exception occurred:\n", 1));
     // the output gives a bare name, but the only such file lies in the folder of another test
     std::vector<TestResult> bare = {{"a", P, ""}, {"b", P, ""}, {"pkg TestSave/web", F, "missing db.json"}, {"pkg TestLoad", P, ""}};
     CHECK(compare(plain, {run("shared", bare, {"x9\\001"})}, src).findings.size() == 1);
     CHECK(compare(plain, {run("shared", bare, {"TestLoad77\\001"})}, src).findings.empty());
+    // the output names db.json, but also a held temp file that is in another folder than the blocked rename
+    auto twoNames = [&](const char* text) {
+        std::vector<Run> was = {run("", {{"a", P, ""}, {"b", P, ""}}, {"one"})};
+        was[0].record.events.push_back({E::Added, 30, "C:\\t\\1\\two\\.db.json.a1b2c3.tmp", {}});
+        was[0].record.events.push_back({E::Removed, 31, "C:\\t\\1\\two\\.db.json.a1b2c3.tmp", {}});
+        Run r = run("strict", {{"a", F, text}, {"b", P, ""}}, {"one"});
+        r.record.allowDelete = false;
+        r.record.events.push_back({E::Added, 30, "C:\\t\\3\\two\\.db.json.k3x9q2.tmp", {}});
+        r.record.holds.push_back({"C:\\t\\3\\two\\.db.json.k3x9q2.tmp", 30, 230});
+        r.heldPaths.push_back("C:\\t\\3\\two\\.db.json.k3x9q2.tmp");
+        return compare(was, {r}, src);
+    };
+    v = twoNames("left: [\"db.json\"]");
+    CHECK(v.findings.size() == 1 && !v.findings[0].moved.empty());
+    v = twoNames("left: [\".db.json.k3x9q2.tmp\", \"db.json\"]");
+    CHECK(v.findings.size() == 1 && v.findings[0].left && v.findings[0].moved.empty());
     // pytest cuts long names, so several tests share one. The output shows which folder is this test's.
     std::vector<Run> cuts = {run("", {{"t.py::test_set_options_with_a_long_name_1", P, ""}, {"t.py::test_set_options_with_a_long_name_2", P, ""}}, {"one"})};
     auto shares = [&](const char* text) {
@@ -858,26 +949,34 @@ static void hidden() {
     CHECK(rust("#[test]\nfn b() {\n    let f = OpenOptions::new().read(true).share_mode(7).open(&p);\n}", {}).findings.size() == 1);
 
     // the program hides that it could not delete its temp file, and the test finds the file
-    auto left = [&](const char* holder, const char* text, bool stays, const char* body) {
+    auto left = [&](const char* holder, const char* text, bool stays, const char* body, string was = ".state-3511", string is = ".state-97", size_t listed = 0) {
         std::ofstream(dir / "src" / "left_test.go") << "package a\n\nfunc TestLeft(t *testing.T) {\n" << body << "\tSave(p)\n}\n";
         Run before = run("", {{"pkg TestLeft", P, ""}}, {}), now = run(holder, {{"pkg TestLeft", F, text}}, {});
-        before.record.events = {{E::Added, 5, "C:\\t\\1\\x\\.state-3511", {}}};
-        if (!stays) before.record.events.push_back({E::Removed, 6, "C:\\t\\1\\x\\.state-3511", {}});
-        now.record.events = {{E::Added, 5, "C:\\t\\3\\x\\.state-97", {}}, {E::Removed, 300, "C:\\t\\3\\x\\.state-97", {}}};
-        now.record.holds = {{"C:\\t\\3\\x\\.state-97", 5, 205}};
-        now.heldPaths = {"C:\\t\\3\\x\\.state-97"};
+        before.record.events = {{E::Added, 5, "C:\\t\\1\\x\\" + was, {}}};
+        if (!stays) before.record.events.push_back({E::Removed, 6, "C:\\t\\1\\x\\" + was, {}});
+        now.record.events = {{E::Added, 5, "C:\\t\\3\\x\\" + is, {}}, {E::Removed, 300, "C:\\t\\3\\x\\" + is, {}}, {E::Removed, 301, "C:\\t\\3\\x", {}, true}};
+        if (contains(is, "again")) now.record.events.pop_back();   // the program tried again and that worked
+        now.record.holds = {{"C:\\t\\3\\x\\" + is, 5, 205}};
+        now.heldPaths = {"C:\\t\\3\\x\\" + is};
         now.held = 1;
         now.record.allowDelete = now.holder == "shared";
         Sources fresh(dir.string());
         Verdict r = compare({before}, {now}, fresh);
-        CHECK(r.findings.empty() || contains(report({}, {before}, r), "a delete did not happen, strict holder\n    held file  C:\\t\\3\\x\\.state-97\n"));
+        CHECK(r.findings.empty() || contains(report({}, {before}, r), "a delete did not happen, strict holder\n    held file  C:\\t\\3\\x\\" + is + "\n"));
+        CHECK(r.stayed.size() == listed);
+        if (listed) CHECK(contains(report({}, {before}, r), "Temp files that stayed while they were held (1)\n") && contains(report({}, {before}, r), "\n  C:\\t\\3\\x\\" + is + ", strict holder\n"));
         return r.findings.size() == 1;
     };
+    CHECK(!left("strict", "temp file leaked", false, "", ".again-3511", ".again-97", 0));
     CHECK(left("strict", "temp file leaked: [- .state-97 - a.json]", false, ""));
     CHECK(!left("shared", "temp file leaked: [- .state-97 - a.json]", false, ""));   // this holder lets it delete
-    CHECK(!left("strict", "temp file leaked", false, "") && !left("strict", "found .state-98", false, ""));
+    // when the output names no file, the report lists it without a test
+    CHECK(!left("strict", "temp file leaked", false, "", ".state-3511", ".state-97", 1) && !left("strict", "found .state-98", false, "", ".state-3511", ".state-97", 1));
     CHECK(!left("strict", "temp file leaked: [- .state-97 - a.json]", true, ""));   // stays in the plain runs too
     CHECK(!left("strict", "temp file leaked: [- .state-97 - a.json]", false, "\tos.Remove(q)\n"));   // the test may have done it
+    // a name that the plain runs use as well is no temp name, and another test may have made the file
+    CHECK(!left("strict", "lists differ: [12345.ext, name] != [12345.ext]", false, "", "12345.ext", "12345.ext"));
+    CHECK(left("strict", "stays: C:\\t\\3\\x\\12345.ext", false, "", "12345.ext", "12345.ext"));
     // the same with a folder that could not be deleted because of a file in it
     auto folder = [&](const char* holder, const char* text, const char* path) {
         std::vector<Run> before(1, run("", {{"t.py::test_left", P, ""}}, {}));
