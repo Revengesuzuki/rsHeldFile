@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <chrono>
 
+#include "text.hpp"
+
 namespace {
 
 // Does a name match a pattern with * and ?
@@ -27,16 +29,6 @@ double sinceCreation(HANDLE h) {
     if (!GetFileInformationByHandle(h, &info)) return -1;
     auto ticks = [](FILETIME f) { return (long long)((unsigned long long)f.dwHighDateTime << 32 | f.dwLowDateTime); };
     return (ticks(now) - ticks(info.ftCreationTime)) / 1e4;
-}
-
-// Caches and build folders of the test runners. The project's own code does not write these.
-bool runnerFile(const std::wstring& path) {
-    size_t build = path.find(L"\\go-build");
-    if (build != std::wstring::npos && build + 9 < path.size() && iswdigit(path[build + 9])) return true;
-    for (const wchar_t* part : {L"\\.git\\", L"\\__pycache__\\", L"\\.pytest_cache\\", L"\\node-compile-cache\\", L"\\rustdoctest", L"\\jest\\haste-map-",
-                                L"\\jest\\jest-transform-cache-", L"\\jest\\perf-cache-"})
-        if (path.find(part) != std::wstring::npos) return true;
-    return false;
 }
 
 }   // namespace

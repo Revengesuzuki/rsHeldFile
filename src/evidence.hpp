@@ -52,6 +52,9 @@ public:
     bool testRenames(const std::string& name) { return testCalls(name, false); }
     bool testDeletes(const std::string& name) { return testCalls(name, true); }
 
+    // Does no Go test in the folder of this test file delete files, and no helper package for tests either?
+    bool goTestsDeleteNothing(std::string_view path);
+
     // Are there Node tests here, and does none of their files delete anything?
     bool nodeTestsDeleteNothing();
 

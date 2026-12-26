@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <set>
 
 #include "text.hpp"
 
@@ -244,6 +245,21 @@ bool madeUp(const std::vector<Place>& frames, Sources& sources) {
 // pytest puts an "E" before each line of a message, also before a traceback in it.
 string unquoted(const string& line) { return line.starts_with("E  ") ? " " + line.substr(1) : line; }
 
+// The output without the margin that Python draws around the tracebacks of an ExceptionGroup:
+// "  | Traceback (most recent call last):", with "  +-+---------------- 1 ----------------" between them
+std::vector<string> outputLines(string_view detail) {
+    std::vector<string> lines = splitLines(detail);
+    if (!contains(detail, "+ Exception Group Traceback (")) return lines;
+    for (string& line : lines) {
+        size_t at = line.find_first_not_of(' ');
+        if (at == string::npos) continue;
+        if (line[at] == '|') line.erase(0, at + 2);
+        else if (line.compare(at, 2, "+-") == 0) line.clear();
+        else if (line.compare(at, 2, "+ ") == 0) line.erase(0, at + 2);
+    }
+    return lines;
+}
+
 // The lines of Python's own traceback that ends in this error: '  File "x.py", line 12, in f', the
 // deepest frame last. "from" is the first of them.
 std::vector<Place> tracebackAbove(const std::vector<string>& lines, size_t at, size_t& from) {
@@ -374,6 +390,13 @@ void findOrigin(Evidence& e, const std::vector<string>& lines, size_t at, Source
         e.origin = Origin::Project;
         return;
     }
+    // A line that a Go program printed itself, say in its log, has no place either.
+    if (e.operation == "delete" && e.where.empty())
+        for (const string& line : lines)
+            if (auto p = placeIn(line, {"_test.go"})) {
+                if (sources.goTestsDeleteNothing(p->path)) e.origin = Origin::Project;
+                return;
+            }
     for (size_t i = at + 1; i-- > 0 && i + 4 > at;)
         if (contains(lines[i], "panicked at") && originFromReport(e, lines[i], sources, {".rs"})) return;
 }
@@ -432,7 +455,7 @@ void addErrorText(const string& code, const string& text) {
 }
 
 string bestHint(string_view detail) {
-    std::vector<string> lines = splitLines(detail);
+    std::vector<string> lines = outputLines(detail);
     for (const string& line : lines)
         if (!errorCode(line).empty()) return string(trim(line));
     string first;
@@ -595,6 +618,23 @@ Origin Sources::goHelper(string_view path, const string& operation, string_view 
     return found;
 }
 
+bool Sources::goTestsDeleteNothing(string_view path) {
+    if (!indexed) index();
+    string wanted = normalPath(path);
+    std::set<string> folders;
+    auto [a, b] = byName.equal_range(baseName(wanted));
+    for (; a != b; ++a)
+        if (string full = normalPath(a->second); full.ends_with(wanted)) folders.insert(full.substr(0, full.rfind('\\') + 1));
+    for (auto& [name, file] : byName) {
+        if (!name.ends_with(".go")) continue;
+        string full = normalPath(file), folder = full.substr(0, full.rfind('\\') + 1), below = folder.substr(std::min(folder.size(), root.size()));
+        if (name.ends_with("_test.go") ? !folders.contains(folder) : !contains(below, "test")) continue;
+        for (const string& line : readLines(file))
+            if (contains(line, "os.Remove")) return false;
+    }
+    return !folders.empty();
+}
+
 bool Sources::nodeTestsDeleteNothing() {
     if (!indexed) index();
     if (nodeAnswer < 0) {
@@ -698,8 +738,18 @@ bool printedText(const std::vector<string>& lines, size_t at) {
     return text.starts_with("AssertionError") || text.starts_with("assert ");
 }
 
+// JUnit XML from unittest starts with the message of the error, and its traceback comes later.
+bool messageOfTraceback(const std::vector<string>& lines, size_t at) {
+    size_t from = 0;
+    string_view text = trim(lines[at]);
+    if (!tracebackAbove(lines, at, from).empty()) return false;
+    for (size_t i = at + 1; i < lines.size(); i++)
+        if (lines[i].size() >= text.size() && trim(lines[i]).ends_with(text) && !tracebackAbove(lines, i, from).empty()) return true;
+    return false;
+}
+
 Evidence findEvidence(string_view detail, const std::vector<string>& held, Sources& sources, const string& test) {
-    std::vector<string> lines = splitLines(detail);
+    std::vector<string> lines = outputLines(detail);
     Evidence best, object;
     size_t frame = string::npos;   // indent of the last 'File "x.py", line 12', which source lines follow
     for (size_t i = 0; i < lines.size(); i++) {
@@ -708,12 +758,13 @@ Evidence findEvidence(string_view detail, const std::vector<string>& held, Sourc
         frame = trim(line).starts_with("File \"") && contains(line, "\", line ") ? indentOf(line) : string::npos;
         Evidence e = evidenceAt(lines, i, held);
         if (!e) continue;
+        if (messageOfTraceback(lines, i)) continue;
         findOrigin(e, lines, i, sources);
         if (!e) continue;
-        if (contains(e.where, ".py:") && printedText(lines, i)) {
+        if ((contains(e.where, ".py:") || (e.where.empty() && e.origin == Origin::Unknown)) && printedText(lines, i)) {
             bool own = !test.empty() && (sources.testRenames(test) || sources.testDeletes(test));
             e.origin = own ? Origin::Test : Origin::Unknown;
-            e.operation = operationIn(lines[i]);
+            if (!e.where.empty()) e.operation = operationIn(lines[i]);   // it was read from the assertion
             if (!own) e.where.clear();
         }
         if (size_t at = e.line.find("Error("); at != string::npos && isdigit((unsigned char)e.line.c_str()[at + 6])) {
@@ -747,7 +798,7 @@ Evidence findEvidence(string_view detail, const std::vector<string>& held, Sourc
 }
 
 bool alsoFailsItself(string_view detail) {
-    std::vector<string> lines = splitLines(detail);
+    std::vector<string> lines = outputLines(detail);
     for (size_t i = 0; i < lines.size(); i++) {
         if (!lines[i].starts_with("Traceback (most recent call last)")) continue;
         size_t end = i + 1;

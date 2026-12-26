@@ -16,3 +16,6 @@ std::string normalPath(std::string_view s);
 // "\\xe9" for "é" and so on, as Python writes letters that its output cannot show
 std::string pythonEscaped(std::string_view utf8);
 std::string baseName(std::string_view path);
+
+// A cache or build file of a test runner, which the project's own code does not write.
+bool runnerFile(std::wstring_view path);

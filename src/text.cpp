@@ -68,3 +68,17 @@ std::string pythonEscaped(std::string_view utf8) {
     }
     return out;
 }
+
+bool runnerFile(std::wstring_view path) {
+    using std::wstring_view;
+    auto digits = [](wstring_view s) { return !s.empty() && s.find_first_not_of(L"0123456789") == wstring_view::npos; };
+    if (size_t at = path.find(L"\\go-build"); at != wstring_view::npos && digits(path.substr(at + 9, 1))) return true;
+    for (wstring_view part : {L"\\.git\\", L"\\__pycache__\\", L"\\.pytest_cache\\", L"\\node-compile-cache\\", L"\\rustdoctest", L"\\jest\\haste-map-",
+                              L"\\jest\\jest-transform-cache-", L"\\jest\\perf-cache-", L"\\node_modules\\.vite"})
+        if (path.find(part) != wstring_view::npos) return true;
+    // Vitest: a temp folder with a random name of 21 letters, in it one folder for each environment
+    size_t file = path.rfind(L'\\'), folder = file == 0 || file == wstring_view::npos ? file : path.rfind(L'\\', file - 1);
+    if (folder == wstring_view::npos || folder < 22 || path[folder - 22] != L'\\' || path.substr(folder - 21, 21).find(L'\\') != wstring_view::npos) return false;
+    wstring_view name = path.substr(file + 1);
+    return (name.starts_with(L".tmp-") && digits(name.substr(5, 13)) && name.substr(18, 1) == L"-") || (name.size() == 40 && name.find_first_not_of(L"0123456789abcdef") == wstring_view::npos);
+}
