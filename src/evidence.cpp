@@ -352,6 +352,15 @@ void findOrigin(Evidence& e, const std::vector<string>& lines, size_t at, Source
         if (contains(lines[i], "Error Trace:") && originFromReport(e, lines[i], sources, {".go"})) return;
     if (originFromPython(e, lines, at, sources)) return;
     if (originFromNode(e, lines, at)) return;
+    if (std::any_of(lines.begin(), lines.end(), [](const string& l) { return trim(l) == "failureType: 'hookFailed'"; })) {   // node --test: afterEach and the like
+        e.origin = Origin::Test;
+        return;
+    }
+    // The promises of node:fs give no stack. A failed delete is the project's if no test file deletes anything.
+    if (e.operation == "delete" && std::any_of(lines.begin(), lines.end(), [](const string& l) { return contains(l, ", unlink '") || contains(l, ", rmdir '") || contains(l, ", rm '"); }) && sources.nodeTestsDeleteNothing()) {
+        e.origin = Origin::Project;
+        return;
+    }
     for (size_t i = at + 1; i-- > 0 && i + 4 > at;)
         if (contains(lines[i], "panicked at") && originFromReport(e, lines[i], sources, {".rs"})) return;
 }
@@ -374,6 +383,14 @@ string operationNear(const std::vector<string>& lines, size_t at) {
 // languages do, so an error there about a file we did not hold is not ours.
 bool unnamedInRust(string_view line, const string& code) {
     return !code.empty() && (contains(line, "Os { code: " + code) || contains(line, "(os error " + code + ")"));
+}
+
+// pytest shows the arguments of a function in a traceback: "exc = PermissionError(13, '...')"
+bool argumentOf(string_view line) {
+    size_t end = 0;
+    while (end < line.size() && isWord(line[end])) end++;
+    size_t value = line.find_first_not_of(' ', end);
+    return end > 0 && value != string_view::npos && value > end && line.substr(value).starts_with("= ") && line.find("Error(") == line.find_first_of("(\"' ", line.find_first_not_of("= ", value)) - 5;
 }
 
 Evidence evidenceAt(const std::vector<string>& lines, size_t at, const std::vector<string>& held) {
@@ -454,6 +471,11 @@ void Sources::index() {
         if (name.ends_with(".go") || name.ends_with(".rs") || name.ends_with(".py")) {
             auto full = it->path().u8string();
             byName.emplace(name, string(full.begin(), full.end()));
+        }
+        for (string_view ext : {".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"}) {
+            auto full = it->path().u8string();
+            string path(full.begin(), full.end());
+            if (name.ends_with(ext) && isTestFile(string_view(path).substr(std::min(path.size(), root.size() + 1)))) nodeTests.push_back(path);
         }
     }
 }
@@ -560,6 +582,17 @@ Origin Sources::goHelper(string_view path, const string& operation, string_view 
     return found;
 }
 
+bool Sources::nodeTestsDeleteNothing() {
+    if (!indexed) index();
+    if (nodeAnswer < 0) {
+        nodeAnswer = !nodeTests.empty();
+        for (const string& path : nodeTests)
+            for (const string& line : readLines(path))
+                if (containsAny(" " + lower(line), {"fs.unlink", "fs.rm", "promises.unlink", "promises.rm", "unlinksync", "rmsync", "rmdirsync", "removesync", "emptydir", "rimraf", "fs-extra", " unlink", " rm(", " rm,", " rm ", " rmdir", "fs/promises", " del("})) nodeAnswer = 0;
+    }
+    return nodeAnswer;
+}
+
 bool Sources::testCalls(const string& name, bool deleting) {
     if (!indexed) index();
     auto [known, fresh] = calls.try_emplace((deleting ? "delete " : "rename ") + name);
@@ -639,7 +672,7 @@ bool Sources::leavesFilesAlone(const string& name) {
 
 Evidence findEvidence(string_view detail, const std::vector<string>& held, Sources& sources, const string& test) {
     std::vector<string> lines = splitLines(detail);
-    Evidence best;
+    Evidence best, object;
     size_t frame = string::npos;   // indent of the last 'File "x.py", line 12', which source lines follow
     for (size_t i = 0; i < lines.size(); i++) {
         string line = unquoted(lines[i]);
@@ -654,8 +687,14 @@ Evidence findEvidence(string_view detail, const std::vector<string>& held, Sourc
             bool own = !test.empty() && (sources.testRenames(test) || sources.testDeletes(test));
             e.origin = own ? Origin::Test : Origin::Unknown;
             if (!own) e.where.clear();
+            if (argumentOf(e.line)) {   // the error it shows may stand further up or down
+                if (!object) object = e;
+                continue;
+            }
         }
         if (e.origin == Origin::Unknown && e.heldPath.empty() && e.where.empty() && e.line.starts_with("Error: ") && sources.leavesFilesAlone(test)) e.origin = Origin::Project;
+        // "code: 'EBUSY'" under the line that says what was called
+        if (best && best.operation != "file access" && e.operation == "file access" && e.where.empty() && e.heldPath == best.heldPath && e.code == best.code) continue;
         // 32 and 33 always mean that someone else has the file. 5 can mean many things, so it
         // is kept only for a project call, and compare() looks for the blocked rename.
         if (e.heldPath.empty() && e.code != "32" && e.code != "33" && (e.code != "5" || e.origin != Origin::Project)) continue;
@@ -670,7 +709,22 @@ Evidence findEvidence(string_view detail, const std::vector<string>& held, Sourc
         bool named = !e.heldPath.empty() && best.heldPath.empty();
         if (!best || named || (best.origin == Origin::Unknown && e.origin == Origin::Test)) best = e;
     }
-    return best;
+    return best ? best : object;
+}
+
+bool alsoFailsItself(string_view detail) {
+    std::vector<string> lines = splitLines(detail);
+    for (size_t i = 0; i < lines.size(); i++) {
+        if (!lines[i].starts_with("Traceback (most recent call last)")) continue;
+        size_t end = i + 1;
+        while (end < lines.size() && (lines[end].empty() || lines[end][0] == ' ')) end++;
+        if (end == lines.size() || !errorCode(lines[end]).empty()) continue;
+        // "During handling of the above exception" joins it to the next one
+        size_t next = end + 1;
+        while (next < lines.size() && !lines[next].starts_with("Traceback ") && !contains(lines[next], "above exception")) next++;
+        if (next == lines.size() || lines[next].starts_with("Traceback ")) return true;
+    }
+    return false;
 }
 
 Evidence findCrash(string_view output, const std::vector<string>& held, Sources& sources) {

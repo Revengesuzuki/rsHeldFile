@@ -41,8 +41,10 @@ struct Verdict {
     std::vector<Change> unsteady;         // failed in some held runs only
     std::vector<Change> unfinished;       // passed before, gave no result while files were held
     std::vector<Change> stillFailing;     // also fails afterwards without a holder
+    int renamed = 0;                      // tests whose name the last plain run does not know either
     int unchecked = 0;                    // changed tests that the last plain run gave no result for
     std::vector<std::string> blocked;     // renames that did not happen and belong to no listed test
+    std::vector<std::string> stayed;      // held temp files that were not deleted and belong to no listed test
     std::vector<std::string> notTested;   // holders that held nothing
 
     // 0 nothing found, 1 findings, 2 no full answer

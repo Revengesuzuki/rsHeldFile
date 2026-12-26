@@ -180,8 +180,15 @@ struct Tie {
     bool loose = false;   // the output gives a name without a folder, which another test may use too
 };
 
-Tie renameOf(const string& test, const string& detail, const std::vector<BlockedRename>& blocked, Folders& folders) {
+Tie renameOf(const string& test, const string& detail, const std::vector<BlockedRename>& blocked, const Run& run, Folders& folders) {
     Tie found;
+    // A held file with a random name in the output shows which folder the test is in.
+    std::set<string> homes;
+    const string text = lower(detail);
+    for (const Hold& h : run.record.holds) {
+        string path = normalPath(h.path), name = baseName(path);
+        if (contains(text, name) && contains(nameShape(name), "*")) homes.insert(path.substr(0, path.rfind('\\')));
+    }
     for (const BlockedRename& b : blocked) {
         Naming naming = folders.ownedBy(b.path, test) ? Naming::Exact : Naming::No;
         std::vector<string> names = {b.path, b.blocker};
@@ -191,6 +198,7 @@ Tie renameOf(const string& test, const string& detail, const std::vector<Blocked
             if (n != Naming::Loose || (!folders.ofAnother(b.path, test) && !folders.elsewhere(baseName(normalPath(names[i])), blocked))) naming = std::max(naming, n);
         }
         if (naming == Naming::No) continue;
+        if (naming == Naming::Loose && !homes.empty() && !homes.contains(normalPath(b.path.substr(0, b.path.rfind('\\'))))) continue;
         Tie t{&b, naming == Naming::Loose};
         auto worth = [](const Tie& x) { return x.rename->sure + !x.loose * 2; };
         if (!found.rename || worth(t) > worth(found)) found = t;
@@ -211,7 +219,8 @@ bool shownByTest(const BlockedRename& b, const Results& results) {
 // counts, one with a number or a random part.
 // A folder that could not go because a held file was in it counts too, if its name has a random
 // part and it is not the test's own temp folder: that one goes after every test.
-string leftover(const string& detail, const Run& run, const std::set<string>& shortLived, const std::set<string>& shortLivedFolders, Folders& folders) {
+// A name without its folder does not count if the plain runs have a file of that name too.
+string leftover(const string& detail, const Run& run, const std::set<string>& shortLived, const std::set<string>& shortLivedFolders, const std::set<string>& usual, Folders& folders) {
     auto random = [](const string& name) {   // a letter follows a digit
         return std::adjacent_find(name.begin(), name.end(), [](unsigned char a, unsigned char b) { return isdigit(a) && isalpha(b); }) != name.end();
     };
@@ -224,9 +233,35 @@ string leftover(const string& detail, const Run& run, const std::set<string>& sh
             if (random(name) && shortLivedFolders.contains(nameShape(name)) && !folders.ofTest(name) && namesFile(detail, path) == Naming::Exact) return h.path;
         }
         string name = baseName(normalPath(h.path)), shape = nameShape(name);
-        if (shape != name && shortLived.contains(shape) && namesFile(detail, h.path) != Naming::No) return h.path;
+        if (shape == name || !shortLived.contains(shape)) continue;
+        Naming naming = namesFile(detail, h.path);
+        if (naming == Naming::Exact || (naming == Naming::Loose && !usual.contains(name))) return h.path;
     }
     return {};
+}
+
+// Held temp files that nobody deleted or renamed while they were held, though the plain runs always do.
+std::vector<string> stayedFiles(const Run& run, const std::set<string>& shortLived, const std::set<string>& usual) {
+    std::vector<string> out;
+    std::map<string, long long> gone;   // path, when
+    std::set<string> renamed;
+    for (const FileEvent& e : run.record.events) {
+        if (e.kind == FileEvent::Renamed) renamed.insert(normalPath(e.path));
+        if (e.kind == FileEvent::Removed) gone[normalPath(e.path)] = e.ms;
+    }
+    // Deleted later, but together with its folder: that was the test's cleanup, not the program's second try.
+    auto cleanedUp = [&](const string& path, long long ms) {
+        auto folder = gone.find(path.substr(0, path.rfind('\\')));
+        return folder != gone.end() && folder->second >= ms && folder->second <= ms + 50;
+    };
+    std::set<string> seen;
+    for (const Hold& h : run.record.holds) {
+        string path = normalPath(h.path), name = baseName(path), shape = nameShape(name);
+        if (shape == name || usual.contains(name) || !shortLived.contains(shape) || !seen.insert(path).second) continue;
+        if (renamed.contains(path)) continue;
+        if (auto it = gone.find(path); it == gone.end() || (it->second >= h.to && cleanedUp(path, it->second))) out.push_back(h.path);
+    }
+    return out;
 }
 
 }   // namespace
@@ -249,6 +284,11 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
         if (ok) stable.push_back(t.name);
     }
     v.stable = (int)stable.size();
+
+    std::set<string> usual;   // names of files in the plain runs
+    for (const Run& r : plain)
+        for (const FileEvent& e : r.record.events)
+            for (const string& path : {e.path, e.to}) usual.insert(baseName(normalPath(path)));
 
     std::vector<string> holders;
     std::map<string, std::vector<const Run*>> groups;
@@ -308,7 +348,11 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                     bool all = true;
                     for (size_t i = 0; i < runs.size() && all; i++) {
                         const string& detail = maps[i].find(name)->second->detail;
-                        auto b = std::find_if(blocked[i].begin(), blocked[i].end(), [&](const BlockedRename& x) { return x.sure && namesFile(detail, x.path) == Naming::Exact; });
+                        // Some files of this kind may stay in the plain runs too. Then there must be more
+                        // of them now, and the test must have failed by itself as well.
+                        const bool itself = alsoFailsItself(detail);
+                        auto more = [&](const BlockedRename& x) { return std::count_if(blocked[i].begin(), blocked[i].end(), [&](const BlockedRename& y) { return y.kind == x.kind; }) > x.idle; };
+                        auto b = std::find_if(blocked[i].begin(), blocked[i].end(), [&](const BlockedRename& x) { return (x.sure || (itself && more(x))) && namesFile(detail, x.path) == Naming::Exact; });
                         all = b != blocked[i].end();
                         if (!all) break;
                         c.moved = movedText(*b);
@@ -329,7 +373,7 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                     std::vector<string> files;
                     for (size_t i = 0; i < runs.size() && all; i++) {
                         const TestResult* t = maps[i].find(name)->second;
-                        Tie tie = renameOf(name, t->detail, blocked[i], folders[i]);
+                        Tie tie = renameOf(name, t->detail, blocked[i], *runs[i], folders[i]);
                         const BlockedRename* b = tie.rename;
                         all = b != nullptr;
                         if (!b) break;
@@ -346,9 +390,9 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                     sure = sure && !(all && sources.testRenames(shortName(sample->own.empty() ? name : sample->own)));
                     // No rename explains it. A temp file that the program could not delete may.
                     bool tap = sampleRun->results.format == "tap", lets = sampleRun->record.allowDelete;
-                    string rest = tap || lets || (all && sure) ? "" : leftover(sample->detail, *sampleRun, brief, briefFolders, folders[runs.size() - 1]);
+                    string rest = tap || lets || (all && sure) ? "" : leftover(sample->detail, *sampleRun, brief, briefFolders, usual, folders[runs.size() - 1]);
                     for (size_t i = 0; i < runs.size() && !rest.empty(); i++)
-                        if (leftover(maps[i].find(name)->second->detail, *runs[i], brief, briefFolders, folders[i]).empty()) rest.clear();
+                        if (leftover(maps[i].find(name)->second->detail, *runs[i], brief, briefFolders, usual, folders[i]).empty()) rest.clear();
                     if (!rest.empty() && !sources.testDeletes(shortName(sample->own.empty() ? name : sample->own))) {
                         c.moved.clear();
                         c.shape.clear();
@@ -434,6 +478,20 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
             for (const BlockedRename& b : blocked.back())
                 if (b.sure && !tied.contains(b.path) && v.unclear.size() + v.unsteady.size() > 0 && !shownByTest(b, runs.back()->results)) v.blocked.push_back(movedText(b) + ", " + holder + " holder");
 
+        // Go and pytest name the temp folder after the test, so there leftover() has the answer.
+        const string& reader = runs.back()->results.format;
+        if (!runs.back()->record.allowDelete && reader != "go" && reader != "pytest" && v.unclear.size() + v.unsteady.size() > 0) {
+            std::set<string> known = tied;   // files that a listed test or a blocked rename already shows
+            for (const BlockedRename& b : blocked.back()) known.insert(b.path);
+            for (auto* list : {&v.findings, &v.testOwn, &v.unclear, &v.unsteady})
+                for (const Change& c : *list) known.insert({c.clue, c.evidence.heldPath});
+            auto shown = [&](const string& name) {   // a failed test already names it
+                return std::any_of(runs.back()->results.tests.begin(), runs.back()->results.tests.end(), [&](const TestResult& t) { return t.status == Status::Fail && contains(t.detail, name); });
+            };
+            for (const string& path : stayedFiles(*runs.back(), brief, usual))
+                if (!known.contains(path) && !shown(path.substr(path.rfind('\\') + 1))) v.stayed.push_back(path + ", " + holder + " holder");
+        }
+
         // When the process dies, another test may be running each time, so look at the crash itself.
         if (v.unfinished.size() > unfinishedBefore) {
             Evidence crash;
@@ -453,6 +511,15 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
 }
 
 void confirm(Verdict& v, const Run& after) {
+    // A name that this run does not have either was made up at random. A run that stopped early proves nothing.
+    std::set<string> renamed;   // the same test may be listed for both holders
+    if (after.results.tests.size() >= (size_t)v.stable)
+        std::erase_if(v.unfinished, [&](const Change& c) {
+            if (after.results.find(c.test)) return false;
+            renamed.insert(c.test);
+            return true;
+        });
+    v.renamed = (int)renamed.size();
     std::set<string> missing;
     for (auto* list : {&v.findings, &v.unclear}) {
         auto bad = std::stable_partition(list->begin(), list->end(), [&](const Change& c) {
