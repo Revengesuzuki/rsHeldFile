@@ -165,6 +165,10 @@ string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {
         out += "\n";
         for (size_t i = 0; i < v.blocked.size() && (s.showAll || i < 10); i++) out += "  " + shorten(v.blocked[i], s) + "\n";
     }
+    if (!v.stayed.empty()) {
+        out += "\nTemp files that stayed while they were held (" + std::to_string(v.stayed.size()) + ")\n  The plain runs always delete or rename files of this kind. The output does not show which test they belong to.\n\n";
+        for (size_t i = 0; i < v.stayed.size() && (s.showAll || i < 10); i++) out += "  " + shorten(v.stayed[i], s) + "\n";
+    }
     list(out, s, v.unsteady, "Failed in some held runs only",
          "Passed in the others with the same holder, so they are not counted. Where a held file and an error are shown,\n  that file made it fail, and timing decides how often it happens.");
     list(out, s, v.unfinished, "Did not finish", "Passed without a holder and gave no result with one. Not tested.");
@@ -201,6 +205,7 @@ string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {
         out += "\n";
         sometimes("");
     }
+    if (v.renamed) out += plural(v.renamed, "test") + (v.renamed == 1 ? " was left out, because its name changes" : " were left out, because their names change") + " from run to run.\n";
     if (v.unchecked) out += "The last plain run gave no result for " + plural(v.unchecked, "changed test") + ", so what an earlier run left behind may be the cause there.\n";
     return out;
 }

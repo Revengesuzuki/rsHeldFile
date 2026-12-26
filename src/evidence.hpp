@@ -52,8 +52,13 @@ public:
     bool testRenames(const std::string& name) { return testCalls(name, false); }
     bool testDeletes(const std::string& name) { return testCalls(name, true); }
 
+    // Are there Node tests here, and does none of their files delete anything?
+    bool nodeTestsDeleteNothing();
+
 private:
     void index();
+    std::vector<std::string> nodeTests;               // JavaScript and TypeScript files with tests
+    int nodeAnswer = -1;                              // of nodeTestsDeleteNothing, once asked
     std::string root;
     bool indexed = false;
     std::multimap<std::string, std::string> byName;   // lowered base name, full path
@@ -79,4 +84,8 @@ Naming namesFile(std::string_view text, const std::string& path);
 Evidence findEvidence(std::string_view detail, const std::vector<std::string>& heldPaths, Sources& sources, const std::string& test = {});
 
 // The line a crashed test process left behind, if a held file caused the crash.
+// Did the test fail for another reason too, besides an error of a file? Python prints such failures
+// one after the other, each with a traceback of its own.
+bool alsoFailsItself(std::string_view detail);
+
 Evidence findCrash(std::string_view output, const std::vector<std::string>& heldPaths, Sources& sources);

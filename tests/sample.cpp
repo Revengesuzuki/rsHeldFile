@@ -91,6 +91,18 @@ int wmain(int argc, wchar_t** argv) {
         printf(busy ? "not ok 3 - TestOther\n  no lock on data.json\n" : "ok 3 - TestOther\n");
         return failed || stuck || busy;
     }
+    if (mode == L"folders") {   // renames a file right after making the folder it is in
+        int moved = 0;
+        for (int i = 0; i < 50; i++) {
+            wstring dir = temp + L"fresh" + std::to_wstring(i);
+            CreateDirectoryW(dir.c_str(), nullptr);
+            CreateDirectoryW((dir + L"\\inner").c_str(), nullptr);
+            put(dir + L"\\inner\\one.tmp");
+            moved += move(dir + L"\\inner\\one.tmp", dir + L"\\inner\\one.txt") == 0;
+        }
+        result("fresh folders", moved != 50, "", L"", L"", "");
+        return moved != 50;
+    }
     if (mode == L"elsewhere") {   // sample elsewhere <folder>
         wstring a = argv[2] + wstring(L"\\e.tmp"), b = argv[2] + wstring(L"\\e.txt");
         DeleteFileW(a.c_str());   // left over from an earlier run

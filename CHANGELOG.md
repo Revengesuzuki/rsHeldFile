@@ -2,6 +2,25 @@
 
 Dates are the release dates. Every version runs on 64-bit Windows only.
 
+## 0.6.2 (26 December 2026)
+
+### Added
+
+- The report lists held temp files that the program did not delete when the output of no test shows them. Go and pytest do not need this list.
+
+### Changed
+
+- Node: a failed delete without a stack, as `node:fs/promises` gives it, counts if no test file of the project deletes anything.
+- Python: when the program ends with an error and the test's cleanup then trips over its temp file, the failed rename counts even if some files of that kind stay in the plain runs too.
+
+### Fixed
+
+- pytest: the arguments that it prints in a traceback, such as `exc = PermissionError(13, ...)`, turned a failed cleanup of the test into a finding.
+- Node: the line `code: 'EBUSY'` turned a failed `afterEach` into a finding.
+- A file name with a number that is the same in every run was taken for a temp file.
+- When the output names a held temp file, a rename in another folder is no longer tied to the test.
+- Tests whose names change from run to run were listed as "Did not finish".
+
 ## 0.6.1 (26 December 2026)
 
 ### Fixed

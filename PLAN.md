@@ -369,7 +369,63 @@ Still missed:
 
 In the two others a test ran into the limit of 120 seconds in the `-v` run only, so the runs were different. There the tool has as many results as the output has result lines, 81 and 433. A test that was running when the process died is listed without a result, in both formats. All five `unittest` projects match the line `Ran N tests`, except where a whole class failed in its setup, which counts as one there.
 
+## Fifteen more projects, written down before the measurement, 26 December 2026
+
+Version 0.6.1 under Wine. All projects so far were picked because they rename files. Four of these never do. They only delete, which is the other call that a held file breaks.
+
+| Pool | Kept if, outside its tests, it calls | Projects | Run with |
+|---|---|---|---|
+| The 15000 most downloaded PyPI packages, tests with functions called `test_` | `os.rename`, `os.replace` or `shutil.move` | 3 | `pytest -rA`, `pytest -v` and JUnit XML |
+| The same list | `os.remove`, `os.unlink`, `.unlink()` or `shutil.rmtree`, and none of the three above | 2 | `pytest -rA` and JUnit XML |
+| The same list, tests with `TestCase` and without `import pytest` | `os.rename`, `os.replace` or `shutil.move` | 2 | `unittest -v` |
+| All GitHub projects in the awesome-go list | `os.Rename` | 2 | `go test -v` and `go test -json` |
+| The same list | `os.Remove` or `os.RemoveAll`, and no `os.Rename` | 1 | `go test -v` |
+| npm packages with the keywords used before, with Mocha or `node --test` | `rename` or `renameSync` of `fs` | 2 | TAP |
+| The same list | `unlink`, `rm`, `rmdir` or their `Sync` forms, and no `rename` | 1 | TAP |
+| 4259 crates from the lists used before | `fs::rename`, `persist` or `MoveFileEx` | 2 | `cargo test` |
+
+- The seed is 20261228. Every name in the notes of the earlier tests is left out.
+- The other rules and the three counts are those of the thirteen projects above.
+- Added after the first four Python projects, which held 0 to 6 files per run and showed nothing: a project needs at least 20 held files in one run, and its tests must mention temp folders or temp files at least 10 times. The four stay in the count. pytest also gets `--continue-on-collection-errors`, because most projects that did not start only lacked one test dependency.
+- Few npm packages ship tests, so the rule about temp files in the tests was dropped for them again.
+
+### Results, 26 December 2026
+
+Sixteen projects ran, one of them with two runners: 9 Python, 3 Go, 2 Node, 2 Rust. Five of them only delete. A second Node project was dropped, because its tests take longer than the limit. Findings of 0.6.1, under Wine:
+
+| Pool | Findings | Projects with findings | False alarms |
+|---|---|---|---|
+| Python, pytest | 36 | 4 of 8 | 17 in 2 projects |
+| Python, `unittest` | 7 | 2 of 2, one of them also in the row above | 2 in one project |
+| Go | 1 | 1 of 3 | none |
+| Node | 19 | 2 of 2 | 10 in one project |
+| Rust | 21 | 2 of 2 | 1 in one project |
+| Together | 84 | 10 of 16 | 30 in 4 projects |
+
+In 4 of the 30 the project had failed, but the report named the wrong file or operation. The other 26 were cleanups of the tests. The four projects that held fewer than ten files gave no findings.
+
+What it showed. Each point has a test that failed before the change:
+
+1. False alarm, 16 tests: pytest prints the arguments of the functions in a traceback, such as `exc = PermissionError(13, ...)`. When `tempfile.TemporaryDirectory` could not remove the test's own folder, that line was taken for an error of unknown origin. It counts now only if no other line shows an error for the same file.
+2. False alarm, 10 tests: `node --test` prints `code: 'EBUSY'` under the error. That line does not say what was called, so a failed `afterEach` counted. It is ignored now next to a line that does say it, and a failure of the type `hookFailed` without a place belongs to the test.
+3. Wrong file, 3 tests: `12345.ext` looked like a temp file, but the project uses that name in every run. A name without its folder counts now only if the plain runs have no file of that name.
+4. Wrong operation, 1 test: the output named `x.md` and a held temp file. The report showed a rename onto another `x.md`. A held file with a random name now decides which folder the test is in.
+5. Missed, 2 tests: an error from the promises of `node:fs` has no stack. A failed delete counts now if no test file of the project deletes anything.
+6. Missed, 11 tests of a project from the thirteen above, which was run again for this: the command line of the program answers with exit code 1 and the cleanup shows the temp file. This counts now if the test also failed by itself and the run has more such files than the plain runs.
+7. Seven tests got a new name in every run, because their parameters come from a set. They were listed as "Did not finish", which alone gives exit code 2. A name that the last plain run does not know either is left out now, and the report says how many there were.
+
+New in the report: held temp files that the program did not delete, when no test shows them. In the Node project of the thirteen whose 6 tests say only "Missing expected rejection", the list has exactly the 6 files of those tests. Go and pytest name the folder after the test, so the list is not made for them.
+
+With these changes the same runs give 58 findings in the same 10 projects, and each one fits the source. The two projects with JUnit XML were run again, because their XML was not saved.
+
+Still missed:
+
+- One `unittest` test and one Rust test in which the program hides that it could not delete a file. In the first the cleanup shows the file, but the test's own cleanup would have failed on it as well. In the second the output names no file.
+- The 6 Node tests above are not counted, only listed.
+
+A failure can also spread. When a rename or a cleanup fails, tests that share the folder find files they do not expect. 17 such tests in three projects are under "Changed, cause not shown".
+
 ## Next
 
-1. Until 20 January: look for tests that 0.6.1 misses or blames wrongly in projects that none of the tests used. Check on Windows whether files in new folders are seen in the plain runs, together with the next Windows run that is needed anyway.
+1. Until 20 January: look for tests that 0.6.2 misses or blames wrongly in projects that none of the tests used.
 2. From 21 January: audits and fixes only. If the comparison or the holder changes before 23 January, repeat a short Windows run.
