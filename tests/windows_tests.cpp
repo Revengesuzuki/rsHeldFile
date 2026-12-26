@@ -88,6 +88,16 @@ static void languages() {
         checkLanguage(p, L"go test -v ./...", "example.com/store TestSave\n", "example.com/store TestClean\n", "TestNothing", "store_test.go:12");
         checkLanguage(p, L"go test -json ./...", "example.com/store TestSave\n", "example.com/store TestClean\n", "TestNothing", "store_test.go:12");
     }
+    if (have(L"python", L"--version")) {
+        fs::path p = work / L"unittest";
+        write(p / "store.py", "import os\nimport time\n\n\ndef save(path):\n    with open(path + '.tmp', 'w') as f:\n        f.write('x')\n    time.sleep(0.02)\n    os.replace(path + '.tmp', path)\n");
+        write(p / "tests" / "__init__.py", "");
+        write(p / "tests" / "test_store.py",
+              "import tempfile\nimport time\nimport unittest\n\nimport store\n\n\nclass Store(unittest.TestCase):\n    def setUp(self):\n        d = tempfile.TemporaryDirectory()\n        self.addCleanup(d.cleanup)\n        self.path = d.name + '/data.db'\n\n"
+              "    def test_save(self):\n        \"\"\"test the way a file is saved\"\"\"\n        store.save(self.path)\n        time.sleep(0.3)\n\n"
+              "    def test_clean(self):\n        with open(self.path, 'w') as f:\n            f.write('x')\n        time.sleep(0.02)\n\n    def test_nothing(self):\n        pass\n");
+        checkLanguage(p, L"python -m unittest discover -s tests -t . -v", "tests.test_store.Store.test_save\n", "tests.test_store.Store.test_clean\n", "test_nothing", "store.py:9");
+    }
     if (have(L"python", L"-m pytest --version")) {
         fs::path p = work / L"python";
         write(p / "store.py", "import os\nimport time\n\n\ndef save(path):\n    with open(path + '.tmp', 'w') as f:\n        f.write('x')\n    time.sleep(0.02)\n    os.replace(path + '.tmp', path)\n");

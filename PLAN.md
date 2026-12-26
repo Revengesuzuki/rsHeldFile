@@ -217,7 +217,91 @@ One run of 11 minutes: 7 Rust crates from the list above, 3 Go and 2 Python proj
 - The hold that follows a rename was found here. In one project 20 failures were not counted because the tool saw 19 blocked renames in one run.
 - The project names went in and the results came out encrypted. The branch with the script was deleted afterwards.
 
+## Sixteen new projects, written down before the measurement, 26 December 2026
+
+Version 0.5.0 under Wine, on projects that none of the earlier tests used. A name that appears anywhere in the saved notes of those tests is left out.
+
+| Pool | Kept if, outside its tests, it calls | Projects | Run with |
+|---|---|---|---|
+| All GitHub projects in the awesome-go list | `os.Rename` | 4 | `go test -v` for two, `go test -json` for two |
+| The 15000 most downloaded PyPI packages | `os.rename`, `os.replace` or `shutil.move` | 5 | `pytest -rA`, `pytest -v`, JUnit XML for two, `unittest` for one |
+| npm packages with a keyword about files, caches, configuration, databases or logs, and tests in the package | `rename` or `renameSync` of `fs` | 4 | `node --test` for two, `mocha --reporter tap` for two |
+| The 938 crates of 25 December | `fs::rename`, `persist` or `MoveFileEx` | 3 | `cargo test` |
+
+Each pool is shuffled with the seed 20261226 and read from the top. A project counts if it installs without a compiler or a service, one plain run takes less than 60 seconds, at least one test passes in both plain runs, and at least one file is held. The first ones that qualify are taken, whatever they show. If a pool runs dry, the next pool fills the place and the table says so.
+
+What is counted, by reading the source of every changed test:
+
+- False alarm: a finding whose test did not fail because of a call of the project, or of a library it uses, on a held file. A wrong file or a wrong operation counts as well.
+- Missed: a test that failed in every held run for that reason and is not a finding.
+- Reader error: the number of tests that passed and failed differs from what the runner itself prints.
+
+### Results, 26 December 2026
+
+The numbers are from 0.5.0, under Wine.
+
+| Pool | Findings | Projects with findings | False alarms |
+|---|---|---|---|
+| Go | 342 | 3 of 4 | 128, all in one project |
+| Python | 71 | 4 of 5 | 20, all in one project |
+| Node | 139 | 1 of 4 | none |
+| Rust | 0 | 0 of 3 | none |
+| Together | 552 | 8 of 16 | 148 in two projects |
+
+Exceptions to the rules above:
+
+- One Go project took 62 seconds for a plain run and was kept. One Python project got 75 seconds, one run per holder and a longer limit.
+- One Mocha project ran into the limit of 90 seconds in the held runs, and another did not finish with the `strict` holder. Neither gave a full answer.
+- The shuffled PyPI list was lost between two sessions and rebuilt for the last two projects. The projects known from the first session came out in the same places. The names left out then are not all known, so some places may hold a neighbour from the alphabet.
+- `unittest` was tried with the discovery options that find tests, in a fixed order. From place 1472 of the list on, only packages whose tests use `TestCase` and never import pytest were downloaded.
+
+What it showed. Each point has a test that failed before the change:
+
+1. False alarm: Go reports the line that called a test helper. The helper deleted the held file itself, and the tool took it for the project. It now reads the helpers in the test files of that folder and compares their message.
+2. False alarm: `unittest` removes a temp folder after the test, and pytest then shows frames from the standard library only. The tool counted that as the project's failure. All 10 steady tests of one project failed this way, with both holders.
+3. Wrong reader: `python -m unittest -v` prints `... ok` like Cargo. Nine tests whose description starts with "test" were read as Cargo tests, the other 8500 were ignored, and the report said that nothing was wrong. There is a reader for `unittest` now, and Cargo's needs the line `running N tests`. From the same saved output the new reader finds 44 failures. All 44 come from calls in the project.
+4. Wrong operation: a Go library words its rename as `replace a b`. The report called it an open or a delete. The message at the top of a JUnit XML entry had a similar problem: it does not say what was called.
+5. Missed in 3 projects: the program could not delete its temp file and said nothing, and the test found the file. This counts now if the output names the file, with the `strict` holder only.
+6. Missed in 2 Rust projects: the test returned its error, so no line was printed. The tool now reads the test function.
+7. Missed in Node and pytest: an assertion that quotes an error was taken for the place of the call. In pytest it looks like `where 1 = <Result PermissionError(13, ...)>.exit_code`. 13 tests of one project were in "own setup or cleanup" for that reason and are findings now.
+8. The report showed `duration_ms` as the output of Node tests, and nothing at all for a test that printed nothing.
+9. When the last plain run stopped early, every changed test without a result in it was listed under "Still fails without a holder". Such tests keep their place now, and the report says how many were not checked again.
+
+Points 1, 4, 5, 6 and 7 for Node were also computed from the saved output of earlier runs: 7 projects from Windows and 31 crates under Wine. They gave 7 new findings, no finding was lost, and each new one is right by its source. That output was not at hand for the points about Python.
+
+Numbers of tests: `unittest` runs a test class again in every module that imports it, under the same name. 8530 tests were run and 8357 names are listed. In the other Python projects and in Node the numbers matched the runner's own total where they were checked. Go and Cargo were not compared.
+
+Still open:
+
+1. 478 tests of one project fail with the `shared` holder and give no reason. They use SQLite, which deletes its journal after every change. Wine keeps the name of a deleted file until it is closed, SQLite then finds the journal again and undoes the change. Windows drops the name at once, so this should be Wine alone. The next Windows run has to show it.
+2. Node: a program that answers "500" for a failed rename stays unexplained, as the README says.
+
+## Failures that come and go
+
+"Failed in some held runs only" said nothing but "Not counted". It now says how many runs failed, shows the output, and explains that a held file and timing are behind it where an error is shown. The last lines of the report count these tests.
+
+A longer `--hold` hardly makes them steadier. Three Go projects under Wine, three runs per holder, failures of tests that pass in the plain runs, both holders added up:
+
+| Project | `--hold` | Failed in all three runs | Failed in one or two |
+|---|---|---|---|
+| A | 50 | 221 | 177 |
+| A | 200 | 336 | 80 |
+| A | 1000 | 306 | 94 |
+| B | 200 | 1 | 1 |
+| B | 1000 | 1 | 1 |
+| C, `shared` only | 200 | 3 | 7 |
+| C, `shared` only | 1000 | 6 | 5 |
+
+With the `strict` holder the last project did not finish within 25 minutes at 1000 ms.
+
+With 50 ms failures are lost, and with 1000 ms about as many come and go as with 200 ms. The hold time is probably not the cause: the numbers of files that were held, missed and let through differ from run to run as well. The report therefore does not suggest a longer `--hold`.
+
+## What is left on the spike branch
+
+Nothing that main needs. `matrix.cpp` lives in `tests` in a newer form. `holder.cpp`, `writer.cpp`, `trial.py` and `spike.yml` are the first experiment, and its numbers are in this file. The branch stays because the owner asked for it.
+
 ## Next
 
-1. Until 20 January: only what turns up in use. The planned work is done.
-2. From 21 January: audits and fixes only. If the comparison or the holder changes before 23 January, repeat a short Windows run.
+1. Version 0.6.0: pull request, Windows tests, package.
+2. Try the GitHub Action from a clean workflow with that version, together with the package from the release page. This run can also answer the question about SQLite.
+3. From 21 January: audits and fixes only. If the comparison or the holder changes before 23 January, repeat a short Windows run.

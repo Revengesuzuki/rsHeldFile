@@ -45,7 +45,7 @@ const char* usage =
     "  --dir <folder>                project folder, where the command runs (default: here)\n"
     "  --skip <name>                 never hold files or folders with this name, * and ? allowed\n"
     "  --watch <folder>              hold new files in this folder as well\n"
-    "  --format auto|go|pytest|tap|cargo|command\n"
+    "  --format auto|go|pytest|unittest|tap|cargo|command\n"
     "                                how to read the output (default: auto)\n"
     "  --junit <path>                read results from this JUnit XML file, or from every\n"
     "                                .xml file in this folder, instead of the output\n"
@@ -106,7 +106,7 @@ string parse(int argc, wchar_t** argv, Options& o) {
         else if (a == L"--keep") o.keep = v;
         else if (a == L"--format") {
             o.format = utf8(v);
-            const char* known[] = {"auto", "go", "pytest", "tap", "cargo", "command"};
+            const char* known[] = {"auto", "go", "pytest", "unittest", "tap", "cargo", "command"};
             if (std::find(std::begin(known), std::end(known), o.format) == std::end(known)) return "unknown format " + o.format;
         } else return "unknown option " + utf8(a);
     }

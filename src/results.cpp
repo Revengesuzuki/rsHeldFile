@@ -277,6 +277,7 @@ Results readCargo(string_view output) {
         string block;                     // the test whose output is being read
     };
     Builder b;
+    if (auto lines = splitLines(output); std::none_of(lines.begin(), lines.end(), [&](const string& l) { return starts(trim(l)) || starts(string_view(l).substr(l.rfind(" ... ") == string::npos ? 0 : l.rfind(" ... ") + 5)); })) return b.out;
     std::vector<Program> open(1);
     for (const string& line : splitLines(output)) {
         string_view text = trim(line), rest = line;
@@ -314,6 +315,73 @@ Results readCargo(string_view output) {
         }
     }
     b.out.format = "cargo";
+    return b.out;
+}
+
+namespace {
+
+// "test_save (pkg.mod.Case.test_save)", or "(pkg.mod.Case)" before Python 3.11. A subtest adds
+// "[message] (i=1)", and " ... " ends it.
+bool unittestName(string_view text, string& name, string& own) {
+    size_t open = text.find(" ("), close = text.find(')');
+    if (open == string_view::npos || close == string_view::npos || open == 0 || close < open) return false;
+    string_view word = text.substr(0, open), id = text.substr(open + 2, close - open - 2);
+    if (contains(word, " ") || id.empty() || (!contains(id, ".") && !word.ends_with("Module")) || id.find_first_of(" /\\'\"(") != string_view::npos) return false;
+    bool whole = id.size() > word.size() && id.ends_with(word) && id[id.size() - word.size() - 1] == '.';
+    if (!whole && !word.starts_with("test") && word != "setUpClass" && word != "tearDownClass" && word != "setUpModule" && word != "tearDownModule" && word != "runTest") return false;
+    name = whole ? string(id) : string(id) + "." + string(word);
+    own = word;
+    return true;
+}
+
+}   // namespace
+
+// python -m unittest -v
+Results readUnittest(string_view output) {
+    Builder b;
+    std::set<string> failed;
+    string current, section;   // the test that runs, the test whose failure is being read
+    bool list = false, heading = false, over = false;
+    auto result = [&](string_view word) {
+        Status s = word == "ok" ? Status::Pass : word == "ERROR" || word == "FAIL" || word == "unexpected success" ? Status::Fail : word == "expected failure" || word.starts_with("skipped ") ? Status::Skip : Status::Started;
+        if (s != Status::Started) b.set(current, s);
+        return s != Status::Started;
+    };
+    for (const string& line : splitLines(output)) {
+        string_view text = trim(line);
+        string name, own;
+        if (line.starts_with("==========")) {
+            list = heading = true;
+            section.clear();
+        } else if (heading) {
+            heading = false;
+            size_t colon = text.find(": ");
+            if (colon == string_view::npos || !unittestName(text.substr(colon + 2), name, own)) continue;
+            b.set(section = name, Status::Fail);
+            b.at(name).own = own;
+            failed.insert(name);
+        } else if (line.starts_with("Ran ") && contains(line, " test") && contains(line, " in ")) {
+            over = true;
+            section.clear();
+        } else if (over) {
+            continue;
+        } else if (list) {
+            if (!section.empty() && !line.starts_with("----------")) addLine(b.at(section).detail, line);
+        } else if (unittestName(text, name, own)) {
+            b.at(current = name).own = own;
+            size_t at = text.find(" ... ", text.find(')'));
+            if (at != string_view::npos && result(text.substr(at + 5))) current.clear();
+        } else if (!current.empty()) {
+            size_t at = text.rfind(" ... ");   // after the first line of the test's description
+            if (result(at == string_view::npos ? text : text.substr(at + 5))) current.clear();
+            else addLine(b.at(current).detail, line);
+        }
+    }
+    // Every failure is listed at the end, so what else a test printed does not matter then.
+    if (over)
+        for (TestResult& t : b.out.tests)
+            if (!failed.contains(t.name) && t.status != Status::Skip) t.status = Status::Pass;
+    b.out.format = "unittest";
     return b.out;
 }
 
@@ -406,10 +474,14 @@ Results readJunit(string_view xml) {
 Results readOutput(string_view format, string_view output, unsigned exitCode) {
     using Reader = Results (*)(string_view);
     static const std::pair<string_view, Reader> readers[] = {
-        {"go", readGoJson}, {"go", readGo}, {"cargo", readCargo}, {"pytest", readPytest}, {"tap", readTap}};
+        {"go", readGoJson}, {"go", readGo}, {"cargo", readCargo}, {"pytest", readPytest}, {"unittest", readUnittest}, {"tap", readTap}};
     for (auto [name, read] : readers)
         if (format == "auto" || format == name)
-            if (Results r = read(output); !r.tests.empty()) return r;
+            if (Results r = read(output); !r.tests.empty()) {
+                if (format == "auto" && r.format == "pytest")   // one may have started the other
+                    if (Results other = readUnittest(output); other.tests.size() > r.tests.size()) return other;
+                return r;
+            }
     Results r;
     if (format != "auto" && format != "command") {
         r.format = format;

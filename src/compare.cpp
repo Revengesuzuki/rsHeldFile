@@ -27,6 +27,17 @@ bool hasFailingChild(const string& name, const Results& r) {
     return false;
 }
 
+// unittest runs no test of a class whose setUpClass failed, so that result stands for them all.
+void addClassFailures(std::unordered_map<string, const TestResult*>& results, const std::vector<string>& tests) {
+    for (const string& test : tests) {
+        size_t cut = test.rfind('.');
+        if (cut == string::npos || results.contains(test)) continue;
+        auto it = results.find(test.substr(0, cut) + ".setUpClass");
+        if (it == results.end() && (cut = test.rfind('.', cut - 1)) != string::npos) it = results.find(test.substr(0, cut) + ".setUpModule");
+        if (it != results.end() && it->second->status == Status::Fail) results[test] = it->second;
+    }
+}
+
 // The test's function: "testsave" for "pkg TestSave/sub", "test_save" for "a.py::TestC::test_save[x]"
 string shortName(const string& test) {
     string s = test.substr(0, test.find_first_of("[/", test.rfind("::") == string::npos ? test.rfind(' ') + 1 : test.rfind("::")));
@@ -154,6 +165,25 @@ Tie renameOf(const string& test, const string& detail, const std::vector<Blocked
     return found;
 }
 
+// Does the output of a failed test show this rename with an error?
+bool shownByTest(const BlockedRename& b, const Results& results) {
+    return std::any_of(results.tests.begin(), results.tests.end(), [&](const TestResult& t) {
+        if (t.status != Status::Fail || !contains(t.detail, baseName(b.path))) return false;
+        std::vector<string> lines = splitLines(t.detail);
+        return std::any_of(lines.begin(), lines.end(), [&](const string& l) { return !errorCode(l).empty() && namesFile(l, b.path) == Naming::Exact; });
+    });
+}
+
+// The output names a held file that the plain runs always delete or rename. Only a unique name
+// counts, one with a number or a random part.
+string leftover(const string& detail, const Run& run, const std::set<string>& shortLived) {
+    for (const Hold& h : run.record.holds) {
+        string name = baseName(normalPath(h.path)), shape = nameShape(name);
+        if (shape != name && shortLived.contains(shape) && namesFile(detail, h.path) != Naming::No) return h.path;
+    }
+    return {};
+}
+
 }   // namespace
 
 int Verdict::exitCode() const {
@@ -193,8 +223,10 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
         std::vector<Folders> folders;
         std::vector<const Record*> before;
         for (const Run& r : plain) before.push_back(&r.record);
+        const std::set<string> brief = shortLived(before);
         for (const Run* r : runs) {
             maps.push_back(byName(r->results));
+            if (r->results.format == "unittest") addClassFailures(maps.back(), stable);
             folders.emplace_back(*r);
             blocked.push_back(blockedRenames(before, r->record));
             // A lost notice may be the missing rename.
@@ -219,7 +251,7 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                 sample = it->second;
                 sampleRun = runs[i];
                 if (best.countsAsFinding()) continue;
-                Evidence e = findEvidence(sample->detail, sampleRun->heldPaths, sources);
+                Evidence e = findEvidence(sample->detail, sampleRun->heldPaths, sources, shortName(sample->own.empty() ? name : sample->own));
                 if (e && (!best || e.countsAsFinding())) best = e;
             }
             Change c{name, holder, best, {}, {}, {}, {}};
@@ -246,6 +278,19 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                         else files.push_back(b->path);
                     }
                     sure = sure && !(all && sources.testRenames(shortName(sample->own.empty() ? name : sample->own)));
+                    // No rename explains it. A temp file that the program could not delete may.
+                    bool tap = sampleRun->results.format == "tap", lets = sampleRun->record.allowDelete;
+                    string rest = tap || lets || (all && sure) ? "" : leftover(sample->detail, *sampleRun, brief);
+                    for (size_t i = 0; i < runs.size() && !rest.empty(); i++)
+                        if (leftover(maps[i].find(name)->second->detail, *runs[i], brief).empty()) rest.clear();
+                    if (!rest.empty() && !sources.testDeletes(shortName(sample->own.empty() ? name : sample->own))) {
+                        c.moved.clear();
+                        c.shape.clear();
+                        c.clue = rest;
+                        c.left = true;
+                        v.findings.push_back(c);
+                        continue;
+                    }
                     if (!all || (!sure && !c.shape.empty())) {
                         c.moved.clear();
                         std::vector<string> own;
@@ -269,6 +314,8 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
             } else if (silent) {
                 v.unfinished.push_back(c);
             } else if (failed) {
+                if (!best) c.hint = bestHint(sample->detail);
+                c.times = std::to_string(failed) + " of " + std::to_string(runs.size());
                 if (!hasFailingChild(name, sampleRun->results)) v.unsteady.push_back(c);
             }
         }
@@ -319,7 +366,7 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
         }
         if (fives.empty())
             for (const BlockedRename& b : blocked.back())
-                if (b.sure && !tied.contains(b.path) && v.unclear.size() + v.unsteady.size() > 0) v.blocked.push_back(movedText(b) + ", " + holder + " holder");
+                if (b.sure && !tied.contains(b.path) && v.unclear.size() + v.unsteady.size() > 0 && !shownByTest(b, runs.back()->results)) v.blocked.push_back(movedText(b) + ", " + holder + " holder");
 
         // When the process dies, another test may be running each time, so look at the crash itself.
         if (v.unfinished.size() > unfinishedBefore) {
@@ -340,12 +387,16 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
 }
 
 void confirm(Verdict& v, const Run& after) {
+    std::set<string> missing;
     for (auto* list : {&v.findings, &v.unclear}) {
         auto bad = std::stable_partition(list->begin(), list->end(), [&](const Change& c) {
             const TestResult* t = after.results.find(c.test);
-            return !t ? c.test.starts_with("(the test process") : t->status == Status::Pass;
+            if (t && t->status != Status::Started) return t->status == Status::Pass;
+            if (!c.test.starts_with("(the test process")) missing.insert(c.test);   // that run stopped early
+            return true;
         });
         v.stillFailing.insert(v.stillFailing.end(), bad, list->end());
         list->erase(bad, list->end());
     }
+    v.unchecked = (int)missing.size();
 }

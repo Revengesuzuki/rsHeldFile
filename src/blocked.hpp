@@ -1,6 +1,7 @@
 // Finds renames that work in the plain runs and did not happen while a file was held. The change
 // notices of the folders show this even when the program hides the error.
 #pragma once
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -40,6 +41,9 @@ struct Record {
 void followRenames(Record& r);
 
 std::vector<BlockedRename> blockedRenames(const std::vector<const Record*>& plain, const Record& held);
+
+// Shapes of files that every plain run made and that were always deleted or renamed again.
+std::set<std::string> shortLived(const std::vector<const Record*>& plain);
 
 // The same name for files that differ only in a number or a random part, as temp files do.
 // A path is compared folder by folder.

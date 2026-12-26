@@ -204,6 +204,53 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; 
     CHECK(contains(r.find("a")->detail, "left") && contains(r.find("b")->detail, "lost"));
 }
 
+static void unittest() {
+    const string rule(70, '='), thin(70, '-');
+    const string started = R"(test_doc (ut.A.test_doc)
+Saves the file ... hello
+ok
+test_ok (ut.A.test_ok) ... no newlineok
+test_sk (ut.A.test_sk) ... skipped 'not here'
+test_sub (ut.A.test_sub) ... 
+  test_sub (ut.A.test_sub) (i=0) ... FAIL
+  test_sub (ut.A.test_sub) (i=2) ... FAIL
+test_xf (ut.A.test_xf) ... expected failure
+test_save (old.B)
+test case x ... ok
+test_quiet (old.B) ... quietok
+)";
+    const string output = started + "ERROR\n\n" + rule + "\nERROR: setUpClass (ut.B)\n" + thin + "\nTraceback (most recent call last):\nFileNotFoundError: x\n\n" +
+                          rule + "\nFAIL: test_sub (ut.A.test_sub) (i=0)\n" + thin + "\nAssertionError: 0 != 1\n\n" + rule + "\nFAIL: test_sub (ut.A.test_sub) (i=2)\n" + thin + "\nAssertionError: 2 != 1\n\n" +
+                          thin + "\nRan 7 tests in 0.002s\n\nFAILED (failures=2, errors=1)\nbye\n";
+    // a test that is described as "test case x" must not pass for Cargo's output
+    Results r = readOutput("auto", output, 1);
+    CHECK(r.format == "unittest" && r.tests.size() == 8);
+    for (const char* good : {"ut.A.test_doc", "ut.A.test_ok", "old.B.test_save", "old.B.test_quiet"}) CHECK(statusOf(r, good) == Status::Pass);
+    CHECK(statusOf(r, "ut.A.test_sk") == Status::Skip && statusOf(r, "ut.A.test_xf") == Status::Skip);
+    CHECK(statusOf(r, "ut.B.setUpClass") == Status::Fail && contains(r.find("ut.B.setUpClass")->detail, "FileNotFoundError"));
+    const TestResult* s = r.find("ut.A.test_sub");
+    CHECK(s->status == Status::Fail && contains(s->detail, "0 != 1") && contains(s->detail, "2 != 1") && !contains(s->detail, "bye") && s->own == "test_sub");
+    // the process died: what gave no result stays open
+    r = readOutput("auto", started, 1);
+    CHECK(r.format == "unittest" && statusOf(r, "ut.A.test_doc") == Status::Pass && statusOf(r, "old.B.test_quiet") == Status::Started);
+    // no test of a class runs when its setUpClass fails, and that is the reason to show
+    Run before, during;
+    before.results = readOutput("auto", "test_b (ut.B.test_b) ... ok\nRan 1 test in 1s\n", 0);
+    during.results = readOutput("auto", "ERROR\n" + rule + "\nERROR: setUpClass (ut.B)\n" + thin + "\nTraceback (most recent call last):\n  File \"D:\\p\\save.py\", line 3, in save\n    os.rename(a, b)\n"
+                                "PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'D:\\\\t\\\\a.tmp' -> 'D:\\\\t\\\\a'\n" + thin + "\nRan 0 tests in 1s\n", 1);
+    during.holder = "strict";
+    during.held = 1;
+    during.heldPaths = {"D:\\t\\a.tmp"};
+    Sources none("nowhere");
+    Verdict v = compare({before}, {during}, none);
+    CHECK(v.findings.size() == 1 && v.findings[0].test == "ut.B.test_b" && v.unfinished.empty());
+    // brackets in other output are no tests
+    CHECK(readOutput("auto", "compiled (a.b) ... ok\nfoo (bar.baz)\nRan 3 tests in 1s\n", 0).format == "command");
+    // pytest shows the output of a unittest run that one of its tests started
+    CHECK(readOutput("auto", started + thin + "\nRan 7 tests in 0.002s\nFAILED tests/a.py::test_a - x\nPASSED tests/a.py::test_b\nPASSED tests/a.py::test_c\n", 1).format == "unittest");
+    CHECK(readOutput("auto", "test_in (x.C.test_in) ... ok\nRan 1 test in 0.002s\nFAILED tests/a.py::test_a - x\nPASSED tests/a.py::test_b\n", 1).format == "pytest");
+}
+
 static void junit() {
     Results r = readJunit(R"(<?xml version="1.0"?><testsuites><testsuite tests="4">
 <testcase classname="A" name="ok &lt;1&gt;" time="0"/>
@@ -257,6 +304,23 @@ static void evidence() {
 
     e = findEvidence("    testing.go:1369: TempDir RemoveAll cleanup: unlinkat C:\\Temp\\r1\\TestSave1\\001\\data.db: The process cannot access the file because it is being used by another process.\n", held, src);
     CHECK(e && e.origin == Origin::Test);
+
+    // The line that Go reports calls a helper of the tests, and the helper deletes files itself
+    std::filesystem::create_directories(dir / "kv");
+    std::ofstream(dir / "kv" / "kv.go") << "package kv\n\nfunc Drop(p string) error {\n\tif err := os.Remove(p); err != nil {\n\t\treturn fmt.Errorf(\"drop: %w\", err)\n\t}\n\treturn nil\n}\n";
+    std::ofstream(dir / "kv" / "kv_test.go") << "package kv\n\nfunc TestDrop(t *testing.T) {\n\ts := open(t)\n\tcheck(t, s)\n\tcheck(t, s)\n\tif err := Drop(s.path); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n";
+    auto dropped = [&](const char* helper, const char* message) {
+        std::ofstream(dir / "kv" / "helper_test.go") << "package kv\n\nfunc open(t *testing.T) *Store {\n\tt.Helper()\n" << helper << "\treturn New(p)\n}\n";
+        Sources fresh(dir.string());
+        return findEvidence(string("    kv_test.go:8: ") + message + "remove C:\\Temp\\r1\\TestSave1\\001\\data.db: The process cannot access the file because it is being used by another process.\n", held, fresh).countsAsFinding();
+    };
+    const char* wrapped = "\tif err := os.RemoveAll(p); err != nil {\n\t\tt.Fatalf(\"clean up: %s\", err)\n\t}\n";
+    CHECK(!dropped(wrapped, "clean up: ") && dropped(wrapped, "drop: ") && dropped(wrapped, ""));
+    CHECK(!dropped("\tif err := os.RemoveAll(p); err != nil {\n\t\tt.Fatal(err)\n\t}\n", "") && dropped("\tif err := os.RemoveAll(p); err != nil {\n\t\tt.Fatal(err)\n\t}\n", "drop: "));
+    CHECK(dropped("\tdefer os.RemoveAll(p)\n\t_ = os.Remove(q)\n", ""));
+    // "replace a b" is how a library may word its rename
+    e = findEvidence("    kv_test.go:8: open store: replace C:\\Temp\\r1\\TestSave1\\001\\data.db C:\\x: Access is denied.\n", held, src);
+    CHECK(e.operation == "rename");
 
     // "remove" is not "move", and a helper file outside *_test.go is read as well
     std::ofstream(dir / "helpers.go") << "package store\n\nfunc check(t *testing.T, err error) {\n\tif err != nil {\n\t\tt.Fatalf(\"err: %v\", err)\n\t}\n}\n";
@@ -313,6 +377,11 @@ static void evidence() {
     CHECK(!findEvidence("    store_test.go:11: rename C:\\Temp\\r1\\other.tmp C:\\Temp\\r1\\other: Access is denied.\n", held, src));
     CHECK(!findEvidence("    store_test.go:11: open C:\\Temp\\r1\\TestSave1\\001\\data.db.bak: Access is denied.\n", held, src));
 
+    // a name without a dot counts in quotes only
+    CHECK(findEvidence("PermissionError: [WinError 32] being used by another process: 'store'\n", {"D:\\w\\p\\store"}, src));
+    CHECK(!findEvidence("PermissionError: [WinError 32] store is being used by another process: 'x store'\n", {"D:\\w\\p\\store"}, src));
+    CHECK(bestHint("Saves the file\n----\nTraceback (most recent call last):\n  File \"a.py\", line 1, in f\n    g()\nFileExistsError: 'a'\n\n") == "FileExistsError: 'a'");
+
     // Python: doubled backslashes, and the frames say whose call it was
     held = {"D:\\t\\pytest-0\\test_set0\\.env"};
     e = findEvidence(R"(tests\test_set.py:12: 
@@ -333,6 +402,59 @@ E   PermissionError: [WinError 32] The process cannot access the file because it
 C:\Python312\Lib\shutil.py:666: PermissionError
 )", held, src);
     CHECK(e.operation == "delete" && e.origin == Origin::Test);
+    // unittest removes a folder after the test: every frame is in the standard library
+    e = findEvidence(R"(>                   os.unlink(fullname)
+E                   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'D:\\t\\pytest-0\\test_set0\\.env'
+
+C:\Python312\Lib\shutil.py:625: PermissionError
+
+During handling of the above exception, another exception occurred:
+C:\Python312\Lib\tempfile.py:952: in __exit__
+    self.cleanup()
+C:\Python312\Lib\shutil.py:790: in rmtree
+    return _rmtree_unsafe(path, onexc)
+
+>                   _os.unlink(path)
+E                   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'D:\\t\\pytest-0\\test_set0\\.env'
+
+C:\Python312\Lib\tempfile.py:911: PermissionError
+)", held, src);
+    CHECK(e && e.origin == Origin::Test);
+    // Python's own traceback, as in JUnit XML from unittest or in what a child process printed
+    auto native = [&](const string& file, const string& code) {
+        return findEvidence("Traceback (most recent call last):\n  File \"D:\\w\\p\\tests\\test_set.py\", line 9, in test_set\n    save(p)\n  File \"" + file + "\", line 215, in save\n    " + code +
+                            "\n  File \"C:\\Python312\\Lib\\shutil.py\", line 850, in move\nPermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'D:\\\\t\\\\pytest-0\\\\test_set0\\\\.env'\n", held, src);
+    };
+    e = native("D:\\w\\p\\src\\main.py", "shutil.move(a, b)");
+    CHECK(e.origin == Origin::Project && e.where == "D:\\w\\p\\src\\main.py:215" && e.operation == "rename");
+    e = native("D:\\w\\p\\tests\\test_set.py", "shutil.move(a, b)");
+    CHECK(e.origin == Origin::Test);
+    e = native("D:\\w\\p\\src\\main.py", "os.unlink(p)");
+    CHECK(e.countsAsFinding() && e.operation == "delete");
+
+    std::filesystem::create_directories(dir / "tests");
+    // a Rust test that returns its error: no line is printed, so the whole test function is read
+    std::ofstream(dir / "tests" / "returns.rs") << "#[test]\nfn stores() -> R {\n    fs::write(&p, b\"x\")?;\n    store.put(&p)?;\n    Ok(())\n}\n\n#[test]\nfn moves() -> R {\n    fs::rename(&p, &q)?;\n    store.put(&p)?;\n    Ok(())\n}\n";
+    Sources returns(dir.string());
+    const string plain32 = "Error: Os { code: 32, kind: Uncategorized, message: \"used by another process\" }\n";
+    CHECK(findEvidence(plain32, {}, returns, "stores").countsAsFinding() && !findEvidence(plain32, {}, returns, "moves").countsAsFinding());
+    CHECK(!findEvidence(plain32, {}, returns, "elsewhere").countsAsFinding() && !findEvidence(plain32, {}, returns).countsAsFinding());
+    const string plain5 = "Error: IOError(Os { code: 5, kind: PermissionDenied, message: \"Access is denied.\" })\n";
+    CHECK(findEvidence(plain5, {}, returns, "stores").origin == Origin::Project && !findEvidence(plain5, {}, returns, "moves"));
+
+    // JUnit XML starts with the message, which does not say what was called
+    e = findEvidence("PermissionError: [WinError 32] being used by another process: 'D:\\\\t\\\\a.tmp'\n>   os.replace(a, b)\nE   PermissionError: [WinError 32] being used by another process: 'D:\\\\t\\\\a.tmp' -> 'D:\\\\t\\\\a'\n\nsrc\\main.py:9: PermissionError\n", {"D:\\t\\a.tmp"}, src);
+    CHECK(e.operation == "rename" && e.where == "src\\main.py:9" && e.countsAsFinding());
+
+    // An assertion that prints an error object: its place says nothing about the call
+    std::ofstream(dir / "tests" / "test_cli.py") << "def test_run(tmp):\n    r = invoke(tmp)\n    assert r.exit_code == 0\n\n\ndef test_own(tmp):\n    r = attempt(lambda: os.rename(tmp, 'x'))\n    assert r.exit_code == 0\n";
+    Sources cli(dir.string());
+    const string quoted = "    args = ['D:\\\\t\\\\pytest-0\\\\a.tmp']\n>   assert r.exit_code == 0\nE   assert 1 == 0\nE    +  where 1 = <Result PermissionError(13, 'The process cannot access the file because it is being used by another process')>.exit_code\n\ntests\\test_cli.py:3: AssertionError\n";
+    CHECK(findEvidence(quoted, {"D:\\t\\pytest-0\\a.tmp"}, cli, "test_run").countsAsFinding());
+    e = findEvidence(quoted, {"D:\\t\\pytest-0\\a.tmp"}, cli, "test_own");
+    CHECK(e && !e.countsAsFinding());
+    e = findEvidence("  expected [Error: EPERM: operation not permitted, rename 'C:\\Temp\\r1\\TestSave1\\001\\data.db' -> 'b'] to be falsy\n      at Context.<anonymous> (test/expect.js:96:13)\n", {"C:\\Temp\\r1\\TestSave1\\001\\data.db"}, src);
+    CHECK(e.countsAsFinding() && e.origin == Origin::Unknown);
 
     // Node: file URLs and the deepest frame first
     held = {"D:\\w\\test.db"};
@@ -364,6 +486,9 @@ static Run run(const string& holder, std::vector<TestResult> tests, int held = 1
 }
 
 static void comparing() {
+    // Node's details start with the time and the kind of the test
+    CHECK(bestHint("  ---\n  duration_ms: 8.1\n  type: 'test'\n  location: 'C:\\a.cjs:66:3'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    \n    true !== false\n    \n  code: 'ERR_ASSERTION'\n") == "Expected values to be strictly equal: true !== false");
+    CHECK(bestHint("  ---\n  duration_ms: 8.1\n  failureType: 'testCodeFailure'\n  error: 'removal failed'\n  code: 'X'\n") == "removal failed");
     Sources src("does-not-exist");
     const string bad = "  Error: EBUSY: resource busy or locked, rename 'C:\\t\\one\\two\\a.dat' -> 'b'\n";
     const Status P = Status::Pass, F = Status::Fail;
@@ -376,8 +501,24 @@ static void comparing() {
     CHECK(v.findings.size() == 2 && v.findings[0].test == "a" && v.findings[1].test == "p/x");
     CHECK(v.unclear.size() == 1 && v.unclear[0].test == "b");
     CHECK(v.unsteady.size() == 1 && v.unsteady[0].test == "c");
+    string text = report({}, plain, v);
+    CHECK(contains(text, "  c\n    failed in  1 of 2 runs\n") && contains(text, "that file made it fail"));
+    CHECK(contains(text, "2 of 5 steady tests failed only while a file was held.\n1 more failed in some held runs and passed in others.\n"));
+    // what such a test printed is shown, and a test that printed nothing says so
+    std::vector<Run> now = {run("strict", {{"a", F, ""}, {"b", F, "expected 1, got 2"}}), run("strict", {{"a", F, ""}, {"b", P, ""}})};
+    text = report({}, plain, compare({run("", {{"a", P, ""}, {"b", P, ""}})}, now, src));
+    CHECK(contains(text, "output     expected 1, got 2\n") && contains(text, "  a\n    holder     strict\n    output     none for this test\n"));
+    Verdict none = v;
+    none.findings.clear();
+    CHECK(contains(report({}, plain, none), "No failure was tied to a held file in every run in 5 steady tests."));
     CHECK(v.exitCode() == 1);
 
+    // the last plain run stopped early: a test without a result was not proven wrong
+    Verdict early = v;
+    size_t before = early.findings.size();
+    confirm(early, run("", {{"b", P, ""}}));
+    CHECK(early.findings.size() == before && early.stillFailing.empty() && early.unchecked > 0);
+    CHECK(contains(report({}, plain, early), "The last plain run gave no result for "));
     // a mess left behind is not a finding
     confirm(v, run("", {{"a", F, ""}, {"b", P, ""}, {"p/x", P, ""}}));
     CHECK(v.findings.size() == 1 && v.findings[0].test == "p/x");
@@ -548,6 +689,10 @@ static void hidden() {
     v = compare(plain, {run("shared", {{"a", P, ""}, {"b", P, ""}, {"pkg TestSave/web", F, "    web_test.go:40: got 500, want 200\n"}}, {"TestSaveAll123\\001"})}, src);
     CHECK(v.findings.empty() && v.unclear.size() == 1 && v.unclear[0].moved.empty() && v.blocked.size() == 1);
 
+    // a rename that a failed test shows itself is not listed as one without a test
+    v = compare(plain, {run("shared", {{"a", F, "rename C:\\t\\3\\one\\db.json.tmp-5 C:\\t\\3\\one\\db.json: Access is denied."}, {"b", F, "got 500"}}, {"one", "two"})}, src);
+    CHECK(v.findings.size() == 1 && v.unclear.size() == 1 && v.blocked.size() == 1 && contains(v.blocked[0], "\\two\\"));
+
     Run tap = run("shared", {{"a", P, ""}, {"b", P, ""}, {"pkg TestSave/web", F, "got 500"}}, {"store-x1y2z3w4"});
     std::vector<Run> tapBefore = plain;
     tap.results.format = tapBefore[0].results.format = "tap";
@@ -646,6 +791,28 @@ static void hidden() {
     CHECK(rust("fn help(p: &Path) -> R {\n    fs::rename(p, q)?;\n}", {"one"}).findings.empty());
     CHECK(rust("#[test]\nfn b() -> R {\n    fs::rename(p, q)?;\n}", {}).findings.size() == 1);
 
+    // the program hides that it could not delete its temp file, and the test finds the file
+    auto left = [&](const char* holder, const char* text, bool stays, const char* body) {
+        std::ofstream(dir / "src" / "left_test.go") << "package a\n\nfunc TestLeft(t *testing.T) {\n" << body << "\tSave(p)\n}\n";
+        Run before = run("", {{"pkg TestLeft", P, ""}}, {}), now = run(holder, {{"pkg TestLeft", F, text}}, {});
+        before.record.events = {{E::Added, 5, "C:\\t\\1\\x\\.state-3511", {}}};
+        if (!stays) before.record.events.push_back({E::Removed, 6, "C:\\t\\1\\x\\.state-3511", {}});
+        now.record.events = {{E::Added, 5, "C:\\t\\3\\x\\.state-97", {}}, {E::Removed, 300, "C:\\t\\3\\x\\.state-97", {}}};
+        now.record.holds = {{"C:\\t\\3\\x\\.state-97", 5, 205}};
+        now.heldPaths = {"C:\\t\\3\\x\\.state-97"};
+        now.held = 1;
+        now.record.allowDelete = now.holder == "shared";
+        Sources fresh(dir.string());
+        Verdict r = compare({before}, {now}, fresh);
+        CHECK(r.findings.empty() || contains(report({}, {before}, r), "a delete did not happen, strict holder\n    held file  C:\\t\\3\\x\\.state-97\n"));
+        return r.findings.size() == 1;
+    };
+    CHECK(left("strict", "temp file leaked: [- .state-97 - a.json]", false, ""));
+    CHECK(!left("shared", "temp file leaked: [- .state-97 - a.json]", false, ""));   // this holder lets it delete
+    CHECK(!left("strict", "temp file leaked", false, "") && !left("strict", "found .state-98", false, ""));
+    CHECK(!left("strict", "temp file leaked: [- .state-97 - a.json]", true, ""));   // stays in the plain runs too
+    CHECK(!left("strict", "temp file leaked: [- .state-97 - a.json]", false, "\tos.Remove(q)\n"));   // the test may have done it
+
     // in a file with code and tests, only what is compiled for tests alone can be such a helper
     auto inCode = [&](const string& code) {
         std::ofstream(dir / "src" / "mix.rs") << code << "\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn a() {\n        log.write(1);\n        log.write(2).unwrap();\n    }\n}\n";
@@ -687,6 +854,7 @@ int main() {
     tapOutput();
     cargo();
     junit();
+    unittest();
     wholeCommand();
     codes();
     evidence();

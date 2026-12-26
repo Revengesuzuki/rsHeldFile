@@ -64,16 +64,21 @@ void list(string& out, const Setup& s, const std::vector<Change>& items, const s
     for (size_t i = 0; i < max; i++) {
         const Change& c = items[i];
         out += "\n  " + c.test + "\n";
+        if (!c.times.empty()) out += "    failed in  " + c.times + " runs\n";
         if (!c.evidence) {
             if (!c.moved.empty()) {
                 out += "    a rename did not happen, " + c.holder + " holder\n";
                 out += "    held file  " + shorten(c.clue, s) + "\n";
                 out += "    expected   " + shorten(c.moved, s) + "\n";
+            } else if (c.left) {
+                out += "    a delete did not happen, " + c.holder + " holder\n";
+                out += "    held file  " + shorten(c.clue, s) + "\n";
             } else {
                 out += "    holder     " + c.holder + "\n";
                 if (!c.clue.empty()) out += "    look at    " + shorten(c.clue, s) + ", which was held; the output names it or its folder\n";
             }
             if (!c.hint.empty()) out += "    output     " + cut(shorten(c.hint, s), 300) + "\n";
+            else if (title != "Did not finish") out += "    output     none for this test\n";
             continue;
         }
         out += "    " + c.evidence.operation + " failed with error " + c.evidence.code + ", " + c.holder + " holder\n";
@@ -155,12 +160,13 @@ string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {
     if (!v.blocked.empty()) {
         out += "\nRenames that did not happen while a file was held (" + std::to_string(v.blocked.size()) + ")\n  They work in the plain runs. The output does not show which test they belong to.\n";
         const string& reader = runs[0].results.format;
-        if (reader == "tap" || reader == "cargo" || reader == "junit")
-            out += string("  ") + (reader == "tap" ? "TAP" : reader == "cargo" ? "Cargo" : "JUnit XML") + " does not say which folder a test uses. If the error message of a test contains the path of\n  its temp folder, the next report can tie the rename to it.\n";
+        if (reader == "tap" || reader == "cargo" || reader == "unittest" || reader == "junit")
+            out += string("  ") + (reader == "tap" ? "TAP" : reader == "cargo" ? "Cargo" : reader == "unittest" ? "unittest" : "JUnit XML") + " does not say which folder a test uses. If the error message of a test contains the path of\n  its temp folder, the next report can tie the rename to it.\n";
         out += "\n";
         for (size_t i = 0; i < v.blocked.size() && (s.showAll || i < 10); i++) out += "  " + shorten(v.blocked[i], s) + "\n";
     }
-    list(out, s, v.unsteady, "Failed in some held runs only", "Not counted.");
+    list(out, s, v.unsteady, "Failed in some held runs only",
+         "Passed in the others with the same holder, so they are not counted. Where a held file and an error are shown,\n  that file made it fail, and timing decides how often it happens.");
     list(out, s, v.unfinished, "Did not finish", "Passed without a holder and gave no result with one. Not tested.");
     if (!v.unfinished.empty())
         for (const Run& r : runs)
@@ -169,6 +175,13 @@ string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {
                 break;
             }
     list(out, s, v.stillFailing, "Still fails without a holder", "Something an earlier run left behind may be the cause. Not counted.");
+
+    std::set<string> now;   // the same test may be listed for both holders, or be a finding with one of them
+    for (const Change& c : v.unsteady) now.insert(c.test);
+    for (const Change& c : v.findings) now.erase(c.test);
+    auto sometimes = [&](const char* more) {
+        if (!now.empty()) out += std::to_string(now.size()) + " " + more + "failed in some held runs and passed in others.\n";
+    };
 
     out += "\n";
     for (const string& h : v.notTested) out += "NOT TESTED with the " + h + " holder: no file was held.\n";
@@ -179,12 +192,15 @@ string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {
         std::set<string> tests;   // one test may be listed for both holders
         for (const Change& c : v.findings) tests.insert(c.test);
         out += std::to_string(tests.size()) + " of " + plural(v.stable, "steady test") + " failed only while a file was held.\n";
+        sometimes("more ");
     } else if (v.exitCode() == 2) {
         out += "No full answer. See above for what was not tested.\n";
     } else {
-        out += "No failure was tied to a held file in " + plural(v.stable, "steady test") + ".";
+        out += string("No failure was tied to a held file") + (v.unsteady.empty() ? "" : " in every run") + " in " + plural(v.stable, "steady test") + ".";
         if (!v.unclear.empty()) out += " " + plural(v.unclear.size(), "test") + " changed for a reason the output does not show.";
         out += "\n";
+        sometimes("");
     }
+    if (v.unchecked) out += "The last plain run gave no result for " + plural(v.unchecked, "changed test") + ", so what an earlier run left behind may be the cause there.\n";
     return out;
 }

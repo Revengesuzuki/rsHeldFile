@@ -39,8 +39,16 @@ public:
     // an error that names no file may be the helper's.
     bool hasFileHelper(std::string_view path);
 
-    // Does the test function with this name (lower case) rename files itself?
-    bool testRenames(const std::string& name);
+    // Could a helper in the Go tests next to this file have caused the error? It renames or deletes
+    // files itself, and "before", the message up to the operating system's part, fits what it says.
+    Origin goHelper(std::string_view path, const std::string& operation, std::string_view before);
+
+    // Is there a Rust test with this name (lower case) that leaves renames and deletes to the project?
+    bool leavesFilesAlone(const std::string& name);
+
+    // Does the test function with this name (lower case) rename files itself, or delete them?
+    bool testRenames(const std::string& name) { return testCalls(name, false); }
+    bool testDeletes(const std::string& name) { return testCalls(name, true); }
 
 private:
     void index();
@@ -48,7 +56,8 @@ private:
     std::string root;
     bool indexed = false;
     std::multimap<std::string, std::string> byName;   // lowered base name, full path
-    std::map<std::string, bool> renames;              // answers of testRenames
+    bool testCalls(const std::string& name, bool deleting);
+    std::map<std::string, bool> calls;                // answers of testCalls
 };
 
 // Texts for 5, 32, 33 and 145 in the language Windows runs in, next to the English ones.
@@ -65,7 +74,8 @@ std::string namedIn(std::string_view text, const std::vector<std::string>& paths
 enum class Naming { No, Loose, Exact };
 Naming namesFile(std::string_view text, const std::string& path);
 
-Evidence findEvidence(std::string_view detail, const std::vector<std::string>& heldPaths, Sources& sources);
+// "test" is the name of the test function, in lower case.
+Evidence findEvidence(std::string_view detail, const std::vector<std::string>& heldPaths, Sources& sources, const std::string& test = {});
 
 // The line a crashed test process left behind, if a held file caused the crash.
 Evidence findCrash(std::string_view output, const std::vector<std::string>& heldPaths, Sources& sources);

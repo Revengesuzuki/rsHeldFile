@@ -29,6 +29,8 @@ struct Change {
     std::string moved;   // "a -> b", a rename that the plain runs did and this one did not
     std::string clue;    // a held file that the output names without an error
     std::string shape;   // of the file in "moved", when the output gives only its name
+    bool left = false;        // "clue" is a file that the plain runs delete and this one did not
+    std::string times = {};   // "1 of 2" for a test that failed in some held runs only
 };
 
 struct Verdict {
@@ -39,6 +41,7 @@ struct Verdict {
     std::vector<Change> unsteady;         // failed in some held runs only
     std::vector<Change> unfinished;       // passed before, gave no result while files were held
     std::vector<Change> stillFailing;     // also fails afterwards without a holder
+    int unchecked = 0;                    // changed tests that the last plain run gave no result for
     std::vector<std::string> blocked;     // renames that did not happen and belong to no listed test
     std::vector<std::string> notTested;   // holders that held nothing
 
