@@ -16,6 +16,7 @@ int main() {
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <sstream>
 
 #include "compare.hpp"
@@ -162,13 +163,14 @@ private:
     bool covered(const wstring& folder) const {
         return std::any_of(watched.begin(), watched.end(), [&](const wstring& w) { return _wcsnicmp((folder + L"\\").c_str(), (w + L"\\").c_str(), w.size() + 1) == 0; });
     }
-    bool run(int holder, Run& out, string& error);   // holder: -1 plain, else index into o.holders
+    bool run(int holder, Run& out, string& error, const std::vector<wstring>& command);   // holder: -1 plain, else index into o.holders
+    bool runAlone(Verdict& v, const Run& after, Sources& sources, string& error);
     void save(const Run& r) const;
 
     const Options& o;
     wstring project, work, junit, keep;
     std::vector<wstring> watched;   // without the temp folder, which is new in every run
-    bool made = false;
+    bool made = false, alone = false;   // alone: only one test runs
     int count = 0;
 };
 
@@ -197,7 +199,7 @@ string Session::prepare() {
     return {};
 }
 
-bool Session::run(int holderIndex, Run& r, string& error) {
+bool Session::run(int holderIndex, Run& r, string& error, const std::vector<wstring>& command) {
     wstring temp = work + L"\\" + std::to_wstring(++count);
     CreateDirectoryW(temp.c_str(), nullptr);
     // Go's t.TempDir prefers GOTMPDIR, so that has to point at the watched folder too
@@ -215,7 +217,7 @@ bool Session::run(int holderIndex, Run& r, string& error) {
     FILETIME now;
     GetSystemTimeAsFileTime(&now);
     ULONGLONG since = (ULONGLONG)now.dwHighDateTime << 32 | now.dwLowDateTime;
-    ProcessResult p = runCommand(o.test, project, vars, o.timeout);
+    ProcessResult p = runCommand(command, project, vars, o.timeout);
     holder.stop();
     if (!p.started) {
         error = p.error;
@@ -259,7 +261,7 @@ bool Session::run(int holderIndex, Run& r, string& error) {
 
 void Session::save(const Run& r) const {
     if (keep.empty()) return;
-    fs::path base = fs::path(keep) / (std::to_wstring(count) + L"-" + wide(r.holder.empty() ? "plain" : r.holder));
+    fs::path base = fs::path(keep) / (std::to_wstring(count) + L"-" + wide((r.holder.empty() ? "plain" : r.holder) + (alone ? "-alone" : "")));
     std::ofstream(fs::path(base.wstring() + L"-output.txt"), std::ios::binary) << r.output;
     if (!r.xml.empty()) std::ofstream(fs::path(base.wstring() + L"-results.xml"), std::ios::binary) << r.xml;
     std::ofstream events(fs::path(base.wstring() + L"-events.txt"), std::ios::binary);
@@ -268,6 +270,38 @@ void Session::save(const Run& r) const {
     if (r.holder.empty()) return;
     std::ofstream held(fs::path(base.wstring() + L"-held.txt"), std::ios::binary);
     for (const Hold& h : r.record.holds) held << h.from << '\t' << h.path << '\n';
+}
+
+// Some runners do not say which folder a test uses. If only one test runs, every file is its own.
+bool Session::runAlone(Verdict& v, const Run& after, Sources& sources, string& error) {
+    std::vector<string> usual;
+    for (const wstring& a : o.test) usual.push_back(utf8(a));
+    alone = true;
+    std::map<string, Run> plain;   // by test, which may be listed for both holders
+    std::vector<Change> rest;
+    double seconds = 0;
+    for (Change& c : v.unclear) {
+        std::vector<wstring> command;
+        const TestResult* known = after.results.find(c.test);
+        for (const string& a : aloneCommand(usual, c.test, known ? known->own : string())) command.push_back(wide(a));
+        const bool enough = plain.size() >= 5 && (seconds > 60 || plain.size() >= 30);
+        if (command.empty() || !c.evidence.heldPath.empty() || !v.unexplained.contains(c.holder) || (enough && !plain.contains(c.test))) {
+            rest.push_back(c);
+            continue;
+        }
+        if (plain.empty()) puts("Runs of single tests whose cause is not shown..."), fflush(stdout);
+        auto [it, fresh] = plain.try_emplace(c.test);
+        Run held;
+        if (fresh && !run(-1, it->second, error, command)) return false;
+        const int holder = int(std::find_if(o.holders.begin(), o.holders.end(), [&](bool h) { return holderName(h) == c.holder; }) - o.holders.begin());
+        if (!run(holder, held, error, command)) return false;
+        seconds += held.seconds + (fresh ? it->second.seconds : 0);
+        (explainAlone(c, after, it->second, held, sources) ? v.findings : rest).push_back(c);
+    }
+    v.unclear = rest;
+    v.alone = (int)plain.size();
+    if (v.unclear.empty() && v.unsteady.empty()) v.blocked.clear(), v.stayed.clear();   // nothing left that they could explain
+    return true;
 }
 
 int Session::go() {
@@ -288,7 +322,7 @@ int Session::go() {
         printf("%s...\n", what);
         fflush(stdout);
         into.emplace_back();
-        return run(holder, into.back(), error);
+        return run(holder, into.back(), error, o.test);
     };
     auto broken = [&] {
         fprintf(stderr, "NOT TESTED: %s\n", error.c_str());
@@ -308,6 +342,7 @@ int Session::go() {
             if (!step(-1, after, "Last plain run, to rule out leftovers")) return broken();
             confirm(v, after[0]);
             plain.push_back(std::move(after[0]));
+            if (!runAlone(v, plain.back(), sources, error)) return broken();
         }
     }
     std::vector<Run> all = plain;

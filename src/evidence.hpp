@@ -39,11 +39,12 @@ public:
 
     // Does a helper in this Rust file's tests rename or delete files and pass the error on, or does a
     // test open a file that nobody else may have open? Then an error that names no file may be theirs.
-    bool hasFileHelper(std::string_view path);
+    bool hasFileHelper(std::string_view path, bool renamesOnly = false);
 
     // Could a helper in the Go tests next to this file have caused the error? It renames or deletes
     // files itself, and "before", the message up to the operating system's part, fits what it says.
-    Origin goHelper(std::string_view path, const std::string& operation, std::string_view before);
+    // Tests other than "test", the one that failed, are no helpers.
+    Origin goHelper(std::string_view path, const std::string& operation, std::string_view before, const std::string& test);
 
     // Is there a Rust test with this name (lower case) that leaves renames and deletes to the project?
     bool leavesFilesAlone(const std::string& name);
@@ -52,11 +53,18 @@ public:
     bool testRenames(const std::string& name) { return testCalls(name, false); }
     bool testDeletes(const std::string& name) { return testCalls(name, true); }
 
+    // Does this test rename files, or could a helper next to it in Rust?
+    bool testOrHelperRenames(const std::string& name);
+
     // Does no Go test in the folder of this test file delete files, and no helper package for tests either?
     bool goTestsDeleteNothing(std::string_view path);
 
     // Are there Node tests here, and does none of their files delete anything?
     bool nodeTestsDeleteNothing();
+
+    // Does a file with this Node test rename files? If no file has the title as it is, any may be meant.
+    // Jest puts the titles of the suites in front, so the end of "title" is enough.
+    bool nodeTestRenames(const std::string& title);
 
 private:
     void index();

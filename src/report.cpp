@@ -70,6 +70,7 @@ void list(string& out, const Setup& s, const std::vector<Change>& items, const s
                 out += "    a rename did not happen, " + c.holder + " holder\n";
                 out += "    held file  " + shorten(c.clue, s) + "\n";
                 out += "    expected   " + shorten(c.moved, s) + "\n";
+                if (c.alone) out += "    seen when  the test ran by itself\n";
             } else if (c.left) {
                 out += "    a delete did not happen, " + c.holder + " holder\n";
                 out += "    held file  " + shorten(c.clue, s) + "\n";
@@ -205,6 +206,7 @@ string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {
         out += "\n";
         sometimes("");
     }
+    if (v.alone) out += plural(v.alone, "test") + " ran again alone, because the output did not show which files " + (v.alone == 1 ? "it uses" : "they use") + ".\n";
     if (v.renamed) out += plural(v.renamed, "test") + (v.renamed == 1 ? " was left out, because its name changes" : " were left out, because their names change") + " from run to run.\n";
     if (v.unchecked) out += "The last plain run gave no result for " + plural(v.unchecked, "changed test") + ", so what an earlier run left behind may be the cause there.\n";
     return out;

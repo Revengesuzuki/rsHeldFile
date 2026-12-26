@@ -37,7 +37,7 @@ static std::string checkIn(const std::wstring& dir, bool allowDelete) {
 
 std::string selfCheck(const std::wstring& parent, bool allowDelete) {
     std::wstring dir = parent + L"\\rsheldfile-check-" + std::to_wstring(GetCurrentProcessId());
-    if (!CreateDirectoryW(dir.c_str(), nullptr)) return "cannot create " + utf8(dir) + ": " + systemText(GetLastError());
+    if (!makeNewFolder(dir)) return "cannot create " + utf8(dir) + ": " + systemText(GetLastError());
     std::string problem = checkIn(dir, allowDelete);
     removeTree(dir);
     return problem;

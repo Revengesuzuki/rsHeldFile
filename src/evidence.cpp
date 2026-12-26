@@ -67,6 +67,43 @@ bool namesPath(string_view line, string_view part) {
     return false;
 }
 
+// Is "shown", a path in the output that ends in the file's name, that of another file? Every test may
+// have such a file in a folder of its own. A folder with a short name, "RUNNER~1", may be any.
+// "cut": the path may go on to the left, because a space stands there.
+bool otherFile(string_view shown, string_view path, bool cut) {
+    auto parts = [](string_view s) {
+        std::vector<string_view> out;
+        for (size_t from = 0, to; from <= s.size(); from = to + 1) {
+            to = std::min(s.find('\\', from), s.size());
+            out.push_back(s.substr(from, to - from));
+        }
+        return out;
+    };
+    std::vector<string_view> a = parts(shown), b = parts(path);
+    auto same = [](string_view x, string_view y) { return x == y || contains(x, "~") || contains(y, "~"); };
+    for (size_t n = 2; n <= a.size(); n++) {   // from the folder of the file upwards
+        string_view x = a[a.size() - n];
+        if (x.empty() || x == "." || x == ".." || x == "...") return false;
+        if (n > b.size()) return true;
+        string_view y = b[b.size() - n];
+        if (same(x, y) || (cut && n == a.size() && y.ends_with(x))) continue;
+        // The same folder may have two names, a link for instance. Then nothing above it is the same.
+        return a[0].size() != 2 || a[0][1] != ':' || (a[0] == b[0] && a.size() > 2 && b.size() > 2 && a[1] == b[1]) || n == 2;
+    }
+    return false;
+}
+
+// Does the text have this name, alone or in a path that may be that of the file?
+bool namesInFolder(const string& text, const string& name, string_view path) {
+    for (size_t at = 0; (at = text.find(name, at)) != string::npos; at++) {
+        if (!namesPath(string_view(text).substr(at ? at - 1 : 0, name.size() + 3), name)) continue;
+        size_t from = at;
+        while (from > 0 && !contains("/ \t'\"()[]<>|,;=", string_view(text).substr(from - 1, 1))) from--;
+        if (!otherFile(string_view(text).substr(from, at + name.size() - from), path, from > 0 && text[from - 1] == ' ')) return true;
+    }
+    return false;
+}
+
 // The held file itself, or a folder above it that the program tried to move. On a line that has
 // no error text of its own only the full path counts: a file named LOG would match any sentence.
 string heldPathIn(string_view line, const std::vector<string>& held, bool fullOnly) {
@@ -79,11 +116,11 @@ string heldPathIn(string_view line, const std::vector<string>& held, bool fullOn
     auto named = [&](const string& p) {
         size_t cut = p.rfind('\\');
         string name = p.substr(cut + 1);
-        if ((contains(name, ".") && name.size() >= 3 && namesPath(text, name)) || namesPath(text, "\\" + name)) return true;
+        if (((contains(name, ".") && name.size() >= 3 && namesPath(text, name)) || namesPath(text, "\\" + name)) && namesInFolder(text, name, p)) return true;
         if (contains(text, "'" + name + "'") || contains(text, "\"" + name + "\"")) return true;
         // a relative path, such as test/1
         for (size_t at = p.rfind('\\', cut - 1), n = 0; n < 8 && at != string::npos && at > 2; at = p.rfind('\\', at - 1), n++)
-            if (namesPath(text, string_view(p).substr(at + 1))) return true;
+            if (namesInFolder(text, p.substr(at + 1), p)) return true;
         // parents, but not the drive or the first folders on it
         for (int i = 0; i < 6 && (cut = p.rfind('\\', cut)) != string::npos && std::count(p.begin(), p.begin() + cut, '\\') >= 3; i++, cut--)
             if (namesPath(text, string_view(p).substr(0, cut))) return true;
@@ -186,7 +223,7 @@ void decide(Evidence& e, Origin o, const Place& p) {
 }
 
 // Go and Rust only print the line that reported the error, so the source has to be read.
-bool originFromReport(Evidence& e, string_view line, Sources& sources, std::initializer_list<string_view> extensions) {
+bool originFromReport(Evidence& e, string_view line, Sources& sources, std::initializer_list<string_view> extensions, const string& test) {
     auto place = placeIn(line, extensions);
     if (!place) return false;
     auto found = sources.around(place->path, place->line);
@@ -200,7 +237,7 @@ bool originFromReport(Evidence& e, string_view line, Sources& sources, std::init
         for (string_view word : {"unlinkat ", "remove ", "removeall ", "rename "})
             for (size_t at = from; at != string::npos && (at = l.find(word, at)) != string::npos; at++)
                 if (l.find_first_of("\\/", at) < l.find(' ', at + word.size())) { verb = std::min(verb, at); break; }
-        if (verb != string::npos) e.origin = sources.goHelper(place->path, e.operation, line.substr(0, verb));
+        if (verb != string::npos) e.origin = sources.goHelper(place->path, e.operation, line.substr(0, verb), test);
     }
     return true;
 }
@@ -357,30 +394,42 @@ bool originFromPython(Evidence& e, const std::vector<string>& lines, size_t at, 
 }
 
 // Node prints the deepest frame first.
-bool originFromNode(Evidence& e, const std::vector<string>& lines, size_t from) {
+bool originFromNode(Evidence& e, const std::vector<string>& lines, size_t from, Sources& sources) {
     if (contains(lines[from], "[Error: ")) return false;   // an assertion about an error that came from elsewhere
+    // The difference that an assertion of Vitest or Jest prints shows an error that was caught. It is the
+    // project's, unless the test makes such a call right there.
+    const bool compared = trim(lines[from]).starts_with("+ ") || (from > 0 && trim(lines[from - 1]) == "+ Received:");
     for (size_t i = from; i < lines.size() && i < from + 30; i++) {
         if (contains(lines[i], "node:") || contains(lines[i], "location:")) continue;
-        auto p = placeIn(lines[i], {".js", ".mjs", ".cjs", ".ts", ".mts"});
+        auto p = placeIn(lines[i], {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"});
         if (!p) continue;
         bool helper = contains(normalPath(p->path), "\\node_modules\\graceful-fs\\");
         if (helper) continue;
+        if (compared) {
+            auto found = sources.around(p->path, p->line);
+            if (found.empty()) return false;
+            bool own = std::any_of(found.begin(), found.end(), [](auto& code) {
+                return std::any_of(code.begin(), code.end(), [](const string& l) { return containsAny(lower(l), {"unlink", "rename", "rmdir", "rmsync(", ".rm(", " rm("}); });
+            });
+            decide(e, own ? Origin::Test : Origin::Project, *p);
+            return true;
+        }
         decide(e, isTestFile(p->path) ? Origin::Test : Origin::Project, *p);
         return true;
     }
     return false;
 }
 
-void findOrigin(Evidence& e, const std::vector<string>& lines, size_t at, Sources& sources) {
+void findOrigin(Evidence& e, const std::vector<string>& lines, size_t at, Sources& sources, const string& test) {
     if (contains(lines[at], "TempDir RemoveAll cleanup")) {   // Go's own t.TempDir cleanup
         e.origin = Origin::Test;
         return;
     }
-    if (originFromReport(e, lines[at], sources, {".go"})) return;
+    if (originFromReport(e, lines[at], sources, {".go"}, test)) return;
     for (size_t i = at; i-- > 0 && i + 8 > at;)   // testify puts the place a few lines above the error
-        if (contains(lines[i], "Error Trace:") && originFromReport(e, lines[i], sources, {".go"})) return;
+        if (contains(lines[i], "Error Trace:") && originFromReport(e, lines[i], sources, {".go"}, test)) return;
     if (originFromPython(e, lines, at, sources)) return;
-    if (originFromNode(e, lines, at)) return;
+    if (originFromNode(e, lines, at, sources)) return;
     if (std::any_of(lines.begin(), lines.end(), [](const string& l) { return trim(l) == "failureType: 'hookFailed'"; })) {   // node --test: afterEach and the like
         e.origin = Origin::Test;
         return;
@@ -398,7 +447,7 @@ void findOrigin(Evidence& e, const std::vector<string>& lines, size_t at, Source
                 return;
             }
     for (size_t i = at + 1; i-- > 0 && i + 4 > at;)
-        if (contains(lines[i], "panicked at") && originFromReport(e, lines[i], sources, {".rs"})) return;
+        if (contains(lines[i], "panicked at") && originFromReport(e, lines[i], sources, {".rs"}, test)) return;
 }
 
 // The error line may not say what was called, but pytest's "> code" line above it does.
@@ -508,10 +557,10 @@ void Sources::index() {
             auto full = it->path().u8string();
             byName.emplace(name, string(full.begin(), full.end()));
         }
-        for (string_view ext : {".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"}) {
+        for (string_view ext : {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"}) {
             auto full = it->path().u8string();
             string path(full.begin(), full.end());
-            if (name.ends_with(ext) && isTestFile(string_view(path).substr(std::min(path.size(), root.size() + 1)))) nodeTests.push_back(path);
+            if (name.ends_with(ext) && isTestFile(string_view(path).substr(std::min(path.size(), root.size() + 1)))) nodeTests.push_back(path), byName.emplace(name, path);
         }
     }
 }
@@ -563,7 +612,7 @@ std::vector<std::vector<string>> Sources::around(string_view path, int line) {
     return out;
 }
 
-bool Sources::hasFileHelper(string_view path) {
+bool Sources::hasFileHelper(string_view path, bool renamesOnly) {
     for (const auto& lines : files(path)) {
         bool tests = isTestFile(path), marked = false, helper = true;
         bool onlyNext = false, onlyThis = false;   // #[cfg(test)] stood before the next item, or before this function
@@ -584,15 +633,25 @@ bool Sources::hasFileHelper(string_view path) {
                 onlyNext = false;
             }
             if ((!tests && !onlyThis) || handlesError(l)) continue;
-            if (contains(l, "share_mode(0)")) return true;   // fails on a held file wherever the test calls it
+            if (!renamesOnly && contains(l, "share_mode(0)")) return true;   // fails on a held file wherever the test calls it
             if (!helper) continue;
-            if (containsAny(l, renames) || containsAny(l, deletes) || contains(l, ".persist(")) return true;
+            if (containsAny(l, renames) || (!renamesOnly && containsAny(l, deletes)) || contains(l, ".persist(")) return true;
         }
     }
     return false;
 }
 
-Origin Sources::goHelper(string_view path, const string& operation, string_view before) {
+bool Sources::testOrHelperRenames(const string& name) {
+    if (testRenames(name)) return true;
+    for (auto& [file, path] : byName) {
+        if (!file.ends_with(".rs")) continue;
+        std::vector<string> lines = readLines(path);
+        if (std::any_of(lines.begin(), lines.end(), [&](const string& l) { return contains(" " + lower(l), " fn " + name + "("); }) && hasFileHelper(path, true)) return true;
+    }
+    return false;
+}
+
+Origin Sources::goHelper(string_view path, const string& operation, string_view before, const string& test) {
     if (!indexed) index();
     string wanted = normalPath(path);
     bool wraps = string_view(trim(before)).ends_with(":") && before.rfind(": ") != before.find(": ");   // more than "file.go:8: "
@@ -604,9 +663,11 @@ Origin Sources::goHelper(string_view path, const string& operation, string_view 
         for (auto& [name, file] : byName) {
             if (!name.ends_with("_test.go") || normalPath(file) != folder + name) continue;
             std::vector<string> lines = readLines(file);
+            bool another = false;   // inside a test that did not fail here, which is no helper
             for (size_t i = 0; i < lines.size(); i++) {
                 string l = lower(trim(lines[i]));
-                if (!containsAny(l, operation == "rename" ? renames : deletes) || !(contains(l, "err") || l.starts_with("return "))) continue;   // the error is dropped
+                if (lines[i].starts_with("func ")) another = !test.empty() && l.starts_with("func test") && !l.starts_with("func " + test + "(");
+                if (another || !containsAny(l, operation == "rename" ? renames : deletes) || !(contains(l, "err") || l.starts_with("return "))) continue;   // the error is dropped
                 string text;
                 for (size_t k = i; k < lines.size() && k < i + 3 && text.empty(); k++)
                     if (size_t open = lines[k].find('"'), end = lines[k].find('%'); open < end && end != string::npos) text = lines[k].substr(open + 1, end - open - 1);
@@ -644,6 +705,24 @@ bool Sources::nodeTestsDeleteNothing() {
                 if (containsAny(" " + lower(line), {"fs.unlink", "fs.rm", "promises.unlink", "promises.rm", "unlinksync", "rmsync", "rmdirsync", "removesync", "emptydir", "rimraf", "fs-extra", " unlink", " rm(", " rm,", " rm ", " rmdir", "fs/promises", " del("})) nodeAnswer = 0;
     }
     return nodeAnswer;
+}
+
+bool Sources::nodeTestRenames(const string& title) {
+    if (!indexed) index();
+    bool named = false, renames = false, others = false;
+    for (const string& path : nodeTests) {
+        bool here = false, moves = false;
+        for (const string& line : readLines(path)) {
+            moves = moves || contains(lower(line), "rename");
+            for (char quote : {'\'', '"', '`'})
+                for (size_t from = 0, to; (from = line.find(quote, from)) != string::npos && (to = line.find(quote, from + 1)) != string::npos; from = to)
+                    here = here || (to - from > 3 && title.ends_with(string_view(line).substr(from + 1, to - from - 1)));
+        }
+        named = named || here;
+        renames = renames || (here && moves);
+        others = others || moves;
+    }
+    return named ? renames : others;
 }
 
 bool Sources::testCalls(const string& name, bool deleting) {
@@ -759,7 +838,7 @@ Evidence findEvidence(string_view detail, const std::vector<string>& held, Sourc
         Evidence e = evidenceAt(lines, i, held);
         if (!e) continue;
         if (messageOfTraceback(lines, i)) continue;
-        findOrigin(e, lines, i, sources);
+        findOrigin(e, lines, i, sources, test);
         if (!e) continue;
         if ((contains(e.where, ".py:") || (e.where.empty() && e.origin == Origin::Unknown)) && printedText(lines, i)) {
             bool own = !test.empty() && (sources.testRenames(test) || sources.testDeletes(test));
@@ -825,7 +904,7 @@ Evidence findCrash(string_view output, const std::vector<string>& held, Sources&
             if (contains(path, "\\src\\runtime\\") || contains(path, "\\src\\testing\\")) continue;
             // A test may panic with an error that the project returned, so its source decides.
             if (!path.ends_with("_test.go")) decide(e, Origin::Project, *p);
-            else if (!originFromReport(e, lines[j], sources, {".go"})) decide(e, Origin::Test, *p);
+            else if (!originFromReport(e, lines[j], sources, {".go"}, {})) decide(e, Origin::Test, *p);
             break;
         }
         return e;
