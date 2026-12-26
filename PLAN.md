@@ -303,6 +303,25 @@ Nothing that main needs. `matrix.cpp` lives in `tests` in a newer form. `holder.
 
 A workflow without a checkout of this repository wrote a small Python project with `unittest`, called the action as `@v0.6.0`, then downloaded the zip from the release page and ran it on the same project. Both found the one rename that fails, with the right line, and ended with exit code 1. The action needed 64 seconds, of which the tests took nine. The branch with this workflow is deleted.
 
+## Thirteen more projects, written down before the measurement, 26 December 2026
+
+Version 0.6.0 under Wine. The rules are those of the sixteen projects above, with these differences:
+
+| Pool | Kept if, outside its tests, it calls | Projects | Run with |
+|---|---|---|---|
+| The 15000 most downloaded PyPI packages, tests with `TestCase` and without `import pytest` | `os.rename`, `os.replace` or `shutil.move` | 4 | `unittest -v` |
+| The same list, tests with functions called `test_` | the same | 2 | `pytest -rA` for one, JUnit XML for one |
+| All GitHub projects in the awesome-go list | `os.Rename` | 3 | `go test -v` for two, `go test -json` for one |
+| npm packages with the keywords used before, with Mocha or `node --test` | `rename` or `renameSync` of `fs` | 2 | TAP |
+| 4250 crates from the file, cache, configuration, database and log lists of crates.io | `fs::rename`, `persist` or `MoveFileEx` | 2 | `cargo test` |
+
+- The seed is 20261227. Every name in the notes of the earlier tests is left out.
+- A project with fewer than two tests, or whose tests need a network, does not count.
+- `unittest` gets the discovery options `-s tests -t .`, `-s test -t .`, `-s tests`, `-s test`, `-s src`, `-p *_test.py` and `-p *test*.py`, in this order after the plain command. The first that finds more than one test is used.
+- The three counts stay: false alarm, missed, reader error. A line that names the wrong place in the source is a false alarm too.
+
+The number of Go and Cargo tests is checked separately, on Linux, because Wine changes nothing about the output format. The first 10 Go projects and the first 10 crates of the pools whose tests run are taken. Go is run twice, with `-v` and with `-json`. The final `pass`, `fail` and `skip` events of the JSON run are counted by a script that does not use the tool's code. For Cargo the script adds up the lines that start with `test result:`.
+
 ## Next
 
 1. Until 20 January: look for tests that 0.6.0 misses or blames wrongly in projects that none of the tests used, with `unittest` first, because its reader is new.
