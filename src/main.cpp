@@ -50,7 +50,7 @@ const char* usage =
     "  --junit <path>                read results from this JUnit XML file, or from every\n"
     "                                .xml file in this folder, instead of the output\n"
     "  --timeout <s>                 limit for one run (default: 1800)\n"
-    "  --keep <folder>               save the output and the held files of every run there\n"
+    "  --keep <folder>               save the output, the JUnit XML and the held files of every run there\n"
     "  --all                         list every test instead of the first 20 per group\n"
     "\n"
     "Exit codes: 0 no failure was tied to a held file, 1 at least one was, 2 no full answer\n";
@@ -121,7 +121,7 @@ ULONGLONG writeTime(const fs::path& p) {
 }
 
 // Only files written during this run count. An old report must not pass for a new one.
-Results junitResults(const wstring& path, ULONGLONG since) {
+string junitText(const wstring& path, ULONGLONG since) {
     std::vector<fs::path> files;
     std::error_code ec;
     if (fs::is_directory(path, ec)) {
@@ -139,7 +139,7 @@ Results junitResults(const wstring& path, ULONGLONG since) {
         s << in.rdbuf();
         all += s.str();
     }
-    return readJunit(all);
+    return all;
 }
 
 class Session {
@@ -225,7 +225,8 @@ bool Session::run(int holderIndex, Run& r, string& error) {
     r.exitCode = p.exitCode;
     r.timedOut = p.timedOut;
     r.seconds = p.seconds;
-    r.results = junit.empty() ? readOutput(o.format, r.output, r.exitCode) : junitResults(junit, since);
+    if (!junit.empty()) r.xml = junitText(junit, since);
+    r.results = junit.empty() ? readOutput(o.format, r.output, r.exitCode) : readJunit(r.xml);
     if (r.results.format == "command" && r.timedOut) r.results.tests[0].status = Status::Started;
 
     std::vector<double> delays;
@@ -240,10 +241,12 @@ bool Session::run(int holderIndex, Run& r, string& error) {
         r.delayHigh = delays[(delays.size() - 1) * 95 / 100];
     }
     r.record.events = std::move(holder.events);
+    r.record.temp = utf8(temp);
     r.record.allowDelete = holderIndex >= 0 && o.holders[holderIndex];
     followRenames(r.record);
     for (size_t i = holder.files.size(); i < r.record.holds.size(); i++) r.heldPaths.push_back(r.record.holds[i].path);
     for (const wstring& f : folders) r.roots.push_back(utf8(f));
+    spellNames(r);
     r.held = (int)holder.files.size();
     r.missed = holder.missed;
     r.letThrough = holder.letThrough;
@@ -258,6 +261,7 @@ void Session::save(const Run& r) const {
     if (keep.empty()) return;
     fs::path base = fs::path(keep) / (std::to_wstring(count) + L"-" + wide(r.holder.empty() ? "plain" : r.holder));
     std::ofstream(fs::path(base.wstring() + L"-output.txt"), std::ios::binary) << r.output;
+    if (!r.xml.empty()) std::ofstream(fs::path(base.wstring() + L"-results.xml"), std::ios::binary) << r.xml;
     std::ofstream events(fs::path(base.wstring() + L"-events.txt"), std::ios::binary);
     static const char* kinds[] = {"added", "removed", "renamed"};
     for (const FileEvent& e : r.record.events) events << e.ms << '\t' << (e.folder ? "folder " : "") << kinds[e.kind] << '\t' << e.path << (e.to.empty() ? "" : "\t" + e.to) << '\n';

@@ -35,6 +35,7 @@ struct Record {
     std::vector<FileEvent> events;
     std::vector<Hold> holds;
     bool allowDelete = false;
+    std::string temp = {};   // the temp folder of this run
 };
 
 // A file that is held under its first name stays held when it gets another one. Adds those holds.

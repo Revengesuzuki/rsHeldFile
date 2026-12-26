@@ -1,6 +1,7 @@
 #include "text.hpp"
 
 #include <algorithm>
+#include <cstdio>
 
 std::vector<std::string> splitLines(std::string_view text) {
     std::vector<std::string> out;
@@ -50,4 +51,20 @@ std::string normalPath(std::string_view s) {
 std::string baseName(std::string_view path) {
     size_t cut = path.find_last_of("\\/");
     return std::string(cut == std::string_view::npos ? path : path.substr(cut + 1));
+}
+
+std::string pythonEscaped(std::string_view utf8) {
+    std::string out;
+    for (size_t i = 0; i < utf8.size();) {
+        unsigned char c = utf8[i];
+        size_t length = c < 0x80 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
+        unsigned code = length == 1 ? c : c & (0x7f >> length);
+        for (size_t k = 1; k < length && i + k < utf8.size(); k++) code = code << 6 | (utf8[i + k] & 0x3f);
+        char text[11];
+        snprintf(text, sizeof text, code < 0x100 ? "\\x%02x" : code < 0x10000 ? "\\u%04x" : "\\U%08x", code);
+        if (length == 1) out += (char)c;
+        else out += text;
+        i += length;
+    }
+    return out;
 }

@@ -11,6 +11,7 @@ struct Run {
     std::string holder;   // empty for a plain run
     Results results;
     std::string output;
+    std::string xml;   // the JUnit XML, if there is any
     std::vector<std::string> heldPaths;
     Record record;
     std::vector<std::string> roots;   // the watched folders; a line that names only them says nothing
@@ -50,6 +51,9 @@ struct Verdict {
     // 0 nothing found, 1 findings, 2 no full answer
     int exitCode() const;
 };
+
+// Puts names with letters that Python escaped back into the results, if a held file has them.
+void spellNames(Run& run);
 
 Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sources& sources);
 

@@ -525,6 +525,34 @@ C:\Python312\Lib\tempfile.py:911: PermissionError
     e = findEvidence("  expected [Error: EPERM: operation not permitted, rename 'C:\\Temp\\r1\\TestSave1\\001\\data.db' -> 'b'] to be falsy\n      at Context.<anonymous> (test/expect.js:96:13)\n", {"C:\\Temp\\r1\\TestSave1\\001\\data.db"}, src);
     CHECK(e.countsAsFinding() && e.origin == Origin::Unknown);
 
+    // pytest shows two failures of one test, first that of tearDown. Each error belongs to its own traceback.
+    const string teardown = "tests\\test_a.py:82: in tearDown\n    self.temp_dir.cleanup()\n>   os.rmdir(path)\nE   OSError: [WinError 145] The directory is not empty: 'D:\\\\w\\\\a\\\\b'\n\nC:\\py\\Lib\\shutil.py:617: OSError\n";
+    const string saving = "tests\\test_a.py:12: in test_save\n    save(p)\n>   os.replace(tmp, p)\nE   PermissionError: [WinError 5] Access is denied: 'D:\\\\w\\\\a\\\\b\\\\tmp1' -> 'D:\\\\w\\\\a\\\\b\\\\test.db'\n\nstore\\disk.py:35: PermissionError\n";
+    held = {"D:\\w\\a\\b\\test.db"};
+    for (const string& both : {teardown + saving, saving + teardown}) {
+        e = findEvidence(both, held, src);
+        CHECK(e.countsAsFinding() && e.operation == "rename" && e.where == "store\\disk.py:35");
+    }
+    CHECK(findEvidence(teardown, held, src).origin == Origin::Test);
+    // In JUnit XML the message comes first. It is that of the last error, here a cleanup after an error the test expects.
+    const string message = "PermissionError: [WinError 32] in use: 'D:\\\\w\\\\a\\\\b\\\\test.db'";
+    e = findEvidence(message + "\ntests\\test_a.py:12: in test_type\n    load(p)\n>   raise ValueError(kind)\nE   ValueError: x\n\nstore\\disk.py:171: ValueError\n\nDuring handling of the above exception, another exception occurred:\n\n>   os.remove(p)\nE   " + message + "\n\ntests\\test_a.py:18: PermissionError\n", held, src);
+    CHECK(e.origin == Origin::Test && e.where == "tests\\test_a.py:18");
+    // The test compares what the program printed. The traceback shows the assertion, not the call that failed.
+    std::filesystem::path py = std::filesystem::temp_directory_path() / "rsheldfile-unit-py";
+    std::filesystem::create_directories(py / "tests");
+    std::ofstream(py / "tests" / "test_a.py") << "def test_check(tmp_path):\n    out = run(tmp_path)\n    assert out == ''\n\n\ndef test_clean(tmp_path):\n    os.remove(tmp_path / 'x')\n    assert log == ''\n";
+    Sources tests(py.string());
+    const string printed = "[WinError 32] in use: 'D:\\\\w\\\\a\\\\b\\\\test.db'";
+    const string differs = "tests\\test_a.py:3: in test_check\n    assert out == ''\nE   AssertionError: assert 'Error: [WinError 32]...' == ''\nE     \nE     + Error:\nE     +    " + printed + "\n\ntests\\test_a.py:3: AssertionError\n";
+    e = findEvidence(differs, held, tests, "test_check");
+    CHECK(e.countsAsFinding() && e.origin == Origin::Unknown && e.where.empty());
+    CHECK(!findEvidence(differs, held, tests, "test_clean").countsAsFinding());
+    const string code = "tests\\test_a.py:3: in test_check\n    assert code == 0\nE   assert 3 == 0\n\ntests\\test_a.py:3: AssertionError\n---------------------------- Captured stdout call -----------------------------\nError: " + printed + "\n";
+    e = findEvidence(code, held, tests, "test_check");
+    CHECK(e.countsAsFinding() && e.where.empty());
+    CHECK(!findEvidence(code, held, tests, "test_clean").countsAsFinding());
+    std::filesystem::remove_all(py);
     // Node: file URLs and the deepest frame first
     held = {"D:\\w\\test.db"};
     e = findEvidence(R"(      error: "EPERM: operation not permitted, rename 'D:\\w\\test.db~' -> 'D:\\w\\test.db'"
@@ -582,13 +610,32 @@ static void comparing() {
     CHECK(bestHint("  ---\n  duration_ms: 8.1\n  type: 'test'\n  location: 'C:\\a.cjs:66:3'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    \n    true !== false\n    \n  code: 'ERR_ASSERTION'\n") == "Expected values to be strictly equal: true !== false");
     CHECK(bestHint("  ---\n  duration_ms: 8.1\n  failureType: 'testCodeFailure'\n  error: 'removal failed'\n  code: 'X'\n") == "removal failed");
     Sources src("does-not-exist");
+    // Python writes "测试" as "\\u6d4b\\u8bd5" where the code page does not have it.
+    Run named = run("strict", {{"a", Status::Fail, "OSError: [WinError 32] in use: 'C:\\\\t\\\\\\u6d4b\\u8bd52\\\\\\xe9\\U0001f600.txt' -> 'C:\\\\t\\\\b'"}});
+    named.heldPaths = {"C:\\t\\\u6d4b\u8bd52\\\u00e9\U0001f600.txt"};
+    spellNames(named);
+    CHECK(contains(named.results.tests[0].detail, "\u6d4b\u8bd52") && findEvidence(named.results.tests[0].detail, named.heldPaths, src).heldPath == named.heldPaths[0]);
+    // Mocha runs no more tests of a suite after one of its hooks failed.
+    auto hook = [&](const char* title, const char* call) {
+        Run all = run("", {}), cut = run("strict", {});
+        all.results = readTap("ok 1 store all keys()\nok 2 store all length()\nok 3 store ttl\n1..3\n");
+        cut.results = readTap("ok 1 store all keys()\nnot ok 2 store all " + string(title) + "\n  EBUSY: resource busy or locked, " + call + " 'C:\\t\\one\\a.dat'" + (string(call) == "rename" ? " -> 'b'" : "") + "\nok 2 store ttl\n1..2\n");
+        cut.heldPaths = {"C:\\t\\one\\a.dat"};
+        return compare({all}, {cut}, src);
+    };
+    Verdict v = hook("\"after each\" hook for \"keys()\"", "rename");
+    CHECK(v.unfinished.empty() && v.findings.size() == 1 && v.findings[0].test == "store all length()");
+    v = hook("\"before all\" hook", "rename");
+    CHECK(v.unfinished.empty() && v.findings.size() == 1);
+    v = hook("keeps \"after each\" value", "rename");   // a test, not a hook
+    CHECK(v.unfinished.size() == 1 && v.findings.empty());
     const string bad = "  Error: EBUSY: resource busy or locked, rename 'C:\\t\\one\\two\\a.dat' -> 'b'\n";
     const Status P = Status::Pass, F = Status::Fail;
     std::vector<Run> plain = {run("", {{"a", P, ""}, {"b", P, ""}, {"flaky", P, ""}, {"c", P, ""}, {"p", P, ""}, {"p/x", P, ""}, {"broken", F, ""}}),
                               run("", {{"a", P, ""}, {"b", P, ""}, {"flaky", F, ""}, {"c", P, ""}, {"p", P, ""}, {"p/x", P, ""}, {"broken", F, ""}})};
     std::vector<Run> held = {run("strict", {{"a", F, bad}, {"b", F, "expected 1, got 2"}, {"flaky", F, bad}, {"c", F, bad}, {"p", F, ""}, {"p/x", F, bad}, {"broken", F, bad}}),
                              run("strict", {{"a", F, bad}, {"b", F, "expected 1, got 2"}, {"flaky", F, bad}, {"c", P, ""}, {"p", F, ""}, {"p/x", F, bad}, {"broken", F, bad}})};
-    Verdict v = compare(plain, held, src);
+    v = compare(plain, held, src);
     CHECK(v.stable == 5);
     CHECK(v.findings.size() == 2 && v.findings[0].test == "a" && v.findings[1].test == "p/x");
     CHECK(v.unclear.size() == 1 && v.unclear[0].test == "b");
@@ -720,6 +767,12 @@ static void blocked() {
     for (E& e : folder.events) e.folder = false;
     CHECK(blockedRenames({&folder}, stays).empty());
 
+    // The same test with other arguments renames such a file, this one never does.
+    Record cases{{added(1, "C:\\t\\1\\case0\\src.txt"), renamed(2, "C:\\t\\1\\case0\\src.txt", "C:\\t\\1\\case0\\dest"), added(3, "C:\\t\\1\\case4\\src.txt")}, {}, false, "C:\\t\\1"};
+    auto inCase = [&](const string& name) { return Record{{added(1, ("C:\\t\\3\\" + name + "\\src.txt").c_str())}, {{"C:\\t\\3\\" + name + "\\src.txt", 1, 201}}, false, "C:\\t\\3"}; };
+    CHECK(blockedRenames({&cases, &cases}, inCase("case0")).size() == 1 && blockedRenames({&cases, &cases}, inCase("case7")).size() == 1);
+    CHECK(blockedRenames({&cases, &cases}, inCase("case4")).empty());
+
     // a log that is renamed now and then: worth showing, no proof
     Record log{{added(1, "C:\\p\\a.log"), renamed(4, "C:\\p\\a.log", "C:\\p\\a.1.log"), added(5, "C:\\p\\b.log")}, {}, true};
     b = blockedRenames({&log}, {{added(1, "C:\\p\\a.log")}, {{"C:\\p\\a.log", 1, 201}}, false});
@@ -828,6 +881,14 @@ static void hidden() {
     v = trips("db.json.tmp-5");
     CHECK(v.findings.size() == 1 && !v.findings[0].moved.empty() && v.testOwn.empty());
     CHECK(trips("db.json").testOwn.size() == 1);
+    // Every run has its own temp folder. The file and the output shown have to be from the same one.
+    auto oneRun = [&](const string& folder) {
+        Run r = run("strict", {{"a", F, "Traceback (most recent call last):\n  File \"D:\\w\\tests\\test_cli.py\", line 9, in tearDown\n    shutil.rmtree(d)\nPermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\\\t\\\\3\\\\" + folder + "\\\\db.json.tmp-5'\n"}, {"b", P, ""}}, {folder});
+        r.heldPaths.push_back("C:\\t\\3\\" + folder + "\\db.json.tmp-5");
+        return r;
+    };
+    v = compare(plain, {oneRun("one"), oneRun("two")}, src);
+    CHECK(v.findings.size() == 1 && contains(v.findings[0].moved, "\\two\\") && contains(v.findings[0].hint, "\\two\\"));
     // Some files of this kind stay in the plain runs too. Then the test must also have failed by itself.
     auto stays = [&](const string& text, int more) {
         std::vector<Run> some = plain;
@@ -864,6 +925,25 @@ static void hidden() {
     CHECK(v.findings.size() == 1 && !v.findings[0].moved.empty());
     v = twoNames("left: [\".db.json.k3x9q2.tmp\", \"db.json\"]");
     CHECK(v.findings.size() == 1 && v.findings[0].left && v.findings[0].moved.empty());
+    // The test stops at a temp file that is still there, so it never got to the rename of another file.
+    auto stopped = [&](const char* holder, const char* text) {
+        std::vector<Run> runs = {run("", {{"t.py::test_undo", P, ""}}, {}), run(holder, {{"t.py::test_undo", F, text}}, {})};
+        for (int i = 0; i < 2; i++) {
+            string at = i ? "C:\\t\\3\\test_undo0\\" : "C:\\t\\1\\test_undo0\\";
+            for (string p : {at + "conf.json", at + (i ? "conf.json.k3x9q2w8.part" : "conf.json.a1b2c3d4.part")}) {
+                runs[i].record.events.push_back({E::Added, 1, p, {}});
+                if (i) runs[i].record.holds.push_back({p, 1, 201}), runs[i].heldPaths.push_back(p);
+                else runs[i].record.events.push_back(p.ends_with("json") ? E{E::Renamed, 9, p, p + ".bak"} : E{E::Removed, 5, p, {}});
+            }
+        }
+        runs[1].held = 2;
+        runs[1].record.allowDelete = string(holder) == "shared";
+        return compare({runs[0]}, {runs[1]}, src);
+    };
+    v = stopped("strict", "assert 1 == 0");
+    CHECK(v.findings.size() == 1 && contains(v.findings[0].moved, "conf.json.bak"));
+    v = stopped("strict", "p = d / 'conf.json'\nassert not True\n  where exists = WindowsPath('C:/t/3/test_undo0/conf.json.k3x9q2w8.part').exists");
+    CHECK(v.findings.size() == 1 && v.findings[0].left && v.findings[0].moved.empty() && contains(v.findings[0].clue, "k3x9q2w8"));
     // pytest cuts long names, so several tests share one. The output shows which folder is this test's.
     std::vector<Run> cuts = {run("", {{"t.py::test_set_options_with_a_long_name_1", P, ""}, {"t.py::test_set_options_with_a_long_name_2", P, ""}}, {"one"})};
     auto shares = [&](const char* text) {

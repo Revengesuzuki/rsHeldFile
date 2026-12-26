@@ -427,7 +427,73 @@ Files in new folders: the Windows tests make 50 folders with a folder in each, a
 
 A failure can also spread. When a rename or a cleanup fails, tests that share the folder find files they do not expect. 17 such tests in three projects are under "Changed, cause not shown".
 
+## The six wrong names, 26 December 2026
+
+They are explained. Wine loses the notices, but only after one particular thing: a folder is renamed and then deleted, and the next new folder gets the inode number of the deleted one. From then on Wine reports nothing about files in new folders. A sample that does this and goes on with 20 folders gets 0 of 20 files reported. With the temp folder on `tmpfs`, which never uses a number twice, it is 20 of 20. The project swaps folders this way, so its plain runs had no notices for 44 of 97 test folders, and the tool did not see that the named file always keeps its name there.
+
+With all notices the six are gone. The same run showed two weaknesses that do not depend on Wine:
+
+1. Tests that differ only in a parameter have folders that differ only in a number, and the tool treats such folders as one. If one of these tests renames `src.txt`, the report could show that rename for a sister test that never does it. A file that keeps its name under the same path in every plain run is left out now.
+2. A test stopped at a temp file that was still there. The report showed the rename that comes later in the test. If the output gives the whole path of a held temp file, renames of other files in the test's folder do not count now.
+
+The project now gives 55 findings and each fits the source. The Windows tests got the swapped folder: Windows Server 2025 reports all 20 files and all 20 renames there, so this is a fault of Wine only. From here on the measurements under Wine have the temp folder and the projects on `tmpfs`. Earlier Wine results may lack notices in projects that swap folders.
+
+## Sixteen more projects, written down before the measurement, 26 December 2026
+
+The build with the two changes above, under Wine. 0.6.2 is run over the saved output of the same runs, so both versions can be compared.
+
+| Pool | Kept if, outside its tests, it calls | Projects | Run with |
+|---|---|---|---|
+| The 15000 most downloaded PyPI packages, tests with functions called `test_` | `os.rename`, `os.replace` or `shutil.move` | 4 | `pytest -rA`, `pytest -v`, JUnit XML twice |
+| The same list | `os.remove`, `os.unlink`, `.unlink()` or `shutil.rmtree`, and none of the three above | 2 | `pytest -rA` and JUnit XML |
+| The same list, tests with `TestCase` and without `import pytest` | `os.rename`, `os.replace` or `shutil.move` | 2 | `unittest -v` |
+| All GitHub projects in the awesome-go list | `os.Rename` | 2 | `go test -v` and `go test -json` |
+| The same list | `os.Remove` or `os.RemoveAll`, and no `os.Rename` | 1 | `go test -v` |
+| npm packages with the keywords used before, with Mocha or `node --test` | `rename` or `renameSync` of `fs` | 2 | TAP |
+| The same list | `unlink`, `rm`, `rmdir` or their `Sync` forms, and no `rename` | 1 | TAP |
+| The crates from the lists used before | `fs::rename`, `persist` or `MoveFileEx` | 2 | `cargo test` |
+
+- The seed is 20261229. Every name in the notes of the earlier tests is left out.
+- A project needs at least 20 held files in one run and two steady tests. Except for npm, its tests must mention temp folders or temp files at least 10 times. Projects that do not reach this are skipped and not counted.
+- The limits for time and the three counts stay: false alarm, missed, reader error. A line that names the wrong file, operation or place is a false alarm.
+- To find what is missed, every test under "Changed, cause not shown" and "Failed in some held runs only" is compared with the source as well.
+
+- Changed during the measurement: Python 3.13 copies files with `CopyFile2`, which this Wine does not have, so every project that calls `shutil.copy2` crashed. Partway through, Python was changed: it uses its older way of copying under Wine. The seven projects that had crashed there were put back at the front of their lists. The Python projects of the earlier Wine tests were drawn without such projects.
+
+### Results, 26 December 2026
+
+Fourteen projects ran, one of them with two runners: 7 Python, 3 Go, 2 Node, 2 Rust. Four of them only delete. The npm list had no second project that renames files and meets the rules, so there is one less than planned. A project whose tests ran into the limit of 90 seconds was dropped.
+
+| Pool | Findings of 0.6.2 | False alarms of 0.6.2 | Findings of 0.6.3 |
+|---|---|---|---|
+| Python, pytest | 61 in 3 of 6 projects | 21 in 2 projects | 82 in 4 projects |
+| Python, `unittest` | 61 in 1 of 2 projects, also in the row above | none | 61 |
+| Go | 14 in 2 of 3 projects | none | 14 |
+| Node | 1 in 1 of 2 projects | none | 1 |
+| Rust | 25 in 2 projects | none | 25 |
+| Together | 162 in 8 of 14 projects | 21 in 2 projects | 183 in 9 projects |
+
+In 19 of the 21 the project had failed, but the report named the wrong file. The other 2 were cleanups of the tests. All findings of 0.6.3 fit the source. The two about one Rust project are vague: they show the lock error 33 that came after a rename failed without a message.
+
+What it showed. Each point has a test that failed before the change:
+
+1. Wrong file, 19 tests: pytest shows two failures for a test whose cleanup fails as well. The tool judged every error by the first traceback, so it missed the project's own error 5 or 32 and fell back to a rename that it guessed. In two more tests nothing was found at all. Each error is judged by its own traceback now.
+2. False alarm, 2 tests: in JUnit XML the message comes before the tracebacks. It belongs to the last error, and the tool took the first.
+3. Missed, 21 tests of one project: the program prints the error, and the test compares what it printed. The traceback leads to the assertion in the test, so the failure was listed as the test's own. The place is unknown there, and the finding counts unless the test renames or deletes files itself. The same goes for captured output. 4 tests in the project of the six wrong names, where `pytest.raises` compares the message, are found by this too.
+4. Mocha runs no more tests of a suite after one of its hooks failed. 3 tests were listed as "Did not finish" without a reason. They show the error of the hook now.
+5. Python writes letters that its output cannot show as `\u6d4b`. A held file with such a name was not recognised, 1 test.
+6. When a cleanup trips over a temp file that the program left, the report could show the file from one run and the output from another.
+
+Still missed:
+
+- 6 pytest tests with JUnit XML: the program prints the error, and by default pytest leaves printed text out of the XML. With `pytest -rA` the same project has 37 findings instead of 21, and 5 of the 6 are among them.
+- 3 Node tests: the program could not delete an old file, which it hides on purpose. The cleanup in `finally` then replaced the message of the assertion.
+- The 3 Mocha tests of point 4. The program's own `clear()` failed, but Node gives no place for it and another part of the tests deletes files. They are listed with the file and do not count.
+- One Rust test with `assert!(x.is_ok())`.
+
+Deleted files that show up again after a delete with the `shared` holder, and folders that are "not empty" because of them, come from Wine, which keeps the name until the last handle is closed. 11 of the 21 new findings in point 3 are from the `shared` holder and may not happen on Windows.
+
 ## Next
 
-1. Until 20 January: look for tests that 0.6.2 misses or blames wrongly in projects that none of the tests used. Find out why the project with the six wrong file names shows renames that its tests only imitate.
+1. Until 20 January: look for tests that 0.6.3 misses or blames wrongly in projects that none of the tests used. Read `<system-out>` and `<system-err>` in JUnit XML, and find out which runners write them.
 2. From 21 January: audits and fixes only. If the comparison or the holder changes before 23 January, repeat a short Windows run.
