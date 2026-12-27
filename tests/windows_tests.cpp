@@ -87,6 +87,14 @@ static void languages() {
               "func TestNothing(t *testing.T) {}\n");
         checkLanguage(p, L"go test -v ./...", "example.com/store TestSave\n", "example.com/store TestClean\n", "TestNothing", "store_test.go:12");
         checkLanguage(p, L"go test -json ./...", "example.com/store TestSave\n", "example.com/store TestClean\n", "TestNothing", "store_test.go:12");
+        // the program hides that it could not delete its lock file, which has an ordinary name
+        fs::path q = work / L"lock";
+        write(q / "go.mod", "module example.com/lock\n\ngo 1.21\n");
+        write(q / "lock.go", "package lock\n\nimport (\n\t\"os\"\n\t\"time\"\n)\n\nfunc Lock(path string) bool {\n\tf, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)\n\tif err != nil {\n\t\treturn false\n\t}\n\tf.Close()\n\ttime.Sleep(20 * time.Millisecond)\n\treturn true\n}\n\nfunc Unlock(path string) { os.Remove(path) }\n");
+        write(q / "lock_test.go", "package lock\n\nimport (\n\t\"path/filepath\"\n\t\"testing\"\n)\n\nfunc TestLock(t *testing.T) {\n\tp := filepath.Join(t.TempDir(), \"run.lock\")\n\tfor i := 0; i < 2; i++ {\n\t\tif !Lock(p) {\n\t\t\tt.Fatal(\"already running\")\n\t\t}\n\t\tUnlock(p)\n\t}\n}\n");
+        Answer a = call(L"run --holder strict --dir \"" + q.wstring() + L"\" ", L"go test -v ./...");
+        std::string found = section(a.text, "FAILS ONLY WHILE A FILE IS HELD");
+        CHECK(a.code == 1 && count(found, "TestLock\n") == 1 && count(found, "a delete did not happen") == 1 && count(found, "run.lock") == 1);
     }
     if (have(L"python", L"--version")) {
         fs::path p = work / L"unittest";

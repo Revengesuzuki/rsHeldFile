@@ -66,6 +66,10 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
 // match more tests, which explainAlone() finds out.
 std::vector<std::string> aloneCommand(const std::vector<std::string>& command, const std::string& test, const std::string& own = {});
 
+// Could a run of this test alone tell more? Only if a rename is missing that no listed test explains,
+// or if a Node test leaves deletes to the project, which may have hidden that one failed.
+bool worthAlone(const Verdict& v, const Change& c, Sources& sources);
+
 // The test ran by itself, without a holder and with one, so all files in both runs are its own. Did a
 // rename not happen with the holder? Then "c", whose cause the output does not show, is a finding.
 // "usual" is a plain run of all tests. If one that passes there ran as well, the answer is no.

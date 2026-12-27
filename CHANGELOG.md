@@ -2,6 +2,28 @@
 
 Dates are the release dates. Every version runs on 64-bit Windows only.
 
+## 0.6.6 (27 December 2026)
+
+### Added
+
+- Go: a file with an ordinary name that the program could not delete, such as a lock file, counts without an error in the output if nothing else in the test's temp folder can explain the failure.
+- Jest and Vitest: the same when the test runs alone, if only hooks and other tests in its file delete anything.
+- A test counts if its output names a file that is missing, and the plain runs make that file by renaming a temp file which was held.
+
+### Changed
+
+- Jest and Vitest: a failed delete whose place is not known counts if the test's own file and the helpers delete nothing. Before, no test file of the project could delete anything.
+- Go: only functions in the tests that the failed test calls are taken for helpers that rename or delete files.
+- Runs of single tests may take as long as all runs before them. The limit was a minute.
+- README has pictures.
+
+### Fixed
+
+- Rust: closing a `TempDir` in the test was taken for the project's failure.
+- Jest: with `cacheDirectory` in the project folder its cache files were held, and the whole run failed.
+- Jest: an error object that the test compares was reported as "file access", although it says what was called.
+- Jest and Vitest: the word `RENAME` in any test, as in SQL, could keep runs of single tests from being counted.
+
 ## 0.6.5 (27 December 2026)
 
 ### Added

@@ -29,6 +29,7 @@ struct BlockedRename {
     int idle = 0;          // how many files of this kind kept their name in a plain run, at most
     std::vector<std::string> targets;   // names it got in the plain runs
     std::string example;                // a name that a file like it got there
+    std::set<std::string> usual = {};   // all names that files like it got there
 };
 
 struct Record {

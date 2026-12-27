@@ -210,6 +210,7 @@ bool callsFiles(const std::vector<string>& code, const Evidence& e) {
     bool any = e.heldPath.empty();
     for (const string& line : code) {
         string l = lower(line);
+        if (containsAny(l, {"dir.close()", "tmp.close()", "temp.close()"})) return true;   // Rust's TempDir deletes itself
         for (const auto* list : {&renames, &deletes, &others})
             if (any || (list != &others && (e.operation == "file access" || (list == &renames) == (e.operation == "rename"))))
                 if (containsAny(l, *list)) return true;
@@ -460,7 +461,7 @@ string operationNear(const std::vector<string>& lines, size_t at) {
         for (size_t i = at; op == "file access" && i-- > from;)
             if (!trim(lines[i]).starts_with("File ")) op = operationIn(lines[i]);
     for (size_t i = at > 6 ? at - 6 : 0; op == "file access" && i < lines.size() && i <= at + 6; i++)   // a printed Node error
-        if (contains(lines[i], "syscall: '")) return operationIn(lines[i]);
+        if (contains(lines[i], "syscall: '") || contains(lines[i], "\"syscall\": \"") || (contains(lines[i], "\"message\": \"") && errorCode(lines[i]) == errorCode(lines[at]))) op = operationIn(lines[i]);
     return op;
 }
 
@@ -560,7 +561,7 @@ void Sources::index() {
         for (string_view ext : {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"}) {
             auto full = it->path().u8string();
             string path(full.begin(), full.end());
-            if (name.ends_with(ext) && isTestFile(string_view(path).substr(std::min(path.size(), root.size() + 1)))) nodeTests.push_back(path), byName.emplace(name, path);
+            if (name.ends_with(ext) && (contains(name, "setup") || isTestFile(string_view(path).substr(std::min(path.size(), root.size() + 1))))) nodeTests.push_back(path), byName.emplace(name, path);
         }
     }
 }
@@ -651,6 +652,69 @@ bool Sources::testOrHelperRenames(const string& name) {
     return false;
 }
 
+std::vector<Sources::GoPart>& Sources::goParts(const string& folder) {
+    auto [it, fresh] = goFolders.try_emplace(folder);
+    if (!fresh) return it->second;
+    for (auto& [name, file] : byName) {
+        if (!name.ends_with("_test.go") || normalPath(file) != folder + name) continue;
+        for (string& line : readLines(file)) {
+            bool starts = line.starts_with("func ") || line.starts_with("var ");
+            if (starts || it->second.empty()) {
+                size_t at = line.starts_with("func (") ? line.find(')') + 1 : line.find(' ') + 1;   // after the receiver
+                while (at < line.size() && line[at] == ' ') at++;
+                size_t end = at;
+                while (end < line.size() && isWord(line[end])) end++;
+                it->second.push_back({starts ? lower(line.substr(at, end - at)) : "", {}});   // no name for "var ("
+            }
+            it->second.back().lines.push_back(std::move(line));
+        }
+    }
+    return it->second;
+}
+
+bool Sources::markGoTest(std::vector<GoPart>& parts, const string& test) {
+    std::vector<GoPart*> next;
+    std::multimap<string, GoPart*> named;
+    bool known = false;
+    for (GoPart& p : parts) {
+        bool is = p.name == test;
+        known = known || is;
+        p.inTest = is || p.name == "testmain" || p.name == "init" || p.name.empty();
+        if (p.inTest) next.push_back(&p);
+        named.emplace(p.name, &p);
+    }
+    while (!next.empty()) {
+        GoPart* p = next.back();
+        next.pop_back();
+        for (const string& line : p->lines)
+            for (size_t at = 0, end; at < line.size(); at = end) {
+                end = at + 1;
+                if (!isWord(line[at])) continue;
+                while (end < line.size() && isWord(line[end])) end++;
+                auto [a, b] = named.equal_range(lower(line.substr(at, end - at)));
+                for (; a != b; ++a)
+                    if (!a->second->inTest) a->second->inTest = true, next.push_back(a->second);
+            }
+    }
+    return known;
+}
+
+bool Sources::goTestLeavesDeletes(const string& test) {
+    if (!indexed) index();
+    std::set<string> folders;
+    for (auto& [name, file] : byName)
+        if (string full = normalPath(file); name.ends_with("_test.go")) folders.insert(full.substr(0, full.rfind('\\') + 1));
+    bool known = false;
+    for (const string& folder : folders) {
+        std::vector<GoPart>& parts = goParts(folder);
+        if (!markGoTest(parts, test)) continue;
+        known = true;
+        for (const GoPart& p : parts)
+            if (p.inTest && std::any_of(p.lines.begin(), p.lines.end(), [](const string& l) { return containsAny(lower(l), deletes); })) return false;
+    }
+    return known;
+}
+
 Origin Sources::goHelper(string_view path, const string& operation, string_view before, const string& test) {
     if (!indexed) index();
     string wanted = normalPath(path);
@@ -658,16 +722,16 @@ Origin Sources::goHelper(string_view path, const string& operation, string_view 
     Origin found = Origin::Project;
     auto [a, b] = byName.equal_range(baseName(wanted));
     for (; a != b; ++a) {
-        string full = normalPath(a->second), folder = full.substr(0, full.rfind('\\') + 1);
+        string full = normalPath(a->second);
         if (!full.ends_with(wanted)) continue;
-        for (auto& [name, file] : byName) {
-            if (!name.ends_with("_test.go") || normalPath(file) != folder + name) continue;
-            std::vector<string> lines = readLines(file);
-            bool another = false;   // inside a test that did not fail here, which is no helper
+        std::vector<GoPart>& parts = goParts(full.substr(0, full.rfind('\\') + 1));
+        const bool known = !test.empty() && markGoTest(parts, test);
+        for (const GoPart& p : parts) {
+            if (known ? !p.inTest : !test.empty() && p.name.starts_with("test")) continue;
+            const std::vector<string>& lines = p.lines;
             for (size_t i = 0; i < lines.size(); i++) {
                 string l = lower(trim(lines[i]));
-                if (lines[i].starts_with("func ")) another = !test.empty() && l.starts_with("func test") && !l.starts_with("func " + test + "(");
-                if (another || !containsAny(l, operation == "rename" ? renames : deletes) || !(contains(l, "err") || l.starts_with("return "))) continue;   // the error is dropped
+                if (!containsAny(l, operation == "rename" ? renames : deletes) || !(contains(l, "err") || l.starts_with("return "))) continue;   // the error is dropped
                 string text;
                 for (size_t k = i; k < lines.size() && k < i + 3 && text.empty(); k++)
                     if (size_t open = lines[k].find('"'), end = lines[k].find('%'); open < end && end != string::npos) text = lines[k].substr(open + 1, end - open - 1);
@@ -696,15 +760,42 @@ bool Sources::goTestsDeleteNothing(string_view path) {
     return !folders.empty();
 }
 
-bool Sources::nodeTestsDeleteNothing() {
+string nodeTitle(const string& test) { return test.substr(test.rfind(" > ") == string::npos ? 0 : test.rfind(" > ") + 3); }
+
+// Does a string in this line of a Node test end the full title? Jest puts the titles of the suites in front.
+bool hasTitle(const string& line, string_view title) {
+    for (char quote : {'\'', '"', '`'})
+        for (size_t from = 0, to; (from = line.find(quote, from)) != string::npos && (to = line.find(quote, from + 1)) != string::npos; from = to)
+            if (to - from > 3 && title.ends_with(string_view(line).substr(from + 1, to - from - 1))) return true;
+    return false;
+}
+
+bool Sources::nodeTestsDeleteNothing(const string& test) {
     if (!indexed) index();
-    if (nodeAnswer < 0) {
-        nodeAnswer = !nodeTests.empty();
-        for (const string& path : nodeTests)
-            for (const string& line : readLines(path))
-                if (containsAny(" " + lower(line), {"fs.unlink", "fs.rm", "promises.unlink", "promises.rm", "unlinksync", "rmsync", "rmdirsync", "removesync", "emptydir", "rimraf", "fs-extra", " unlink", " rm(", " rm,", " rm ", " rmdir", "fs/promises", " del("})) nodeAnswer = 0;
+    if (nodeTests.empty()) return false;
+    if (nodeDeletes.empty())
+        for (const string& path : nodeTests) {
+            bool& found = nodeDeletes[path];
+            for (string line : readLines(path)) {
+                std::replace(line.begin(), line.end(), '\t', ' ');
+                found = found || containsAny(" " + lower(line), {"fs.unlink", "fs.rm", "promises.unlink", "promises.rm", "unlinksync", "rmsync", "rmdirsync", "removesync", "emptydir", "rimraf", " unlink", " rm(", " rm,", " rm ", " rmdir", " del(", ".unlink(", ".rm(", ".remove(", "cleanup", "await using"});
+            }
+        }
+    std::set<string> own;
+    const string full = normalPath(test);
+    for (const string& path : nodeTests)   // Vitest: "src/up.test.ts.uploads > stores it"
+        if (string p = normalPath(path); !full.empty() && full.starts_with(p.substr(std::min(p.size(), root.size() + 1)))) own.insert(path);
+    if (own.empty() && !test.empty())
+        for (const string& path : nodeTests) {
+            const std::vector<string> lines = readLines(path);
+            if (std::any_of(lines.begin(), lines.end(), [&](const string& l) { return hasTitle(l, test); })) own.insert(path);
+        }
+    for (const string& path : nodeTests) {
+        const string name = lower(baseName(normalPath(path)));
+        const bool helper = !contains(name, ".test.") && !contains(name, ".spec.");
+        if ((own.empty() || own.contains(path) || helper) && nodeDeletes[path]) return false;
     }
-    return nodeAnswer;
+    return true;
 }
 
 bool Sources::nodeTestRenames(const string& title) {
@@ -713,16 +804,48 @@ bool Sources::nodeTestRenames(const string& title) {
     for (const string& path : nodeTests) {
         bool here = false, moves = false;
         for (const string& line : readLines(path)) {
-            moves = moves || contains(lower(line), "rename");
-            for (char quote : {'\'', '"', '`'})
-                for (size_t from = 0, to; (from = line.find(quote, from)) != string::npos && (to = line.find(quote, from + 1)) != string::npos; from = to)
-                    here = here || (to - from > 3 && title.ends_with(string_view(line).substr(from + 1, to - from - 1)));
+            const string l = lower(line);   // not SQL's RENAME TABLE, or a title with the word
+            moves = moves || contains(l, "renamesync") || contains(l, "rename(") || contains(l, ".rename") || (contains(l, "rename") && (contains(l, "fs/promises") || contains(l, "fs-extra") || contains(l, "'fs'") || contains(l, "\"fs\"") || contains(l, "node:fs")));
+            here = here || hasTitle(line, title);
         }
         named = named || here;
         renames = renames || (here && moves);
         others = others || moves;
     }
     return named ? renames : others;
+}
+
+bool Sources::nodeTestLeavesDeletes(const string& title) {
+    if (!indexed) index();
+    auto calls = [](const string& line, std::initializer_list<string_view> names) {   // "rm(" but not "confirm("
+        for (string_view name : names)
+            for (size_t at = 0; (at = line.find(name, at)) != string::npos; at++)
+                if (at == 0 || !isWord(line[at - 1])) return true;
+        return false;
+    };
+    bool known = false;
+    for (const string& path : nodeTests) {
+        bool here = false, clean = true;
+        size_t apart = string::npos;   // indent of the hook or other test that we are in
+        for (const string& line : readLines(path)) {
+            const size_t indent = line.find_first_not_of(" \t");
+            if (indent == string::npos) continue;
+            const string l = lower(line.substr(indent));
+            if (apart != string::npos && indent <= apart) {
+                apart = string::npos;
+                if (l[0] == '}' || l[0] == ')') continue;
+            }
+            if (apart != string::npos) continue;
+            const bool hook = l.starts_with("before") || l.starts_with("after"), test = calls(l, {"it(", "it.", "test(", "test."}) && (l[0] == 'i' || l[0] == 't');
+            const bool wanted = test && hasTitle(line, title);
+            here = here || wanted;
+            if (hook || (test && !wanted)) apart = indent;
+            else if (calls(l, {"unlink(", "unlinksync(", "rm(", "rmsync(", "rmdir(", "rmdirsync(", "remove(", "removesync(", "emptydir(", "emptydirsync(", "rimraf(", "rimrafsync(", "del("})) clean = false;
+        }
+        known = known || here;
+        if (here && !clean) return false;
+    }
+    return known;
 }
 
 bool Sources::testCalls(const string& name, bool deleting) {
@@ -827,7 +950,7 @@ bool messageOfTraceback(const std::vector<string>& lines, size_t at) {
     return false;
 }
 
-Evidence findEvidence(string_view detail, const std::vector<string>& held, Sources& sources, const string& test) {
+Evidence findEvidence(string_view detail, const std::vector<string>& held, Sources& sources, const string& test, const string& full) {
     std::vector<string> lines = outputLines(detail);
     Evidence best, object;
     size_t frame = string::npos;   // indent of the last 'File "x.py", line 12', which source lines follow
@@ -857,6 +980,9 @@ Evidence findEvidence(string_view detail, const std::vector<string>& held, Sourc
             }
         }
         if (e.origin == Origin::Unknown && e.heldPath.empty() && e.where.empty() && e.line.starts_with("Error: ") && sources.leavesFilesAlone(test)) e.origin = Origin::Project;
+        // Node's promises give no place, and neither does an error that the program returned and the test compares.
+        if (!full.empty() && e.origin == Origin::Unknown && e.operation == "delete" && !e.heldPath.empty() && e.where.empty() && (contains(e.line, "EBUSY") || contains(e.line, "EPERM")))
+            if (e.line.starts_with("+") ? sources.nodeTestLeavesDeletes(nodeTitle(full)) : sources.nodeTestsDeleteNothing(full)) e.origin = Origin::Project;
         // "code: 'EBUSY'" under the line that says what was called
         if (best && best.operation != "file access" && e.operation == "file access" && e.where.empty() && e.heldPath == best.heldPath && e.code == best.code) continue;
         // 32 and 33 always mean that someone else has the file. 5 can mean many things, so it

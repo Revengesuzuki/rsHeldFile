@@ -76,6 +76,9 @@ bool runnerFile(std::wstring_view path) {
     for (wstring_view part : {L"\\.git\\", L"\\__pycache__\\", L"\\.pytest_cache\\", L"\\node-compile-cache\\", L"\\rustdoctest", L"\\jest\\haste-map-",
                               L"\\jest\\jest-transform-cache-", L"\\jest\\perf-cache-", L"\\node_modules\\.vite"})
         if (path.find(part) != wstring_view::npos) return true;
+    // Jest's cache in a folder of the project's choice: the names go on with a hash
+    for (wstring_view part : {L"\\haste-map-", L"\\jest-transform-cache-", L"\\perf-cache-"})
+        if (size_t at = path.find(part); at != wstring_view::npos && path.substr(at + part.size()).find_first_not_of(L"0123456789abcdef") >= 8 && path.size() >= at + part.size() + 8) return true;
     // Vitest: a temp folder with a random name of 21 letters, in it one folder for each environment
     size_t file = path.rfind(L'\\'), folder = file == 0 || file == wstring_view::npos ? file : path.rfind(L'\\', file - 1);
     if (folder == wstring_view::npos || folder < 22 || path[folder - 22] != L'\\' || path.substr(folder - 21, 21).find(L'\\') != wstring_view::npos) return false;
