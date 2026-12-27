@@ -167,6 +167,10 @@ std::vector<BlockedRename> blockedRenames(const std::vector<const Record*>& plai
         at = std::max(at, i);
     }
 
+    std::map<string, int> turns;   // first rename of each path, by shape
+    for (const FileEvent& e : plain[0]->events)
+        if (e.kind == FileEvent::Renamed) turns.try_emplace((e.folder ? "folder " : "") + nameShape(normalPath(e.path)), (int)turns.size());
+
     std::set<string> seen;
     for (size_t i = 0; i < held.events.size(); i++) {
         const FileEvent& e = held.events[i];
@@ -198,6 +202,7 @@ std::vector<BlockedRename> blockedRenames(const std::vector<const Record*>& plai
         }
         if (!usual) continue;
         b.targets.assign(names.begin(), names.end());
+        if (auto it = turns.find(place); it != turns.end()) b.turn = it->second;
 
         // Which held file was in the way?
         for (const Hold& h : held.holds) {

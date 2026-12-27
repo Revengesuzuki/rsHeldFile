@@ -30,6 +30,7 @@ struct BlockedRename {
     std::vector<std::string> targets;   // names it got in the plain runs
     std::string example;                // a name that a file like it got there
     std::set<std::string> usual = {};   // all names that files like it got there
+    int turn = -1;                      // when it was renamed in the first plain run, compared with the others
 };
 
 struct Record {

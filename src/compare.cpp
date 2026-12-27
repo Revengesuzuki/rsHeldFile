@@ -91,7 +91,12 @@ public:
 
     bool ownedBy(const string& file, const string& test) {
         const TestResult* t = run.results.find(test);
-        return (t && named(normalPath(file), *t) != string::npos) || mentioned(normalPath(file.substr(0, file.rfind('\\'))), test);
+        const string path = normalPath(file);
+        if ((t && named(path, *t) != string::npos) || mentioned(path.substr(0, path.rfind('\\')), test)) return true;
+        // pytest cuts the names of its folders, so several tests may share one. The output may tell which is meant.
+        const string own = t ? tail(path, *t) : "";
+        const string numbered = own.substr(0, own.find('\\') + 1);
+        return !own.empty() && mentioned(path.substr(0, path.find("\\" + numbered) + numbered.size()), test);
     }
 
     // The path below the test's own numbered temp folder, or nothing if it is not in there.
@@ -99,6 +104,19 @@ public:
         const TestResult* t = run.results.find(test);
         string p = normalPath(file);
         return t ? p.substr(std::min(p.size(), named(p, *t))) : "";
+    }
+
+    // pytest: the path from the test's own numbered folder on. Tests with the same cut name have the
+    // same numbers in every run, so this tells their files apart.
+    static string tail(const string& file, const TestResult& t) {
+        const string p = normalPath(file);
+        for (const string& name : folderNames(t))
+            for (size_t at = 0; (at = p.find("\\" + name, at)) != string::npos; at++) {
+                size_t digits = at + 1 + name.size(), end = digits;
+                while (end < p.size() && isdigit((unsigned char)p[end])) end++;
+                if (end > digits && end < p.size() && p[end] == '\\') return p.substr(at + 1, end - at) + nameShape(p.substr(end + 1));
+            }
+        return {};
     }
 
     // Is it in a folder that has the name of another test?
@@ -224,6 +242,7 @@ struct Tie {
     const BlockedRename* rename = nullptr;
     bool loose = false;   // the output gives a name without a folder, which another test may use too
     string target = {};   // the output names the file that it would have become, which this run never made
+    bool named = false;   // an error message gives the path of one of its files
 };
 
 Tie renameOf(const string& test, const string& detail, const std::vector<BlockedRename>& blocked, const Run& run, Folders& folders) {
@@ -232,6 +251,9 @@ Tie renameOf(const string& test, const string& detail, const std::vector<Blocked
     // gives its whole path, the test stopped there, and a rename of other files says nothing.
     std::set<string> homes, stopped;
     const string text = lower(detail);
+    string errors;   // pytest also prints the arguments of the test, which may be paths
+    for (const string& line : splitLines(detail))
+        if (contains(line, "rror") || contains(line, "xception") || contains(line, "annot") || contains(line, "ailed")) errors += line + '\n';
     for (const Hold& h : run.record.holds) {
         string path = normalPath(h.path), name = baseName(path);
         if (!contains(text, name) || !contains(nameShape(name), "*")) continue;
@@ -254,8 +276,12 @@ Tie renameOf(const string& test, const string& detail, const std::vector<Blocked
         if (naming == Naming::No || (!about && naming == Naming::Loose)) continue;
         if (naming == Naming::Loose && !homes.empty() && !homes.contains(normalPath(b.path.substr(0, b.path.rfind('\\'))))) continue;
         Tie t{&b, naming == Naming::Loose, target};
+        if (!target.empty()) names.push_back(b.path.substr(0, b.path.rfind('\\') + 1) + target);
+        t.named = std::any_of(names.begin(), names.end(), [&](const string& n) { return namesFile(errors, n) == Naming::Exact; });
         auto worth = [](const Tie& x) { return (x.rename->sure || !x.target.empty()) + !x.loose * 2; };
-        if (!found.rename || worth(t) > worth(found)) found = t;
+        // Two renames of this test did not happen. If the output names neither, the first one to fail stopped the program.
+        const bool sooner = found.rename && !t.loose && worth(t) == worth(found) && (t.named != found.named ? t.named : !t.named && b.turn >= 0 && b.turn < found.rename->turn);
+        if (!found.rename || worth(t) > worth(found) || sooner) found = t;
     }
     return found;
 }
@@ -353,6 +379,44 @@ string undeleted(const string& test, const string& detail, std::vector<Folders>&
 
 }   // namespace
 
+// The same for pytest, which keeps the folder of a test. So a file that goes alone in the plain runs,
+// without its folder, was not deleted by a cleanup, and here it was held and stayed.
+string undeletedByPytest(const TestResult& test, const std::vector<Run>& plain, const Run& run, Folders& folders) {
+    auto removedIn = [](const Run& r) {
+        std::map<string, long long> out;
+        for (const FileEvent& e : r.record.events)
+            if (e.kind == FileEvent::Removed) out[normalPath(e.path)] = e.ms;
+        return out;
+    };
+    auto withFolder = [](const std::map<string, long long>& gone, const string& path, long long ms) {
+        auto folder = gone.find(path.substr(0, path.rfind('\\')));
+        return folder != gone.end() && folder->second >= ms && folder->second <= ms + 50;
+    };
+    std::map<string, size_t> alone;   // in how many plain runs
+    for (const Run& r : plain) {
+        const std::map<string, long long> gone = removedIn(r);
+        std::set<string> now;
+        for (const FileEvent& e : r.record.events) {
+            const string tail = Folders::tail(e.path, test);
+            if (tail.empty()) continue;
+            const string own = tail.substr(0, tail.find('\\'));
+            if (e.kind == FileEvent::Renamed) alone[own] = plain.size() + 1;   // something is renamed there
+            else if (e.kind == FileEvent::Removed && !e.folder && !withFolder(gone, normalPath(e.path), e.ms)) now.insert(tail);
+        }
+        for (const string& tail : now) alone[tail]++;
+    }
+    const std::map<string, long long> gone = removedIn(run);
+    string found;
+    for (const Hold& h : run.record.holds) {
+        const string path = normalPath(h.path), tail = Folders::tail(path, test);
+        if (tail.empty() || alone.contains(tail.substr(0, tail.find('\\'))) || !alone.contains(tail) || alone[tail] != plain.size() || !folders.ownedBy(path, test.name)) continue;
+        if (auto it = gone.find(path); it != gone.end() && (it->second < h.to || !withFolder(gone, path, it->second))) continue;
+        if (namesFile(test.detail, path) != Naming::No) return h.path;
+        if (found.empty()) found = h.path;
+    }
+    return found;
+}
+
 void spellNames(Run& run) {
     std::map<string, string> names;   // escaped, as they are
     for (const string& path : run.heldPaths)
@@ -366,9 +430,14 @@ void spellNames(Run& run) {
             for (size_t at = 0; (at = t.detail.find(escaped, at)) != string::npos; at += name.size()) t.detail.replace(at, escaped.size(), name);
 }
 
+// The runner stopped before it ran a test, or its report is missing.
+static bool noResults(const Run& r) {
+    return std::none_of(r.results.tests.begin(), r.results.tests.end(), [](const TestResult& t) { return t.status == Status::Pass || t.status == Status::Fail; });
+}
+
 int Verdict::exitCode() const {
     if (!findings.empty()) return 1;
-    return stable == 0 || !notTested.empty() || !unfinished.empty() ? 2 : 0;
+    return stable == 0 || !notTested.empty() || !gaveNothing.empty() || !unfinished.empty() ? 2 : 0;
 }
 
 Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sources& sources) {
@@ -390,6 +459,28 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
         for (const FileEvent& e : r.record.events)
             for (const string& path : {e.path, e.to}) usual.insert(baseName(normalPath(path)));
 
+    // A held run can leave files in the project that stop the runner itself in the next one.
+    if (auto stop = std::find_if(held.begin(), held.end(), [](const Run& r) { return noResults(r); }); stop != held.end()) {
+        auto inProject = [](const Run& r) {   // path, is it still there after the run?
+            std::map<string, bool> out;
+            const string temp = normalPath(r.record.temp) + '\\';
+            for (const FileEvent& e : r.record.events) {
+                if (e.folder) continue;
+                if (temp.size() < 2 || !normalPath(e.path).starts_with(temp)) out[e.path] = e.kind == FileEvent::Added;
+                if (e.kind == FileEvent::Renamed && (temp.size() < 2 || !normalPath(e.to).starts_with(temp))) out[e.to] = true;
+            }
+            return out;
+        };
+        std::map<string, bool> usually = inProject(plain[0]);
+        std::set<string> behind;
+        for (auto r = held.begin(); r != stop; ++r)
+            for (auto& [path, there] : inProject(*r)) {
+                if (auto it = usually.find(path); there && it != usually.end() && !it->second) behind.insert(path);
+                if (!there) behind.erase(path);
+            }
+        v.behind.assign(behind.begin(), behind.end());
+    }
+
     std::vector<string> holders;
     std::map<string, std::vector<const Run*>> groups;
     for (const Run& r : held) {
@@ -400,7 +491,8 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
     for (const string& holder : holders) {
         const auto& runs = groups[holder];
         if (std::any_of(runs.begin(), runs.end(), [](const Run* r) { return r->held == 0; })) {
-            v.notTested.push_back(holder);
+            const bool nothing = std::any_of(runs.begin(), runs.end(), [](const Run* r) { return r->held == 0 && noResults(*r); });
+            (nothing ? v.gaveNothing : v.notTested).push_back(holder);
             continue;
         }
         std::vector<std::unordered_map<string, const TestResult*>> maps;
@@ -439,7 +531,10 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                 sample = it->second;
                 sampleRun = runs[i];
                 if (best.countsAsFinding()) continue;
-                Evidence e = findEvidence(sample->detail, sampleRun->heldPaths, sources, shortName(sample->own.empty() ? name : sample->own), name);
+                // The output may give only the name of a file. Then the one in the test's own folder is meant.
+                std::vector<string> near = sampleRun->heldPaths;
+                std::stable_partition(near.begin(), near.end(), [&](const string& p) { return !folders[i].below(p, name).empty(); });
+                Evidence e = findEvidence(sample->detail, near, sources, shortName(sample->own.empty() ? name : sample->own), name);
                 if (e && (!best || e.countsAsFinding())) best = e, bestRun = i;
             }
             Change c{name, holder, best, {}, {}, {}, {}};
@@ -517,6 +612,18 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                     if (!all && !lets && sources.goTestLeavesDeletes(shortName(name))) {
                         for (size_t i = 0; i < runs.size(); i++)
                             if ((rest = undeleted(name, maps[i].find(name)->second->detail, plainFolders, plain, *runs[i], folders[i])).empty()) break;
+                        if (!rest.empty()) {
+                            c.moved.clear();
+                            c.shape.clear();
+                            c.clue = rest;
+                            c.left = true;
+                            v.findings.push_back(c);
+                            continue;
+                        }
+                    }
+                    if (!all && !lets && (sampleRun->results.format == "pytest" || sampleRun->results.format == "junit") && sources.pyTestLeavesDeletes(shortName(sample->own.empty() ? name : sample->own))) {
+                        for (size_t i = 0; i < runs.size(); i++)
+                            if ((rest = undeletedByPytest(*maps[i].find(name)->second, plain, *runs[i], folders[i])).empty()) break;
                         if (!rest.empty()) {
                             c.moved.clear();
                             c.shape.clear();
@@ -746,6 +853,7 @@ bool explainAlone(Change& c, const Run& usual, const Run& plain, const Run& held
         return true;
     }
     if (!blocked.empty() || held.record.allowDelete || !sources.nodeTestLeavesDeletes(title)) return false;
+    if (cleanupFailed(after->detail, sources)) return false;   // a hook hides that it could not delete the file, and then fails on the folder
     const string stayed = undeletedAlone(plain, held, after->detail);
     if (stayed.empty()) return false;
     c.evidence = {};

@@ -170,6 +170,16 @@ bool isTestFile(string_view path) {
     if (name == "tests.rs" || name == "test.rs") return true;
     for (string_view dir : {"test\\", "tests\\", "__tests__\\", "spec\\"})
         if (p.starts_with(dir) || contains(p, "\\" + string(dir))) return true;
+    // Files that only help the tests: "test-utils\\tmp.ts", "testing\\files.go", "test_helpers.rs"
+    for (size_t at = 0, end; at < p.size(); at = end + 1) {
+        end = std::min(p.find('\\', at), p.size());
+        string part = p.substr(at, end - at);
+        if (end == p.size()) part.resize(std::min(part.size(), part.find('.')));
+        if (!part.starts_with("test")) continue;
+        part.erase(0, part.starts_with("test-") || part.starts_with("test_") ? 5 : 4);
+        for (string_view kind : {"ing", "util", "utils", "helper", "helpers", "support", "lib", "tools", "kit", "common"})
+            if (part == kind) return true;
+    }
     return false;
 }
 
@@ -194,7 +204,7 @@ string placeText(const Place& p) { return p.path + ":" + std::to_string(p.line);
 
 const std::vector<string_view> renames = {"os.rename(", "os.replace(", "fs::rename(", "shutil.move("};
 const std::vector<string_view> deletes = {"os.remove(", "os.removeall(", "fs::remove_file(", "fs::remove_dir", "fs::remove(", "fs::remove_all(", "os.unlink(", "shutil.rmtree("};
-const std::vector<string_view> others = {"fs::", " file::", "openoptions", ".persist(", "os.open", "os.create", "os.writefile("};
+const std::vector<string_view> others = {"fs::", " file::", "openoptions", ".persist(", "os.open", "os.create", "os.writefile(", "os.readfile(", "createfile("};
 
 bool containsAny(string_view s, const std::vector<string_view>& parts) {
     return std::any_of(parts.begin(), parts.end(), [&](string_view p) { return contains(s, p); });
@@ -239,7 +249,8 @@ bool originFromReport(Evidence& e, string_view line, Sources& sources, std::init
             for (size_t at = from; at != string::npos && (at = l.find(word, at)) != string::npos; at++)
                 if (l.find_first_of("\\/", at) < l.find(' ', at + word.size())) { verb = std::min(verb, at); break; }
         if (verb != string::npos) e.origin = sources.goHelper(place->path, e.operation, line.substr(0, verb), test);
-    }
+    } else if (!own && place->path.ends_with(".go") && sources.goHelperOpens(place->path, line.substr(std::min(line.size(), line.find(".go:"))), test))
+        e.origin = Origin::Test;
     return true;
 }
 
@@ -399,13 +410,18 @@ bool originFromNode(Evidence& e, const std::vector<string>& lines, size_t from, 
     if (contains(lines[from], "[Error: ")) return false;   // an assertion about an error that came from elsewhere
     // The difference that an assertion of Vitest or Jest prints shows an error that was caught. It is the
     // project's, unless the test makes such a call right there.
+    std::optional<Place> library;
     const bool compared = trim(lines[from]).starts_with("+ ") || (from > 0 && trim(lines[from - 1]) == "+ Received:");
     for (size_t i = from; i < lines.size() && i < from + 30; i++) {
+        if (i > from && (contains(lines[i], "Serialized Error:") || (contains(lines[i], "Error: ") && !containsAny(lines[i], {"EBUSY", "EPERM", "EACCES", "ENOTEMPTY"})))) break;   // the stack below is that of another error
         if (contains(lines[i], "node:") || contains(lines[i], "location:")) continue;
         auto p = placeIn(lines[i], {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"});
         if (!p) continue;
-        bool helper = contains(normalPath(p->path), "\\node_modules\\graceful-fs\\");
-        if (helper) continue;
+        // Who called the package? Test runners are packages too, but they stand behind the test.
+        if (const string path = normalPath(p->path); contains("\\" + path, "\\node_modules\\")) {
+            if (!library && !contains(path, "\\graceful-fs\\")) library = p;
+            continue;
+        }
         if (compared) {
             auto found = sources.around(p->path, p->line);
             if (found.empty()) return false;
@@ -418,7 +434,9 @@ bool originFromNode(Evidence& e, const std::vector<string>& lines, size_t from, 
         decide(e, isTestFile(p->path) ? Origin::Test : Origin::Project, *p);
         return true;
     }
-    return false;
+    if (!library || compared || e.operation == "delete") return false;   // a hook of the test may have called it
+    decide(e, Origin::Project, *library);
+    return true;
 }
 
 void findOrigin(Evidence& e, const std::vector<string>& lines, size_t at, Sources& sources, const string& test) {
@@ -444,7 +462,7 @@ void findOrigin(Evidence& e, const std::vector<string>& lines, size_t at, Source
     if (e.operation == "delete" && e.where.empty())
         for (const string& line : lines)
             if (auto p = placeIn(line, {"_test.go"})) {
-                if (sources.goTestsDeleteNothing(p->path)) e.origin = Origin::Project;
+                if (sources.goTestsDeleteNothing(p->path) || (!test.empty() && sources.goTestLeavesDeletes(test))) e.origin = Origin::Project;
                 return;
             }
     for (size_t i = at + 1; i-- > 0 && i + 4 > at;)
@@ -664,7 +682,7 @@ std::vector<Sources::GoPart>& Sources::goParts(const string& folder) {
                 while (at < line.size() && line[at] == ' ') at++;
                 size_t end = at;
                 while (end < line.size() && isWord(line[end])) end++;
-                it->second.push_back({starts ? lower(line.substr(at, end - at)) : "", {}});   // no name for "var ("
+                it->second.push_back({starts ? lower(line.substr(at, end - at)) : "", {}, false, false});   // no name for "var ("
             }
             it->second.back().lines.push_back(std::move(line));
         }
@@ -699,8 +717,33 @@ bool Sources::markGoTest(std::vector<GoPart>& parts, const string& test) {
     return known;
 }
 
+// Packages that only help the tests, such as "testutil", and delete files. In lower case.
+const std::set<string>& Sources::goHelperPackages() {
+    if (goHelpers) return *goHelpers;
+    goHelpers.emplace();
+    for (auto& [name, file] : byName) {
+        if (!name.ends_with(".go") || name.ends_with("_test.go")) continue;
+        const string full = normalPath(file), folder = full.substr(0, full.rfind('\\') + 1);
+        if (!contains(folder.substr(std::min(folder.size(), root.size())), "test")) continue;
+        string package;
+        bool removes = false;
+        for (const string& line : readLines(file)) {
+            if (package.empty() && line.starts_with("package ")) package = lower(trim(string_view(line).substr(8)));
+            removes = removes || contains(line, "os.Remove");
+        }
+        if (removes) goHelpers->insert(package.substr(0, package.find(' ')));
+    }
+    return *goHelpers;
+}
+
 bool Sources::goTestLeavesDeletes(const string& test) {
     if (!indexed) index();
+    auto usesHelper = [&](const string& line) {
+        for (const string& package : goHelperPackages())
+            for (size_t at = 0; (at = line.find(package + ".", at)) != string::npos; at++)
+                if (at == 0 || !isWord(line[at - 1])) return true;
+        return false;
+    };
     std::set<string> folders;
     for (auto& [name, file] : byName)
         if (string full = normalPath(file); name.ends_with("_test.go")) folders.insert(full.substr(0, full.rfind('\\') + 1));
@@ -710,7 +753,71 @@ bool Sources::goTestLeavesDeletes(const string& test) {
         if (!markGoTest(parts, test)) continue;
         known = true;
         for (const GoPart& p : parts)
-            if (p.inTest && std::any_of(p.lines.begin(), p.lines.end(), [](const string& l) { return containsAny(lower(l), deletes); })) return false;
+            if (p.inTest && std::any_of(p.lines.begin(), p.lines.end(), [&](const string& l) { return containsAny(lower(l), deletes) || usesHelper(lower(l)); })) return false;
+    }
+    return known;
+}
+
+std::vector<Sources::GoPart>& Sources::pyParts(const string& path) {
+    auto [it, fresh] = pyFiles.try_emplace(path);
+    if (!fresh) return it->second;
+    size_t inside = string::npos;   // indent of the function that we are in
+    bool always = false;            // the decorator of a fixture that every test gets
+    for (const string& line : readLines(path)) {
+        const size_t indent = line.find_first_not_of(" \t");
+        if (indent == string::npos) continue;
+        const string l = lower(trim(line));
+        if (inside != string::npos && indent <= inside && l[0] != ')' && l[0] != '#') inside = string::npos;   // ")" ends a long list of parameters
+        if (inside == string::npos) {
+            if (l[0] == '@') always = always || contains(l, "autouse");
+            const size_t at = l.starts_with("def ") ? 4 : l.starts_with("async def ") ? 10 : 0;
+            if (at) {
+                it->second.push_back({l.substr(at, l.find('(') - at), {}, false, always || l.substr(at).starts_with("setup")});
+                inside = indent;
+                always = false;
+            }
+        }
+        if (inside != string::npos) it->second.back().lines.push_back(l);
+    }
+    return it->second;
+}
+
+bool Sources::pyTestLeavesDeletes(const string& test) {
+    if (!indexed) index();
+    auto runsByItself = [](const string& name) { return name.starts_with("test_") || name.ends_with("_test.py"); };
+    bool known = false;
+    for (auto& [name, path] : byName) {
+        if (!name.ends_with(".py") || !isTestFile(path)) continue;
+        std::vector<GoPart> parts = pyParts(path);
+        if (std::none_of(parts.begin(), parts.end(), [&](const GoPart& p) { return p.name == test; })) continue;
+        known = true;
+        for (auto& [other, helper] : byName)
+            if (other.ends_with(".py") && isTestFile(helper) && !runsByItself(other)) {
+                const std::vector<GoPart>& more = pyParts(helper);
+                parts.insert(parts.end(), more.begin(), more.end());
+            }
+        std::vector<GoPart*> next;
+        std::multimap<string, GoPart*> named;
+        for (GoPart& p : parts) {
+            p.inTest = p.name == test || p.always;
+            if (p.inTest) next.push_back(&p);
+            named.emplace(p.name, &p);
+        }
+        while (!next.empty()) {
+            GoPart* p = next.back();
+            next.pop_back();
+            for (const string& line : p->lines) {
+                if (containsAny(line, {"os.remove", ".remove(", "unlink", "rmtree", "rmdir", "namedtemporaryfile", "temporarydirectory"})) return false;
+                for (size_t at = 0, end; at < line.size(); at = end) {
+                    end = at + 1;
+                    if (!isWord(line[at])) continue;
+                    while (end < line.size() && isWord(line[end])) end++;
+                    auto [a, b] = named.equal_range(line.substr(at, end - at));
+                    for (; a != b; ++a)
+                        if (!a->second->inTest) a->second->inTest = true, next.push_back(a->second);
+                }
+            }
+        }
     }
     return known;
 }
@@ -743,6 +850,25 @@ Origin Sources::goHelper(string_view path, const string& operation, string_view 
     return found;
 }
 
+bool Sources::goHelperOpens(string_view path, string_view message, const string& test) {
+    if (test.empty()) return false;
+    if (const size_t at = message.find(": "); at != string::npos) message = trim(message.substr(at + 2));   // after "file.go:8"
+    const string wanted = normalPath(path);
+    auto [a, b] = byName.equal_range(baseName(wanted));
+    for (; a != b; ++a) {
+        const string full = normalPath(a->second);
+        if (!full.ends_with(wanted)) continue;
+        std::vector<GoPart>& parts = goParts(full.substr(0, full.rfind('\\') + 1));
+        if (!markGoTest(parts, test)) continue;
+        for (const GoPart& p : parts) {
+            if (!p.inTest || std::none_of(p.lines.begin(), p.lines.end(), [](const string& l) { return containsAny(lower(l), others); })) continue;
+            for (const string& line : p.lines)
+                if (const size_t open = line.find('"'), end = line.find('%'); (contains(line, ".Fatal") || contains(line, ".Error")) && open != string::npos && end != string::npos && end > open + 4 && message.starts_with(string_view(line).substr(open + 1, end - open - 1))) return true;
+        }
+    }
+    return false;
+}
+
 bool Sources::goTestsDeleteNothing(string_view path) {
     if (!indexed) index();
     string wanted = normalPath(path);
@@ -770,6 +896,18 @@ bool hasTitle(const string& line, string_view title) {
     return false;
 }
 
+// Does this line load a package for temp files, such as "tmp-promise"? Those delete them after the test.
+bool loadsTempFiles(const string& line) {
+    if (!contains(line, "require(") && !contains(line, "import") && !contains(line, "from ")) return false;
+    for (char quote : {'\'', '"'}) {
+        const size_t from = line.find(quote), to = line.find(quote, from + 1);
+        if (from == string::npos || to == string::npos || line[from + 1] == '.') continue;
+        const string name = line.substr(from + 1, to - from - 1);
+        if (containsAny(name, {"tmp", "temp", "fixture", "sandbox"}) && !contains(name, "template")) return true;
+    }
+    return false;
+}
+
 bool Sources::nodeTestsDeleteNothing(const string& test) {
     if (!indexed) index();
     if (nodeTests.empty()) return false;
@@ -778,7 +916,7 @@ bool Sources::nodeTestsDeleteNothing(const string& test) {
             bool& found = nodeDeletes[path];
             for (string line : readLines(path)) {
                 std::replace(line.begin(), line.end(), '\t', ' ');
-                found = found || containsAny(" " + lower(line), {"fs.unlink", "fs.rm", "promises.unlink", "promises.rm", "unlinksync", "rmsync", "rmdirsync", "removesync", "emptydir", "rimraf", " unlink", " rm(", " rm,", " rm ", " rmdir", " del(", ".unlink(", ".rm(", ".remove(", "cleanup", "await using"});
+                found = found || containsAny(" " + lower(line), {"fs.unlink", "fs.rm", "promises.unlink", "promises.rm", "unlinksync", "rmsync", "rmdirsync", "removesync", "emptydir", "rimraf", " unlink", " rm(", " rm,", " rm ", " rmdir", " del(", ".unlink(", ".rm(", ".remove(", "cleanup", "await using"}) || loadsTempFiles(lower(line));
             }
         }
     std::set<string> own;
@@ -815,6 +953,57 @@ bool Sources::nodeTestRenames(const string& title) {
     return named ? renames : others;
 }
 
+// "rm" in "await fs.rm(dir, { force: true });". What stands in front of a bracket, if it is a name.
+std::vector<string> calledIn(const string& line) {
+    std::vector<string> out;
+    for (size_t at = 0; (at = line.find('(', at)) != string::npos; at++) {
+        size_t from = at;
+        while (from > 0 && isWord(line[from - 1])) from--;
+        const string name = line.substr(from, at - from);
+        if (!name.empty() && name != "if" && name != "for" && name != "while" && name != "catch" && name != "switch" && name != "function" && name != "async" && name != "return") out.push_back(name);
+    }
+    return out;
+}
+
+const std::vector<string_view> nodeDeleteCalls = {"unlink", "unlinksync", "rm", "rmsync", "rmdir", "rmdirsync", "remove", "removesync", "emptydir", "emptydirsync", "rimraf", "rimrafsync", "del", "removecallback"};
+
+// Functions in the tests' helpers that delete files, and functions there that call those. In lower case.
+const std::set<string>& Sources::nodeHelpers() {
+    if (nodeHelperNames) return *nodeHelperNames;
+    std::set<string>& names = nodeHelperNames.emplace();
+    std::vector<std::vector<string>> helpers;
+    for (const string& path : nodeTests)
+        if (const string name = lower(baseName(normalPath(path))); !contains(name, ".test.") && !contains(name, ".spec.")) helpers.push_back(readLines(path));
+    for (size_t before = 1; before != names.size();) {
+        before = names.size();
+        for (const auto& lines : helpers)
+            for (size_t i = 0; i < lines.size(); i++) {
+                const std::vector<string> called = calledIn(lower(lines[i]));
+                if (std::none_of(called.begin(), called.end(), [&](const string& c) { return names.contains(c) || std::find(nodeDeleteCalls.begin(), nodeDeleteCalls.end(), c) != nodeDeleteCalls.end(); })) continue;
+                size_t inner = lines[i].find_first_not_of(" \t");
+                for (size_t k = i + 1; k-- > 0;) {   // the functions around it, from the inside out
+                    const size_t indent = lines[k].find_first_not_of(" \t");
+                    if (indent == string::npos || (k < i && indent >= inner)) continue;
+                    inner = indent;
+                    const string l = lower(lines[k]);
+                    if (const size_t is = l.find(" = "); is != string::npos && (contains(l, "=>") || contains(l, "function"))) {
+                        size_t from = is;
+                        while (from > 0 && isWord(l[from - 1])) from--;
+                        names.insert(l.substr(from, is - from));
+                    } else if (const size_t end = l.find(": "); contains(l, "=>") && end != string::npos && std::all_of(l.begin() + indent, l.begin() + end, isWord)) {
+                        names.insert(l.substr(indent, end - indent));   // "wipe: async (dir) => {"
+                    } else if (!contains(l, "=>") && (l.ends_with("{") || contains(l, "function "))) {
+                        if (const auto defined = calledIn(l); !defined.empty()) names.insert(defined.front());
+                    }
+                    if (indent == 0) break;
+                }
+            }
+    }
+    names.erase("");
+    for (const char* common : {"it", "test", "describe", "beforeeach", "aftereach", "beforeall", "afterall", "before", "after"}) names.erase(common);
+    return names;
+}
+
 bool Sources::nodeTestLeavesDeletes(const string& title) {
     if (!indexed) index();
     auto calls = [](const string& line, std::initializer_list<string_view> names) {   // "rm(" but not "confirm("
@@ -840,12 +1029,39 @@ bool Sources::nodeTestLeavesDeletes(const string& title) {
             const bool wanted = test && hasTitle(line, title);
             here = here || wanted;
             if (hook || (test && !wanted)) apart = indent;
-            else if (calls(l, {"unlink(", "unlinksync(", "rm(", "rmsync(", "rmdir(", "rmdirsync(", "remove(", "removesync(", "emptydir(", "emptydirsync(", "rimraf(", "rimrafsync(", "del("})) clean = false;
+            else {
+                const std::vector<string> called = calledIn(l);
+                clean = clean && std::none_of(called.begin(), called.end(), [&](const string& c) { return nodeHelpers().contains(c) || std::find(nodeDeleteCalls.begin(), nodeDeleteCalls.end(), c) != nodeDeleteCalls.end(); });
+            }
         }
         known = known || here;
         if (here && !clean) return false;
     }
     return known;
+}
+
+// Lines of a Go or Python test without those that run when it is over: "defer os.RemoveAll(dir)", a
+// function given to t.Cleanup, and "finally:". Their failure cannot be the reason why the test failed.
+std::vector<string> untilTheEnd(const std::vector<string>& lines) {
+    std::vector<string> out;
+    size_t later = string::npos;   // indent of the statement that we are in
+    for (const string& line : lines) {
+        const size_t indent = line.find_first_not_of(" \t");
+        if (indent == string::npos) continue;
+        const string_view l = string_view(line).substr(indent);
+        if (later != string::npos) {
+            if (indent > later) continue;
+            later = string::npos;
+            if (l[0] == '}' || l[0] == ')') continue;
+        }
+        const bool block = l.ends_with("{") || l.ends_with("(");
+        if (l.starts_with("defer ") || contains(l, ".Cleanup(func()") || l.starts_with("finally:")) {
+            if (block || l.ends_with(":")) later = indent;
+            continue;
+        }
+        out.push_back(line);
+    }
+    return out;
 }
 
 bool Sources::testCalls(const string& name, bool deleting) {
@@ -856,7 +1072,8 @@ bool Sources::testCalls(const string& name, bool deleting) {
     for (auto& [file, path] : byName) {
         if (!file.ends_with(".rs") && !isTestFile(path)) continue;
         size_t inside = string::npos;   // indent of the function, while we are in it
-        for (const string& line : readLines(path)) {
+        const std::vector<string> all = readLines(path);
+        for (const string& line : deleting && !file.ends_with(".rs") ? untilTheEnd(all) : all) {
             string l = lower(line);
             size_t indent = l.find_first_not_of(" \t");
             if (indent == string::npos) continue;
@@ -1002,6 +1219,17 @@ Evidence findEvidence(string_view detail, const std::vector<string>& held, Sourc
     return best ? best : object;
 }
 
+bool cleanupFailed(string_view detail, Sources& sources) {
+    const std::vector<string> lines = splitLines(detail);
+    for (size_t i = 0; i < lines.size(); i++) {
+        if (!containsAny(lines[i], {"ENOTEMPTY", "EBUSY", "EPERM"}) || !containsAny(lines[i], {", rmdir '", ", rm '", ", unlink '"})) continue;
+        Evidence e;
+        e.operation = "delete";
+        if (!originFromNode(e, lines, i, sources) || e.origin != Origin::Project) return true;
+    }
+    return false;
+}
+
 bool alsoFailsItself(string_view detail) {
     std::vector<string> lines = outputLines(detail);
     for (size_t i = 0; i < lines.size(); i++) {
@@ -1017,9 +1245,35 @@ bool alsoFailsItself(string_view detail) {
     return false;
 }
 
+// Jest: a program that calls process.exit() ends all tests, and no report is written. Jest prints where the
+// call was made. If a message with a file error stands right above it and comes from the same source file,
+// that error is the reason.
+static Evidence exitAfterError(const std::vector<string>& lines, size_t at, const std::vector<string>& held, Sources& sources) {
+    auto frames = [&](size_t from, size_t to) {
+        std::vector<Place> out;
+        for (size_t i = from; i < std::min(to, lines.size()); i++)
+            if (trim(lines[i]).starts_with("at "))
+                if (auto p = placeIn(lines[i], {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"}); p && !contains(normalPath(p->path), "node_modules\\")) out.push_back(*p);
+        return out;
+    };
+    const std::vector<Place> exit = frames(at, at + 40);
+    if (exit.empty() || isTestFile(exit[0].path)) return {};
+    for (size_t i = at; i-- > 0 && i + 40 > at;) {
+        Evidence e = evidenceAt(lines, i, held);
+        if (!e || e.heldPath.empty()) continue;
+        const std::vector<Place> shown = frames(i, at);
+        if (std::none_of(shown.begin(), shown.end(), [&](const Place& p) { return normalPath(p.path) == normalPath(exit[0].path); }) || !originFromNode(e, lines, i, sources)) return {};
+        e.where = placeText(exit[0]);
+        return e;
+    }
+    return {};
+}
+
 Evidence findCrash(string_view output, const std::vector<string>& held, Sources& sources) {
     std::vector<string> lines = splitLines(output);
     for (size_t i = 0; i < lines.size(); i++) {
+        if (contains(lines[i], "process.exit called with \""))
+            if (Evidence e = exitAfterError(lines, i, held, sources)) return e;
         if (!lines[i].starts_with("panic:") && !contains(lines[i], "terminate called") && !contains(lines[i], "what():") && !contains(lines[i], "Unhandled")) continue;
         Evidence e = evidenceAt(lines, i, held);
         if (!e) continue;

@@ -350,6 +350,13 @@ static void evidence() {
     CHECK(!dropped(wrapped, "clean up: ") && dropped(wrapped, "drop: ") && dropped(wrapped, ""));
     CHECK(!dropped("\tif err := os.RemoveAll(p); err != nil {\n\t\tt.Fatal(err)\n\t}\n", "") && dropped("\tif err := os.RemoveAll(p); err != nil {\n\t\tt.Fatal(err)\n\t}\n", "drop: "));
     CHECK(dropped("\tdefer os.RemoveAll(p)\n\t_ = os.Remove(q)\n", ""));
+    // A helper of the tests opens the file so that nobody else can, and that fails because the file is held
+    auto opens = [&](const char* helper) {
+        std::ofstream(dir / "kv" / "helper_test.go") << "package kv\n\nfunc TestRead(t *testing.T) {\n\tp := path(t)\n\tdefer exclusive(t, p)()\n}\n\nfunc exclusive(t *testing.T, p string) func() {\n\tt.Helper()\n" << helper << "\tif err != nil {\n\t\tt.Fatalf(\"opening %s exclusively: %v\", p, err)\n\t}\n\treturn h.Close\n}\n";
+        Sources fresh(dir.string());
+        return findEvidence("    helper_test.go:5: opening C:\\Temp\\r1\\TestSave1\\001\\data.db exclusively: The process cannot access the file because it is being used by another process.\n", held, fresh, "testread").countsAsFinding();
+    };
+    CHECK(!opens("\th, err := windows.CreateFile(name(p), windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, 0, 0)\n") && opens("\th, err := Open(p)\n"));
     // Another test that deletes a folder itself is no helper
     auto beside = [&](const char* test) {
         std::ofstream(dir / "kv" / "helper_test.go") << "package kv\n\nfunc open(t *testing.T) *Store {\n\treturn New(p)\n}\n\nfunc TestGone(t *testing.T) {\n\tif err := os.RemoveAll(p); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n";
@@ -389,6 +396,13 @@ static void evidence() {
     std::filesystem::remove_all(dir / "logs");
     std::string panic = "panic: cannot save: unlinkat C:\\Temp\\r1\\TestSave1\\001\\data.db: The process cannot access the file because it is being used by another process.\n\ngoroutine 7 [running]:\nstore.TestSave(0x1)\n\t" + (dir / "store_test.go").generic_string();
     CHECK(findCrash(panic + ":11 +0x125\n", held, src).origin == Origin::Project);
+    // Jest: the program prints the error and ends the process
+    auto exits = [&](const char* file) {
+        return findCrash("  console.error\n    Vacuum failed: EPERM: operation not permitted, rename 'C:\\Temp\\r1\\TestSave1\\001\\data.db' -> 'C:\\Temp\\r1\\TestSave1\\001\\old.db'\n\n      at Object.fail (src/cli/term.ts:36:35)\n      at Command.<anonymous> (src/cli/vacuum.ts:36:15)\n      at Object.<anonymous> (tests/cli.spec.ts:86:11)\n\n  \u25cf  process.exit called with \"1\"\n\n      at Command.<anonymous> (" + string(file) + ":37:15)\n      at Command.parseAsync (node_modules/commander/lib/command.js:936:5)\n      at Object.<anonymous> (tests/cli.spec.ts:86:11)\n", held, src);
+    };
+    e = exits("src/cli/vacuum.ts");
+    CHECK(e.countsAsFinding() && e.operation == "rename" && e.where == "src/cli/vacuum.ts:37" && e.heldPath == held[0]);
+    CHECK(!exits("src/cli/other.ts") && !exits("tests/cli.spec.ts"));
     CHECK(findCrash(panic + ":5 +0x125\n", held, src).origin == Origin::Test);
 
     // Node's util.inspect puts the call on a line of its own
@@ -676,6 +690,23 @@ C:\Python312\Lib\tempfile.py:911: PermissionError
     CHECK(e.operation == "rename" && e.origin == Origin::Project && e.where == "D:/w/lib/storage.js:40");
     e = findEvidence("  EBUSY: resource busy or locked, unlink 'D:\\w\\test.db'\n      at Object.unlinkSync (node:fs:1948:11)\n      at Context.<anonymous> (test\\a.js:1:81)\n", held, src);
     CHECK(e.operation == "delete" && e.origin == Origin::Test);
+    // the test's hook deletes with a package: the deepest frame is in node_modules, but the call is the test's
+    const char* library = "  EBUSY: resource busy or locked, %s 'D:\\w\\test.db'\n      at Object.rmSync (node:fs:1215:18)\n      at Object.removeSync [as removeSync] (D:\\w\\node_modules\\fs-extra\\lib\\remove\\index.js:11:6)\n      at Object.<anonymous> (D:\\w\\%s:9:6)\n      at new Promise (<anonymous>)\n      at _callCircusHook (D:\\w\\node_modules\\jest-circus\\build\\run.js:281:40)\n";
+    auto through = [&](const char* call, const char* file) {
+        char text[900];
+        snprintf(text, sizeof text, library, call, file);
+        return findEvidence(text, held, src);
+    };
+    CHECK(through("rm", "test\\a.js").origin == Origin::Test);
+    e = through("rm", "lib\\storage.js");
+    CHECK(e.countsAsFinding() && contains(e.where, "storage.js:9"));
+    CHECK(through("rm", "test-utils\\tmp.ts").origin == Origin::Test && through("rm", "src\\testing\\tmp.ts").origin == Origin::Test);   // the tests' helpers
+    CHECK(through("rm", "src\\latest\\tmp.ts").origin == Origin::Project && through("rm", "src\\test-plan.ts").origin == Origin::Project);
+    // the error has no stack, and below it stands a warning of the program with the stack of another error
+    e = findEvidence("Error: EBUSY: resource busy or locked, unlink 'D:\\w\\test.db'\n----\nSerialized Error: { errno: -4082, code: 'EBUSY', syscall: 'unlink', path: 'D:\\w\\test.db' }\n[urls] Could not read the file: SyntaxError: Expected ',' in JSON at position 31\n    at JSON.parse (<anonymous>)\n    at readUrls (D:/w/lib/storage.js:43:29)\n    at D:/w/test/a.test.js:209:12\n", held, src);
+    CHECK(e && !e.countsAsFinding());
+    e = findEvidence("Error: EBUSY: resource busy or locked, unlink 'D:\\w\\test.db'\nSyntaxError: Expected ',' in JSON at position 31\n    at readUrls (D:/w/lib/storage.js:43:29)\n", held, src);
+    CHECK(e && !e.countsAsFinding());
     // no stack: a delete proves nothing, a rename does
     e = findEvidence("  Error: EBUSY: resource busy or locked, unlink 'D:\\w\\test.db'\n", held, src);
     CHECK(e && !e.countsAsFinding());
@@ -702,6 +733,8 @@ C:\Python312\Lib\tempfile.py:911: PermissionError
     };
     CHECK(promise("it('rmfr', async () => { await dir.rmfr(p); });\n"));
     CHECK(!promise("after(() => fs.rmSync(d, { recursive: true }));\n") && !promise("const { rm } = require('fs/promises');\nawait rm(d);\n") && !promise("const rimraf = require('rimraf');\n"));
+    CHECK(!promise("import { withDir } from 'tmp-promise';\n") && !promise("import { temporaryDirectoryTask } from \"tempy\";\n"));   // these delete the folder after the test
+    CHECK(promise("import { template } from './template.js';\n"));
     e = findEvidence("  Error: EBUSY: resource busy or locked, rename 'D:\\w\\test.db' -> 'D:\\w\\old.db'\n", held, src);
     CHECK(e.countsAsFinding());
     std::filesystem::remove_all(dir);
@@ -779,6 +812,30 @@ static void comparing() {
     v = compare(plain, {run("strict", {{"a", P, ""}}, 0), run("strict", {{"a", P, ""}}, 0)}, src);
     CHECK(v.notTested.size() == 1 && v.exitCode() == 2);
     CHECK(contains(report({}, plain, v), "NOT TESTED with the strict holder"));
+
+    // a held run leaves a file in the project, and then the runner stops before the first test
+    Run first = run("strict", {{"a", P, ""}, {"b", P, ""}}, 1), second = run("strict", {}, 0), usually = run("", {{"a", P, ""}, {"b", P, ""}});
+    usually.record.temp = "C:\\t\\1";
+    first.record.temp = "C:\\t\\3";
+    usually.record.events = {{FileEvent::Added, 1, "C:\\w\\tmp\\package.json", {}}, {FileEvent::Removed, 2, "C:\\w\\tmp\\package.json", {}}, {FileEvent::Added, 1, "C:\\w\\out.log", {}}};
+    first.record.events = {{FileEvent::Added, 1, "C:\\w\\tmp\\package.json", {}}, {FileEvent::Added, 1, "C:\\w\\out.log", {}}, {FileEvent::Added, 1, "C:\\t\\3\\x.json", {}}};
+    second.output = "Cannot parse package.json\n";
+    v = compare({usually}, {first, second}, src);
+    CHECK(v.notTested.empty() && v.gaveNothing.size() == 1 && v.exitCode() == 2 && v.behind == std::vector<string>{"C:\\w\\tmp\\package.json"});
+    CHECK(contains(report({}, {usually, first, second}, v), "Delete them before the next run") && contains(report({}, {usually, first, second}, v), "Cannot parse package.json"));
+    // the runner ran tests and did not name them
+    auto advice = [&](const char* format, const char* output) {
+        Run r = run("", {{format == string("command") ? "(the whole command)" : "t.py::test_a", format == string("command") ? P : F, ""}});
+        r.results.format = format;
+        r.output = output;
+        return report({}, {r}, compare({r}, {}, src));
+    };
+    CHECK(contains(advice("pytest", "tests/test_a.py ..F [100%]\n==== 1 failed, 151 passed, 2 skipped in 5.41s ====\n"), "Run it with -rA"));
+    CHECK(contains(advice("command", "...\n3 passed in 0.12s\n"), "Run it with -rA"));
+    CHECK(contains(advice("command", "ok  \texample.com/kv\t0.120s\n"), "Run it with -v or -json"));
+    CHECK(contains(advice("command", "...\nRan 3 tests in 0.120s\n\nOK\n"), "unittest did not name"));
+    CHECK(contains(advice("command", "Tests:       4 passed, 4 total\n"), "--reporters=jest-junit") && contains(advice("command", " Test Files  2 passed (2)\n"), "--reporter=junit"));
+    CHECK(!contains(advice("command", "checks passed in all folders\n"), "Run it with"));
 
     // tests that vanish are not a pass either
     plain = {run("", {{"a", P, ""}, {"b", P, ""}})};
@@ -1089,6 +1146,24 @@ static void hidden() {
     CHECK(missing("Error: ENOENT: no such file or directory, open 'C:\\t\\3\\s-Uj52Lm\\day.md'\n", true).findings.empty());
     CHECK(missing("Error: ENOENT: no such file or directory, open 'C:\\t\\3\\s-Uj52Lm\\night.md'\n", false).findings.empty());
     CHECK(missing("Error: day.md is missing\n", false).findings.empty());
+    // Two renames did not happen. The archive is made first and renamed last, after that of the index has failed.
+    auto two = [&](const char* text) {
+        std::vector<Run> runs = {run("", {{"t.py::test_pack", P, ""}}, {}), run("strict", {{"t.py::test_pack", F, text}}, {})};
+        for (int i = 0; i < 2; i++) {
+            const string at = i ? "C:\\t\\3\\test_pack0\\" : "C:\\t\\1\\test_pack0\\";
+            for (string name : {"a.zim.tmp", "index.tmp"}) {
+                runs[i].record.events.push_back({E::Added, 1, at + name, {}});
+                if (i) runs[i].record.holds.push_back({at + name, 1, 201}), runs[i].heldPaths.push_back(at + name);
+            }
+            if (!i) runs[i].record.events.insert(runs[i].record.events.end(), {{E::Renamed, 5, at + "index.tmp", at + "index"}, {E::Renamed, 9, at + "a.zim.tmp", at + "a.zim"}});
+        }
+        runs[1].held = 2;
+        runs[1].record.allowDelete = false;
+        const Verdict w = compare({runs[0]}, {runs[1]}, src);
+        return w.findings.size() == 1 ? w.findings[0].moved : "";
+    };
+    CHECK(contains(two("root = WindowsPath('C:/t/3/test_pack0/a.zim')\nRuntimeError: Unknown exception"), "index.tmp"));
+    CHECK(contains(two("RuntimeError: Cannot move file C:\\t\\3\\test_pack0\\a.zim.tmp"), "a.zim.tmp"));
     // The program hides that it could not delete its temp file. No output names it, but it lies in the test's folder.
     auto retained = [&](const char* folder, const char* own) {
         std::ofstream(dir / "fetch_test.go") << "func TestFetch(t *testing.T) {\n" << own << "\tfetch(d)\n}\n";
@@ -1110,6 +1185,10 @@ static void hidden() {
     CHECK(v.findings.size() == 1 && v.findings[0].left && contains(v.findings[0].clue, ".download-92"));
     CHECK(retained("TestOther", "").findings.empty());
     CHECK(retained("TestFetch", "\tos.Remove(d)\n").findings.empty());
+    // what runs after the test cannot have made it fail
+    CHECK(retained("TestFetch", "\tdefer os.RemoveAll(d)\n").findings.size() == 1 && retained("TestFetch", "\tt.Cleanup(func() { os.RemoveAll(d) })\n").findings.size() == 1);
+    CHECK(retained("TestFetch", "\tdefer func() {\n\t\t_ = os.RemoveAll(d)\n\t}()\n").findings.size() == 1);
+    CHECK(retained("TestFetch", "\tdefer func() {\n\t\t_ = os.RemoveAll(d)\n\t}()\n\tos.Remove(d)\n").findings.empty());
     std::filesystem::remove(dir / "fetch_test.go");
     // The program hides that it could not delete a file with a plain name. Nothing in the test's folder is
     // ever renamed, so the held file can only have been in the way of a delete.
@@ -1140,8 +1219,68 @@ static void hidden() {
     CHECK(locked("func open(t *testing.T) string {\n\tos.Remove(p)\n}\n", running, true).findings.empty());
     CHECK(locked("func open(t *testing.T) string {\n\treturn clean(t)\n}\n\nfunc clean(t *testing.T) string {\n\tos.RemoveAll(p)\n}\n", running, true).findings.empty());
     CHECK(locked("func TestGone(t *testing.T) {\n\tos.Remove(p)\n}\n\nfunc other() {\n\tos.Remove(p)\n}\n", running, true).findings.size() == 1);
+    // a package for the tests deletes files, and the test uses it
+    std::filesystem::create_directories(dir / "internal" / "testutil");
+    std::ofstream(dir / "internal" / "testutil" / "reset.go") << "package testutil\n\nfunc Reset(p string) {\n\t_ = os.Remove(p)\n}\n";
+    CHECK(locked("func open(t *testing.T) string {\n\ttestutil.Reset(p)\n\treturn t.TempDir()\n}\n", running, true).findings.empty());
+    CHECK(locked(open, running, true).findings.size() == 1);
+    std::filesystem::remove_all(dir / "internal");
     CHECK(locked("func TestMain(m *testing.M) {\n\tos.Remove(p)\n}\n", running, true).findings.empty());
+    // The program prints that it could not delete a file, and the test shows that text. Another test in the folder deletes files.
+    auto logs = [&](const char* own, const char* text) {
+        std::ofstream(dir / "lock_test.go") << "func TestLock(t *testing.T) {\n\tt.Chdir(t.TempDir())\n" << own << "\tt.Fatal(stderr)\n}\n\nfunc TestGone(t *testing.T) {\n\tos.Remove(p)\n}\n";
+        Sources fresh(dir.string());
+        std::vector<TestResult> good = {{"pkg TestLock", P, ""}, {"pkg TestGone", P, ""}}, bad = good;
+        bad[0] = {"pkg TestLock", F, text};
+        Run r = run("strict", bad, {});
+        r.heldPaths = {"C:\\t\\3\\TestGone5\\001\\app.yaml", "C:\\t\\3\\TestLock77\\001\\app.yaml"};
+        r.held = 2;
+        return compare({run("", good, {})}, {r}, fresh);
+    };
+    const char* stderrText = "    lock_test.go:3: exit code 1\n        stderr: removing old config: remove .\\app.yaml: The process cannot access the file because it is being used by another process.\n";
+    v = logs("", stderrText);
+    CHECK(v.findings.size() == 1 && contains(v.findings[0].evidence.heldPath, "TestLock77"));   // not the file of the other test
+    CHECK(logs("\tos.Remove(p)\n", stderrText).findings.empty());
+    v = logs("", "    lock_test.go:3: rename app.yaml app.yaml.bak: The process cannot access the file because it is being used by another process.\n");
+    CHECK(v.findings.size() == 1 && contains(v.findings[0].evidence.heldPath, "TestLock77"));
     std::filesystem::remove(dir / "lock_test.go");
+    // The same with pytest. It cuts the folder's name and leaves the folder, so a file that goes alone was not cleaned up.
+    auto keeps = [&](const char* source, const char* conftest, const char* text = "AssertionError: a.lock must be deleted\nroot = WindowsPath('C:/t/3/pytest-0/test_the_lock_file_is_deleted_12')\n", std::vector<E> more = {}, long long later = 0) {
+        std::ofstream(dir / "test_lock.py") << source;
+        std::ofstream(dir / "conftest.py") << conftest;
+        Sources fresh(dir.string());
+        std::vector<TestResult> good = {{"test_lock.py::test_the_lock_file_is_deleted_after_use", P, ""}, {"test_lock.py::test_the_lock_file_is_deleted_at_exit", P, ""}}, bad = good;
+        bad[0].status = F;
+        bad[0].detail = text;
+        const string was = "C:\\t\\1\\pytest-0\\test_the_lock_file_is_deleted_12\\a.lock", now = "C:\\t\\3\\pytest-0\\test_the_lock_file_is_deleted_12\\a.lock";
+        std::vector<Run> before = {run("", good, {})};
+        before[0].record.events = {{E::Added, 30, was, {}}, {E::Removed, 31, was, {}}};
+        before[0].record.events.insert(before[0].record.events.end(), more.begin(), more.end());
+        Run r = run("strict", bad, {});
+        r.results.format = "pytest";
+        r.roots = {"C:\\t\\3"};
+        r.record.allowDelete = false;
+        r.record.events = {{E::Added, 30, now, {}}};
+        if (later) r.record.events.push_back({E::Removed, later, now, {}});
+        r.record.holds = {{now, 30, 230}};
+        r.heldPaths = {now};
+        r.held = 1;
+        return compare(before, {r}, fresh).findings.size();
+    };
+    const char* plainTest = "class TestLock:\n    def test_the_lock_file_is_deleted_after_use(\n        self, store, tmp_path\n    ) -> None:\n        use(store)\n        assert not (tmp_path / 'a.lock').exists()\n\n    def test_other(self):\n        os.remove(p)\n";
+    CHECK(keeps(plainTest, "") == 1);
+    CHECK(keeps(plainTest, "@pytest.fixture\ndef store(tmp_path):\n    yield open_store(tmp_path)\n\n@pytest.fixture\ndef unused():\n    os.remove(p)\n") == 1);
+    CHECK(keeps(plainTest, "@pytest.fixture\ndef store(tmp_path):\n    clear(tmp_path)\n    return open_store(tmp_path)\n\ndef clear(p):\n    (p / 'a.lock').unlink()\n") == 0);   // a fixture deletes
+    CHECK(keeps(plainTest, "@pytest.fixture(autouse=True)\ndef wipe(tmp_path):\n    shutil.rmtree(tmp_path)\n") == 0);
+    CHECK(keeps("def test_the_lock_file_is_deleted_after_use(tmp_path):\n    (tmp_path / 'a.lock').unlink()\n", "") == 0);
+    CHECK(keeps("def test_the_lock_file_is_deleted_after_use(request, tmp_path):\n    request.addfinalizer(partial(os.remove, tmp_path / 'a.lock'))\n    use(tmp_path)\n", "") == 0);   // passed on, not called
+    CHECK(keeps("def test_the_lock_file_is_deleted_after_use(tmp_path):\n    with tempfile.NamedTemporaryFile(dir=tmp_path) as f:\n        use(f)\n", "") == 0);
+    CHECK(keeps(plainTest, "", "AssertionError: a.lock must be deleted\n") == 0);   // which of the two tests?
+    CHECK(keeps(plainTest, "", "root = WindowsPath('C:/t/3/pytest-0/test_the_lock_file_is_deleted_12')\n", {{E::Removed, 40, "C:\\t\\1\\pytest-0\\test_the_lock_file_is_deleted_12", {}, true}}) == 0);   // with its folder
+    CHECK(keeps(plainTest, "", "root = WindowsPath('C:/t/3/pytest-0/test_the_lock_file_is_deleted_12')\n", {}, 400) == 0);   // the second try worked
+    CHECK(keeps(plainTest, "", "root = WindowsPath('C:/t/3/pytest-0/test_the_lock_file_is_deleted_12')\n", {{E::Renamed, 40, "C:\\t\\1\\pytest-0\\test_the_lock_file_is_deleted_12\\x", "C:\\t\\1\\pytest-0\\test_the_lock_file_is_deleted_12\\y"}}) == 0);
+    std::filesystem::remove(dir / "test_lock.py");
+    std::filesystem::remove(dir / "conftest.py");
     // The test stops at a temp file that is still there, so it never got to the rename of another file.
     auto stopped = [&](const char* holder, const char* text) {
         std::vector<Run> runs = {run("", {{"t.py::test_undo", P, ""}}, {}), run(holder, {{"t.py::test_undo", F, text}}, {})};
@@ -1466,9 +1605,11 @@ void alone() {
 
     // Jest: the program hides that it could not delete a file. If the test runs alone, a held file that is
     // deleted without a holder can only have been in the way of that.
+    const char* helper = "";
     auto removes = [&](const char* body, const char* more, std::vector<const char*> files, const char* text = "Error: expect(received).toBe(expected)\n", bool lettersOnly = false) {
         std::filesystem::remove_all(dir);
-        std::filesystem::create_directories(dir / "tests");
+        std::filesystem::create_directories(dir / "tests" / "support");
+        std::ofstream(dir / "tests" / "support" / "tools.js") << helper;
         std::ofstream(dir / "tests" / "clean.test.js") << "import { clean } from '../clean.js';\n" << more << "describe('clean', () => {\n  afterEach(async () => {\n    await fs.rm(d, { recursive: true });\n  });\n\n  it('other', () => {\n    fs.unlinkSync(p);\n  });\n\n  it('drops old files', async () => {\n" << body << "  });\n});\n";
         Run runs[3];
         for (int i = 0; i < 3; i++) {
@@ -1497,6 +1638,19 @@ void alone() {
     CHECK(removes("", "", {"a.tmp", "b.tmp", "new.txt"}).empty());   // which of the two?
     CHECK(removes("", "", {"a.tmp", "b.tmp", "new.txt"}, "Error: found C:\\t\\2\\c-Kd83Q2\\b.tmp\n") == "C:\\t\\2\\c-Kd83Q2\\b.tmp");
     CHECK(removes("", "", {}).empty());
+    // The hook hides that it could not delete the file, and then its folder is not empty. That is no proof against the program.
+    CHECK(removes("", "", {"old.tmp"}, "Error: ENOTEMPTY: directory not empty, rmdir 'C:\\t\\2\\c-Kd83Q2'\n    at Object.rmdirSync (node:fs:1215:18)\n    at Object.<anonymous> (tests\\clean.test.js:5:8)\n").empty());
+    CHECK(removes("", "", {"old.tmp"}, "Error: ENOTEMPTY: directory not empty, rmdir 'C:\\t\\2\\c-Kd83Q2'\n").empty());
+    CHECK(!removes("", "", {"old.tmp"}, "Error: ENOTEMPTY: directory not empty, rmdir 'C:\\t\\2\\c-Kd83Q2'\n    at Object.rmdirSync (node:fs:1215:18)\n    at clean (clean.js:7:8)\n").empty());
+    // A helper of the tests deletes files. That matters if the test calls it.
+    auto withHelper = [&](const char* body) {
+        helper = "import fs from 'fs';\nexport function wipe(p) {\n  try {\n    fs.unlinkSync(p);\n  } catch {}\n}\nexport const reset = async (d) => {\n  wipe(d + '/old.tmp');\n};\nexport function read(p) {\n  return fs.readFileSync(p);\n}\n";
+        const string found = removes(body, "import { wipe, reset, read } from './support/tools.js';\n", {"old.tmp"});
+        helper = "";
+        return found;
+    };
+    CHECK(withHelper("    wipe(p);\n").empty() && withHelper("    await reset(d);\n").empty());
+    CHECK(!withHelper("    expect(read(p)).toBe(1);\n").empty());
     std::filesystem::remove_all(dir);
 }
 
