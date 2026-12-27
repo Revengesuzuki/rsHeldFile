@@ -2,6 +2,31 @@
 
 Dates are the release dates. Every version runs on 64-bit Windows only.
 
+## 0.6.7 (27 December 2026)
+
+### Added
+
+- pytest: a file with an ordinary name that the program could not delete counts without an error in the output, as in Go.
+- Jest: when the program ends the test process after a file error, the report shows that error.
+- If a held run gives no test results, the report shows how it ended, and which files earlier runs left in the project.
+- If pytest, Go, `unittest`, Jest or Vitest ran tests and did not name them, the report says which option is missing.
+
+### Changed
+
+- Files in folders such as `testutil`, `test-utils` or `testing` count as part of the tests.
+- Go and Python: deletes that run when the test is over, such as `defer os.RemoveAll(dir)`, no longer keep a hidden delete of the program from being counted.
+- Go: a failed delete that the program prints counts if the failed test deletes nothing itself. Before, no test in its folder could delete anything.
+
+### Fixed
+
+- If several renames of a test did not happen, the report could name a later one instead of the one that stopped the program.
+- pytest: if several tests have the same name after pytest cuts it, a file could be missed or another one named.
+- Go: if the output gives only the name of a file, the report could name the file of another test.
+- Go: a helper of the tests that opens a file itself was taken for the program.
+- Jest, Vitest and Mocha: a delete that a hook makes with a package such as fs-extra was taken for the program's.
+- Jest and Vitest: cleanups by packages for temp files such as tmp-promise, and by helpers in other files, could be taken for the program's.
+- Jest and Vitest: when an error had no stack, that of another error below it could be read.
+
 ## 0.6.6 (27 December 2026)
 
 ### Added

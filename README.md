@@ -65,7 +65,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: Revengesuzuki/rsHeldFile@v0.6.6
+      - uses: Revengesuzuki/rsHeldFile@v0.6.7
         with:
           command: go test -v ./...
 ```
@@ -89,7 +89,7 @@ Put the test command after `--`. The tool recognises the output of these runners
 | Jest | `jest --reporters=jest-junit`, and `--junit junit.xml` for the tool |
 | anything else that writes JUnit XML | add `--junit results.xml` |
 
-For any other command it compares only whether the whole command succeeded, and the report says `Results read as: command`.
+For any other command it compares only whether the whole command succeeded, and the report says `Results read as: command`. If one of these runners ran tests and did not name them, the report says which option is missing.
 
 New files are held in the project folder and in a new temp folder that the tests get through `TEMP`. A file that existed before and is only written again is not held. The caches and temp files of the test runners and `.git` are left alone.
 
@@ -101,9 +101,13 @@ New files are held in the project folder and in a new temp folder that the tests
 The tests run twice as usual, then twice with each kind of holder. A test is listed under "FAILS ONLY WHILE A FILE IS HELD" if it passes in every plain run, fails in every run of one holder, and one of these is true:
 
 - Its output shows error 5, 32, 33 or 145 for a file that was held, and the call is not the test's own setup or cleanup. Node's promises do not say where the call was made. A failed delete counts there only if neither the file of that test nor a helper of the tests deletes anything. The same goes for an error that a Go program only logs, with the tests in that folder.
-- Its output shows no file, but a rename that happens in the plain runs did not happen because a held file was in the way. The file must be this test's own: it is in the test's temp folder, or the output gives its path, the path of its folder or that of the file it should have become. The name alone is enough only if no other file of that name was left alone in the run.
-- Its output names a temp file that was held, and the plain runs always delete or rename files of that kind. The program could not delete it and did not say so. With Go and pytest it is enough that the file is still in the test's temp folder, unless the test deletes files itself. With Go this also works for files with an ordinary name, such as a lock file, if nothing in that folder is renamed. The test must go on after the delete in the plain runs, or its output must name the file or its folder. Only the `strict` holder can cause this.
+- Its output shows no file, but a rename that happens in the plain runs did not happen because a held file was in the way. The file must be this test's own: it is in the test's temp folder, or the output gives its path, the path of its folder or that of the file it should have become. The name alone is enough only if no other file of that name was left alone in the run. If several renames of a test did not happen and no error message names one, the report gives the one that comes first in the plain runs.
+- Its output names a temp file that was held, and the plain runs always delete or rename files of that kind. The program could not delete it and did not say so. With Go and pytest it is enough that the file is still in the test's temp folder, unless the test deletes files itself. Deletes that run when the test is over, such as `defer os.RemoveAll(dir)`, do not matter. With Go this also works for files with an ordinary name, such as a lock file, if nothing in that folder is renamed. The test must go on after the delete in the plain runs, or its output must name the file or its folder. With pytest it works for such files if the plain runs delete the file and leave its folder, and neither the test nor its fixtures delete files. Only the `strict` holder can cause this.
 - It is a Rust test that shows error 32, 33 or 5. Rust does not name the file, so the tool reads the source line that reported the error, or the whole test function if the test returned the error. If the test made the file call itself, it does not count. Error 5 has many causes, so it also needs a blocked rename for each test that shows it.
+
+Files in folders such as `testutil`, `test-utils` or `testing` count as part of the tests.
+
+If the test process itself ends early, the report looks for the file error that ended it: a panic in Go, an exception in C++, or in Jest the last message of a program that called `process.exit()`.
 
 Then one more plain run checks that the test still passes.
 
@@ -135,6 +139,7 @@ Tests that changed for another reason, or for one the output does not show, are 
 | 0.6.3 | 16 more projects under Wine, 3 of which only delete files: 8 Python, 3 Go, 3 with Vitest, 2 Rust | 82 in 10 projects | 5 in 2 projects |
 | 0.6.4 | 19 more projects under Wine, 4 of which only delete files: 5 Python, 4 with Jest, 4 with Vitest, 3 Go, 3 Rust | 275 in 13 projects | 9 in 1 project |
 | 0.6.5 | 16 more projects under Wine, 2 of which only delete files: 7 with Jest, 3 Go, 2 Python, 2 with Vitest, 2 Rust | 278 in 11 projects | 2 in 1 project |
+| 0.6.6 | 20 more projects under Wine, 9 of which only delete files: 6 Go, 5 Python, 4 with Jest, 4 with Vitest, 1 Rust | 228 in 11 projects | 41 in 4 projects |
 
 Every failure in the table was compared with the source. The 148 false alarms had two causes: helpers in Go tests that delete files, and `unittest` cleaning up after a test. 0.6.0 reports none of them any more. In one of the 16 projects 0.5.0 misread the output of `unittest` and found nothing where 0.6.0 finds 44 failures.
 
@@ -150,7 +155,9 @@ The nine false alarms of 0.6.4 are of that kind too. 0.6.5 reports 326 failures 
 
 The two false alarms of 0.6.5 were a Rust test that closes its own temp folder. 0.6.6 reports 313 failures in 10 of the same projects, and all of them fit the source. Eighteen of them were found by running single tests again, which three projects needed new runs for.
 
-In the second, third and the three rows before the last a build close to 0.5.0, 0.6.3, 0.6.4 or 0.6.5 made the runs, and the version in the table computed the result from their saved output. The 20 projects of the first row have not been run again.
+In 39 of the 41 false alarms of 0.6.6 the project did fail, but the report named the wrong file. 38 of them are in one project, whose archive could not be renamed because the rename of its index had failed before. The other 2 were a cleanup and a file call of the tests. From the same runs 0.6.7 reports 251 failures in 12 projects, and all of them fit the source.
+
+In the second and third row and in those of 0.6.2 to 0.6.4 a build close to 0.5.0, 0.6.3, 0.6.4 or 0.6.5 made the runs, and the version in the table computed the result from their saved output. The 20 projects of the first row have not been run again.
 
 Only the first row was drawn at random from all projects. The others were picked because they rename or delete files, so their numbers say nothing about projects in general. Wine also has no POSIX rename, and Rust programs fail there more often than on Windows. [PLAN.md](PLAN.md) has the details, and the false alarms of versions 0.2.0 to 0.4.0 that were found and fixed on the way.
 
@@ -167,6 +174,7 @@ Only the first row was drawn at random from all projects. The others were picked
 - Node, Mocha and most JUnit XML files do not say which folder a test uses. A hidden rename is tied to such a test only if its error message contains the path. With Mocha, printing the path in the test is enough. For Cargo, `unittest`, Jest and Vitest the same is true if the test cannot run alone.
 - If a helper in your tests renames or deletes files, a failure can land in the wrong list.
 - Failures can come and go between runs. In three projects a longer `--hold` hardly changed that.
+- A held run can leave files in the project that a test could not delete, and they may stop the runner in the next run. The report then lists them. The tool never deletes files in your project.
 - Tests run up to seven times, and those that run again alone up to ten times. Whatever they do outside their temp folder happens as often.
 
 The tool opens files for reading only. It creates one temp folder and removes it at the end.
