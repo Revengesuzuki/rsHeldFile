@@ -753,6 +753,36 @@ Not tested by this: the rule for a hidden delete when a Jest or Vitest test runs
 
 In one Go project two held runs did not end within the time limit, so 931 tests gave no result. The package that took so long ran once more by itself, with 0.6.7, the `strict` holder and a limit of 200 seconds: 5 findings in 677 steady tests, not in the table, and all of them fit the source. 51 results with the `shared` holder are not explained. Most look like deleted files that are still in their folder, or SQLite databases whose journal is. Only Wine does that, see the earlier measurements.
 
+## Twenty projects for unittest, Rust and hidden deletes, 27 December 2026
+
+Written down before the measurement. 0.6.7 under Wine, with the temp folder and the projects on `tmpfs`. If a rule changes on the way, both versions are run over the saved output of the same runs.
+
+| Pool | Kept if, outside its tests, it | Projects | Run with |
+|---|---|---|---|
+| The 15000 most downloaded PyPI packages, source and tests from their GitHub repository, tests with `TestCase` and without `import pytest` | calls `os.rename`, `os.replace` or `shutil.move` | 4 | `unittest -v` |
+| The same list, other tests | deletes a file, hides or logs the error, and renames nothing | 3 | `pytest -rA`, `pytest -v`, JUnit XML from pytest |
+| All GitHub projects in the awesome-go list | prints the error of `os.Remove`, and has no `os.Rename` | 3 | `go test -v` and `go test -json` |
+| npm packages with Jest, from their GitHub repository | hides the error of `unlink` or `rm`, and renames nothing. A test asks whether a file is gone, or that nothing is thrown | 2 | jest-junit |
+| npm packages with Vitest, in the same way | the same | 2 | JUnit XML from Vitest |
+| npm packages with Jest, in the same way | calls `process.exit()` in a file that also deletes or renames | 1 | jest-junit |
+| The crates from the lists used before | calls `fs::rename`, `persist` or `MoveFileEx` | 5 | `cargo test` |
+
+- The last measurement had no project with `unittest` and one in Rust. The other pools are for the newest rules of 0.6.7: a file with an ordinary name that the program could not delete under pytest, deletes that run when the test is over, a delete error that a Go program prints, and `process.exit()` under Jest. The rule for a hidden delete when a Jest or Vitest test runs alone has not met a real project yet.
+- The seed is 20270104. Every name in the notes of the earlier tests is left out.
+- For Python, projects with more than 260 tests are left out, and for npm those with more than 700, because of the time.
+- The other rules stay as they were: at least 20 held files in one run, two steady tests, and for Go and Python at least 10 mentions of temp folders or temp files in the tests. Projects that do not reach this are skipped and not counted. If a list runs out, the results say so.
+- The limits for time and the three counts stay: false alarm, missed, reader error. A line that names the wrong file, operation or place is a false alarm.
+- Every finding is compared with the source, and the held file it names with the path in the output. So is every test under "Changed, cause not shown", "Failed in some held runs only" and "The test's own setup or cleanup".
+
+Before the measurement the code of the newest rules was read for ways to blame the program wrongly. Six were found, and each is a unit test that failed with 0.6.7:
+
+1. Go: `defer os.RemoveAll(dir)` in a function that the test calls on the spot runs before the test is over. It counted as the end of the test.
+2. Python: the same with `finally:` in a loop, or with more of the test below it.
+3. pytest: `@pytest.mark.usefixtures("clean")` and `pytestmark` name a fixture that deletes files. The test seemed to leave them alone.
+4. pytest: a fixture that has another name than its function, as in `@pytest.fixture(name="clean")`.
+5. pytest: the test calls a function from another test file, and that one deletes.
+6. Go: tests run at the same time, and the program's log line about the file of one stands in the output of the other.
+
 ## Next
 
 1. Until 20 January: look for tests that 0.6.7 misses or blames wrongly in projects that none of the tests used. Python packages from their repositories work well for this. unittest and more Rust projects are the gap of the last measurement.
