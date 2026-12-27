@@ -653,7 +653,41 @@ Written down before the measurement. 0.6.5 under Wine, with the temp folder and 
 - Every finding is compared with the source, and the held file it names with the path in the output. So is every test under "Changed, cause not shown", "Failed in some held runs only" and "The test's own setup or cleanup".
 - Runs of single tests with Jest are looked at separately. Until now they were tried only with a small sample.
 
+### Results, 27 December 2026
+
+Seventeen projects ran and sixteen gave an answer: 3 Go, 2 Python, 7 with Jest, 2 with Vitest, 2 Rust. The two Python projects for `os.rename` are missing. 43 packages were tried, and none reached two steady tests and 20 held files within the limits, so that search was stopped.
+
+| Pool | Findings of 0.6.5 | False alarms of 0.6.5 | Findings of 0.6.6 |
+|---|---|---|---|
+| Go | 148 in 3 of 3 projects | none | 154 in 3 projects |
+| Python | none in 2 projects | none | none |
+| Jest | 103 in 5 of 7 projects | none | 120 in 5 projects |
+| Vitest | 1 in 1 of 2 projects | none | 15 in 1 project |
+| Rust | 26 in 2 of 2 projects | 2 in 1 project | 24 in 1 project |
+| Together | 278 in 11 of 16 projects | 2 in 1 project | 313 in 10 projects |
+
+The three Jest projects in which tests ran again alone were run once more with a build of 0.6.6, because those runs cannot be computed from saved output. Everything else comes from the same runs. The findings fit the source, and the held file was compared with the path in the output.
+
+What it showed. Each point has a test that failed before the change:
+
+1. False alarm, 2 results: a Rust test closes its own `TempDir` and unwraps the result. The tool knew that call only by the names of the functions in `std::fs`.
+2. No answer: one project keeps Jest's cache in its own folder. The tool held the cache files, Jest stopped, and all 101 tests were listed as not finished. They are left alone now wherever they are. The new run holds 26 files and finds nothing.
+3. Missed, 14 results: a Vitest project deletes its temp files with Node's promises, which do not say where the call was made. The tool counted that only if no test file of the project deletes anything, and one did. Now the file of the failed test and the helpers count.
+4. Missed, 12 results: the output says that a file is missing, and in the plain runs that file is made by renaming a temp file. The names of those temp files are random, and not all of them are renamed, so the tool was not sure enough.
+5. Missed, 5 results in Go: the program cannot delete its lock file or a folder it made, and hides that. If nothing in the folder of the test is renamed, a held file there can only be in the way of a delete. The test must go on after that delete in the plain runs, or its output must name the file or its folder. Otherwise it may have been the cleanup.
+6. Missed, 1 result in Go: a function in the tests deletes files, but the failed test does not use it.
+7. Runs of single tests with Jest work in real projects: 15 findings in 3 projects, all with the right file. In one of them the word `RENAME` of an SQL test kept 4 results from being counted. A hidden delete is found in the same way now. That was tried on one test file of a project, because the time for single tests ran out before that test in the whole run.
+
+Still missed:
+
+- 15 tests of one Jest project hide a failed rename or delete, and the time for single tests was over.
+- 3 tests in Go and 3 with Jest or Vitest: a helper of the tests deletes files too, or the name of the test's folder is cut, or the cleanup fails on the same file.
+
+Not counted as missed: 14 results in Go and Rust with the `shared` holder. Most look like deleted files that are still in their folder until the holder lets go. Only Wine does that, see the last measurement.
+
+169 results with Jest and Vitest are failed deletes of unknown origin, almost all of them cleanups after the test. They stay under "Changed, cause not shown".
+
 ## Next
 
-1. Until 20 January: look for tests that 0.6.5 misses or blames wrongly in projects that none of the tests used. npm packages with Jest that write files and ship their tests are nearly used up.
+1. Until 20 January: look for tests that 0.6.6 misses or blames wrongly in projects that none of the tests used. Projects with tests only in their repository work well for this. pytest projects that call `os.rename` are the gap of the last measurement.
 2. From 21 January: audits and fixes only. If the comparison or the holder changes before 23 January, repeat a short Windows run.
