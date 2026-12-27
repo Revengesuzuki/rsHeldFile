@@ -1,8 +1,10 @@
-# rsHeldFile
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/banner-light.webp"><img width="100%" src="docs/images/art/banner-dark.webp" alt="rsHeldFile. A sheet of paper crushed in a clamp."></picture>
 
 A Windows program writes a file and renames it a moment later. On most machines that works. On some, another program has already opened the new file: an antivirus, a search indexer, a backup tool. The rename fails with "Access is denied" or "The process cannot access the file because it is being used by another process", and the bug report says "happens sometimes, cannot reproduce".
 
 rsHeldFile reproduces it. It runs your tests as usual, then runs them again while it opens every new file itself and keeps it open for 200 ms. Tests that fail only the second time are listed with the file, the operation and the error code.
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Your tests run as usual. They run again while every new file is held open. Tests that fail only then are listed."></picture>
 
 ```
 rsheldfile run -- go test -v ./...
@@ -36,7 +38,11 @@ Measured on Windows Server 2025 with NTFS. The tool holds files in two ways: `sh
 
 The usual repair is to try again for a short time when a call fails with 5 or 32.
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
+
 ## Getting it
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/install-light.webp"><img align="right" width="110" src="docs/images/art/install-dark.webp" alt=""></picture>
 
 The release page has a zip for 64-bit Windows with one program in it. It needs no installation. The program is not signed, so Windows may warn you the first time.
 
@@ -50,6 +56,8 @@ cmake --build build --config Release
 `rsheldfile check` tells you whether holding files works on the current drive. `rsheldfile --help` lists all options.
 
 ## In GitHub Actions
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
 
 ```yaml
 jobs:
@@ -65,6 +73,8 @@ jobs:
 The action builds the tool from the version you name, which takes about a minute, and puts the report in the job summary. The step fails with exit code 1 or 2 (see below). Add `continue-on-error: true` if you only want the report. `options` passes options such as `--hold 500` or `--junit results.xml`, and `working-directory` sets the folder.
 
 ## Telling it about your tests
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/use-light.webp"><img align="right" width="110" src="docs/images/art/use-dark.webp" alt=""></picture>
 
 Put the test command after `--`. The tool recognises the output of these runners:
 
@@ -107,7 +117,11 @@ Tests that changed for another reason, or for one the output does not show, are 
 | 1 | at least one was |
 | 2 | no full answer: nothing was held, tests did not finish, or the command did not run |
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
+
 ## How often it is wrong
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/measured-light.webp"><img align="right" width="110" src="docs/images/art/measured-dark.webp" alt=""></picture>
 
 | Version | Tried on | Failures it reported | False alarms |
 |---|---|---|---|
@@ -139,6 +153,8 @@ Only the first row was drawn at random from all projects. The others were picked
 
 ## Before you trust it
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/limits-light.webp"><img align="right" width="110" src="docs/images/art/limits-dark.webp" alt=""></picture>
+
 - It does not copy any particular antivirus. No vendor documents how long a scan keeps a file open, or in which mode. The tool uses 200 ms, and `--hold` changes it. A program that retries for less than that fails here.
 - Tests often rewrite a file they created a moment earlier, so they meet a held file far more often than your users do.
 - After three similar file names in quick succession the tool lets the next ones pass, so that a program that retries with new names can succeed. The report counts them as "let through".
@@ -157,5 +173,7 @@ The tool opens files for reading only. It creates one temp folder and removes it
 [FileMeddler](https://github.com/hatton/FileMeddler) locks new files from a second console window. It is the closest older tool.
 
 ## License
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/license-light.webp"><img align="right" width="110" src="docs/images/art/license-dark.webp" alt=""></picture>
 
 GPL-3.0-or-later. Changed copies must keep the [NOTICE](NOTICE) and must say that they were changed.
