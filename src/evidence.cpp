@@ -807,7 +807,7 @@ bool Sources::pyTestLeavesDeletes(const string& test) {
             GoPart* p = next.back();
             next.pop_back();
             for (const string& line : p->lines) {
-                if (containsAny(line, deletes) || containsAny(line, {".unlink(", ".remove(", "rmtree(", ".rmdir("})) return false;
+                if (containsAny(line, {"os.remove", ".remove(", "unlink", "rmtree", "rmdir", "namedtemporaryfile", "temporarydirectory"})) return false;
                 for (size_t at = 0, end; at < line.size(); at = end) {
                     end = at + 1;
                     if (!isWord(line[at])) continue;
