@@ -376,6 +376,7 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
             const TestResult* sample = nullptr;
             const Run* sampleRun = nullptr;
             Evidence best;
+            size_t bestRun = 0;
             for (size_t i = 0; i < runs.size(); i++) {
                 auto it = maps[i].find(name);
                 if (it == maps[i].end() || it->second->status == Status::Started) { silent++; continue; }
@@ -385,14 +386,15 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                 sampleRun = runs[i];
                 if (best.countsAsFinding()) continue;
                 Evidence e = findEvidence(sample->detail, sampleRun->heldPaths, sources, shortName(sample->own.empty() ? name : sample->own));
-                if (e && (!best || e.countsAsFinding())) best = e;
+                if (e && (!best || e.countsAsFinding())) best = e, bestRun = i;
             }
             Change c{name, holder, best, {}, {}, {}, {}};
             if (failed == runs.size()) {
                 if (hasFailingChild(name, sampleRun->results)) continue;
                 // The test's cleanup may trip over a file that is only there because the program's
                 // rename failed before. Or the program printed the error, and does not say what it called.
-                if (best && best.origin == Origin::Test && (best.operation == "delete" || best.operation == "file access") && !sources.testRenames(shortName(sample->own.empty() ? name : sample->own))) {
+                // The place of a cleanup is not known if it used Node's promises.
+                if (best && (best.origin == Origin::Test || (best.origin == Origin::Unknown && best.operation == "delete")) && (best.operation == "delete" || best.operation == "file access") && !sources.testRenames(shortName(sample->own.empty() ? name : sample->own))) {
                     bool all = true;
                     for (size_t i = 0; i < runs.size() && all; i++) {
                         const string& detail = maps[i].find(name)->second->detail;
@@ -475,6 +477,9 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                     fives.push_back(c);
                     continue;
                 }
+                if (best.countsAsFinding() && best.heldPath.empty())   // the rename that did not happen may show the file
+                    if (Tie tie = renameOf(name, maps[bestRun].find(name)->second->detail, blocked[bestRun], *runs[bestRun], folders[bestRun]); tie.rename && !tie.loose)
+                        c.evidence.operation = "rename", c.evidence.heldPath = tie.rename->blocker;
                 if (best.countsAsFinding()) v.findings.push_back(c);
                 else if (best && best.origin == Origin::Test) v.testOwn.push_back(c);
                 else v.unclear.push_back(c);
@@ -535,6 +540,10 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
             for (const BlockedRename& b : blocked.back())
                 if (b.sure && !tied.contains(b.path) && v.unclear.size() + v.unsteady.size() > 0 && !shownByTest(b, runs.back()->results)) v.blocked.push_back(movedText(b) + ", " + holder + " holder");
 
+        for (const auto& list : blocked)
+            for (const BlockedRename& b : list)
+                if (!tied.contains(b.path) && !shownByTest(b, runs.back()->results)) v.unexplained.insert(holder);
+
         // Go and pytest name the temp folder after the test, so there leftover() has the answer.
         const string& reader = runs.back()->results.format;
         if (!runs.back()->record.allowDelete && reader != "go" && reader != "pytest" && v.unclear.size() + v.unsteady.size() > 0) {
@@ -565,6 +574,72 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
         }
     }
     return v;
+}
+
+std::vector<string> aloneCommand(const std::vector<string>& command, const string& test, const string& own) {
+    if (command.size() < 2) return {};
+    if (std::any_of(command.begin(), command.end(), [](const string& a) { string n = baseName(normalPath(a)); n.resize(std::min(n.size(), n.find('.'))); return n == "jest" || n == "vitest"; })) {
+        // Vitest writes "suite > test" into its JUnit XML and matches "suite test"
+        string pattern;
+        bool any = false;
+        for (size_t i = 0; i < own.size(); i++) {
+            const bool plain = isalnum((unsigned char)own[i]) || own[i] == '_' || (own[i] == ' ' && own.compare(i, 3, " > ") != 0);
+            any = any || (plain && own[i] != ' ');
+            if (plain) pattern += own[i];
+            else if (!pattern.ends_with(".+")) pattern += ".+";
+            if (own.compare(i, 3, " > ") == 0) i += 2;
+        }
+        if (!any) return {};
+        std::vector<string> out = command;
+        out.insert(out.end(), {"-t", "^" + pattern + "$"});
+        return out;
+    }
+    string program = baseName(normalPath(command[0])), name = test;
+    program.resize(std::min(program.size(), program.find('.')));
+    for (string tail : {" - should panic", " - compile fail", " - compile"})
+        if (name.ends_with(tail)) name.resize(name.size() - tail.size());
+    // A test in a comment, a name that several programs have, or something that cmd could misread
+    if (std::any_of(name.begin(), name.end(), [](unsigned char c) { return !isalnum(c) && c != '_' && c != ':' && c != '.'; })) return {};
+    std::vector<string> out = command;
+    if (program == "cargo" && std::find(out.begin(), out.end(), "test") != out.end()) {
+        if (std::find(out.begin(), out.end(), "--") == out.end()) out.push_back("--");
+        out.insert(out.end(), {"--exact", name});
+        return out;
+    }
+    if (auto m = std::find(out.begin(), out.end(), "-m"); (program.starts_with("python") || program == "py") && out.end() - m > 1 && (m[1] == "unittest" || m[1] == "xmlrunner")) {
+        out.insert(out.end(), {"-k", "*" + name});
+        return out;
+    }
+    return {};
+}
+
+bool explainAlone(Change& c, const Run& usual, const Run& plain, const Run& held, Sources& sources) {
+    // A file that never loads has a failure here too, and so has a class whose cleanup met the held file.
+    auto noTest = [&](const TestResult& t) {
+        const TestResult* before = usual.results.find(t.name);
+        return t.status == Status::Skip || (t.status == Status::Fail && !(before && before->status == Status::Pass));
+    };
+    auto only = [&](const Run& r) -> const TestResult* {   // the result, if no other test ran
+        const TestResult* one = r.results.find(c.test);
+        return std::all_of(r.results.tests.begin(), r.results.tests.end(), [&](const TestResult& t) { return &t == one || noTest(t); }) ? one : nullptr;
+    };
+    const TestResult *before = only(plain), *after = only(held);
+    if (!before || !after || before->status != Status::Pass || after->status != Status::Fail || plain.lostEvents || held.lostEvents) return false;
+    const string own = after->own.empty() ? c.test : after->own;
+    if (sources.testOrHelperRenames(shortName(own)) || sources.nodeTestRenames(own.substr(own.rfind(" > ") == string::npos ? 0 : own.rfind(" > ") + 3))) return false;
+    std::set<string> renamed;
+    for (const FileEvent& e : held.record.events)
+        if (e.kind == FileEvent::Renamed) renamed.insert((e.folder ? "folder " : "") + nameShape(baseName(normalPath(e.path))));
+    for (const BlockedRename& b : blockedRenames({&plain.record}, held.record)) {
+        if (!b.sure && renamed.contains(b.kind)) continue;   // it may be one that keeps its name in the plain run too
+        c.evidence = {};
+        c.hint = bestHint(after->detail);
+        c.moved = movedText(b);
+        c.clue = b.blocker;
+        c.alone = true;
+        return true;
+    }
+    return false;
 }
 
 void confirm(Verdict& v, const Run& after) {

@@ -134,12 +134,21 @@ void followRenames(Record& r) {
     for (size_t i = 0; i < r.holds.size(); i++) byPath[normalPath(r.holds[i].path)].push_back(i);
     for (const FileEvent& e : r.events) {
         if (e.kind != FileEvent::Renamed) continue;
-        std::vector<size_t> held = byPath[normalPath(e.path)];
-        for (size_t i : held)
-            if (r.holds[i].from <= e.ms && e.ms <= r.holds[i].to) {
+        // The held file goes to the new name and leaves the old one. A log that is rotated often would
+        // otherwise add more and more holds.
+        std::vector<size_t> there = std::move(byPath[normalPath(e.path)]), stay;
+        std::vector<size_t>& onto = byPath[normalPath(e.to)];
+        std::erase_if(onto, [&](size_t i) { return r.holds[i].from <= e.ms; });   // replaced
+        for (size_t i : there) {
+            if (r.holds[i].from > e.ms) {   // of a later file with this name
+                stay.push_back(i);
+            } else if (e.ms <= r.holds[i].to) {
                 r.holds.push_back({e.to, e.ms, r.holds[i].to});
-                byPath[normalPath(e.to)].push_back(r.holds.size() - 1);
+                onto.push_back(r.holds.size() - 1);
+                r.holds[i].to = e.ms;
             }
+        }
+        byPath[normalPath(e.path)] = std::move(stay);
     }
 }
 

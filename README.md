@@ -57,7 +57,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: Revengesuzuki/rsHeldFile@v0.6.4
+      - uses: Revengesuzuki/rsHeldFile@v0.6.5
         with:
           command: go test -v ./...
 ```
@@ -97,6 +97,8 @@ The tests run twice as usual, then twice with each kind of holder. A test is lis
 
 Then one more plain run checks that the test still passes.
 
+Cargo, `unittest`, Jest and Vitest do not say which files belong to which test. If one of them is named in the command (`npm test` is not enough), tests whose output shows no held file run again alone, once without a holder and once with. The tool does this only if a rename is missing that no listed test explains, for five tests, or for up to thirty if that takes less than a minute. If a rename happens only without the holder, the test is listed with it, unless the test itself or a helper in its file renames files.
+
 Tests that changed for another reason, or for one the output does not show, are in lists of their own. So are tests that failed in only some of the held runs. The report shows the held file for those too, if there is one, but they do not change the exit code to 1.
 
 | Exit code | Meaning |
@@ -117,6 +119,7 @@ Tests that changed for another reason, or for one the output does not show, are 
 | 0.6.1 | 16 more projects under Wine, 5 of which only delete files: 9 Python, 3 Go, 2 Node, 2 Rust | 84 in 10 projects | 30 in 4 projects |
 | 0.6.2 | 14 more projects under Wine, 4 of which only delete files: 7 Python, 3 Go, 2 Node, 2 Rust | 162 in 8 projects | 21 in 2 projects |
 | 0.6.3 | 16 more projects under Wine, 3 of which only delete files: 8 Python, 3 Go, 3 with Vitest, 2 Rust | 82 in 10 projects | 5 in 2 projects |
+| 0.6.4 | 19 more projects under Wine, 4 of which only delete files: 5 Python, 4 with Jest, 4 with Vitest, 3 Go, 3 Rust | 275 in 13 projects | 9 in 1 project |
 
 Every failure in the table was compared with the source. The 148 false alarms had two causes: helpers in Go tests that delete files, and `unittest` cleaning up after a test. 0.6.0 reports none of them any more. In one of the 16 projects 0.5.0 misread the output of `unittest` and found nothing where 0.6.0 finds 44 failures.
 
@@ -126,9 +129,11 @@ Of the 30 false alarms of 0.6.1, 26 were cleanups of the tests, which pytest and
 
 In 19 of the 21 false alarms of 0.6.2 the project did fail, but the report named the wrong file. The other 2 were cleanups of the tests. From the same runs 0.6.3 reports 183 failures in 9 projects, and all of them fit the source.
 
-The five false alarms of 0.6.3 were cleanups of the tests. From the same runs 0.6.4 reports 84 failures in 11 projects, and all of them fit the source.
+The five false alarms of 0.6.3 were cleanups of the tests. From the same runs 0.6.4 reports 84 failures in 11 projects. All of them are failures of the project, but in one Rust project some name the file of another test.
 
-In the second, third and the last two rows a build close to 0.5.0, 0.6.3 or 0.6.4 made the runs, and the version in the table computed the result from their saved output. The 20 projects of the first row have not been run again.
+The nine false alarms of 0.6.4 are of that kind too. 0.6.5 reports 326 failures in 15 of the same projects, and all of them fit the source, with the right file. Seven of them were found by running single tests again.
+
+In the second, third and the last three rows a build close to 0.5.0, 0.6.3, 0.6.4 or 0.6.5 made the runs, and the version in the table computed the result from their saved output. The 20 projects of the first row have not been run again.
 
 Only the first row was drawn at random from all projects. The others were picked because they rename or delete files, so their numbers say nothing about projects in general. Wine also has no POSIX rename, and Rust programs fail there more often than on Windows. [PLAN.md](PLAN.md) has the details, and the false alarms of versions 0.2.0 to 0.4.0 that were found and fixed on the way.
 
@@ -140,10 +145,10 @@ Only the first row was drawn at random from all projects. The others were picked
 - A program can be faster than the tool. The report counts files that were gone too soon as "missed".
 - When a program hides the error of a delete, the tool finds out only if the test's output names the file that stayed. Otherwise the report lists such temp files without a test, except for Go and pytest. It never finds out about a hidden move into another folder. Such tests are listed under "Changed, cause not shown".
 - pytest leaves what a program prints out of its JUnit XML. A program that only prints its error is found more often with `pytest -rA`, or with `-o junit_logging=all`. jest-junit and Node's own JUnit reporter leave it out too, and `includeConsoleOutput` of jest-junit does not help, because it does not say which test printed what.
-- `unittest`, Node, Cargo and most JUnit XML files do not say which folder a test uses. A hidden rename is tied to such a test only if its error message contains the path. With Mocha, printing the path in the test is enough.
+- Node, Mocha and most JUnit XML files do not say which folder a test uses. A hidden rename is tied to such a test only if its error message contains the path. With Mocha, printing the path in the test is enough. For Cargo, `unittest`, Jest and Vitest the same is true if the test cannot run alone.
 - If a helper in your tests renames or deletes files, a failure can land in the wrong list.
 - Failures can come and go between runs. In three projects a longer `--hold` hardly changed that.
-- Tests run up to seven times. Whatever they do outside their temp folder happens seven times too.
+- Tests run up to seven times, and those that run again alone up to ten times. Whatever they do outside their temp folder happens as often.
 
 The tool opens files for reading only. It creates one temp folder and removes it at the end.
 

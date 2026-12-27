@@ -1,5 +1,6 @@
 // Compares plain runs with held runs and sorts every changed test into one list.
 #pragma once
+#include <set>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,7 @@ struct Change {
     std::string shape;   // of the file in "moved", when the output gives only its name
     bool left = false;        // "clue" is a file that the plain runs delete and this one did not
     std::string times = {};   // "1 of 2" for a test that failed in some held runs only
+    bool alone = false;       // found when the test ran by itself
 };
 
 struct Verdict {
@@ -44,7 +46,9 @@ struct Verdict {
     std::vector<Change> stillFailing;     // also fails afterwards without a holder
     int renamed = 0;                      // tests whose name the last plain run does not know either
     int unchecked = 0;                    // changed tests that the last plain run gave no result for
+    int alone = 0;                        // tests that ran again by themselves
     std::vector<std::string> blocked;     // renames that did not happen and belong to no listed test
+    std::set<std::string> unexplained;    // holders with renames that did not happen and belong to no listed test, sure or not
     std::vector<std::string> stayed;      // held temp files that were not deleted and belong to no listed test
     std::vector<std::string> notTested;   // holders that held nothing
 
@@ -56,6 +60,16 @@ struct Verdict {
 void spellNames(Run& run);
 
 Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sources& sources);
+
+// The command that runs only this test, or nothing if this runner has no way to do so that we know.
+// "own" is the name without the class or file, as in TestResult. For Jest and Vitest the command may
+// match more tests, which explainAlone() finds out.
+std::vector<std::string> aloneCommand(const std::vector<std::string>& command, const std::string& test, const std::string& own = {});
+
+// The test ran by itself, without a holder and with one, so all files in both runs are its own. Did a
+// rename not happen with the holder? Then "c", whose cause the output does not show, is a finding.
+// "usual" is a plain run of all tests. If one that passes there ran as well, the answer is no.
+bool explainAlone(Change& c, const Run& usual, const Run& plain, const Run& held, Sources& sources);
 
 // A last plain run tells a held file apart from a mess that an earlier run left behind.
 void confirm(Verdict& v, const Run& after);

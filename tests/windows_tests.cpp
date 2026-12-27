@@ -191,9 +191,19 @@ static void languages() {
               "    fs::File::open(path)\n"
               "}\n"
               "\n"
+              "pub fn try_publish(path: &Path) -> Option<u64> {\n"
+              "    publish(path).ok()?;\n"
+              "    fs::metadata(path).ok().map(|m| m.len())\n"
+              "}\n"
+              "\n"
               "#[cfg(test)]\n"
               "mod tests {\n"
               "    use super::*;\n"
+              "\n"
+              "    #[test]\n"
+              "    fn trying() {\n"
+              "        assert_eq!(try_publish(&std::env::temp_dir().join(\"three.db\")), Some(1));\n"
+              "    }\n"
               "\n"
               "    #[test]\n"
               "    fn publishing() {\n"
@@ -229,6 +239,11 @@ static void languages() {
         CHECK(a.code == 0);
         std::string denied = section(a.text, "Changed, cause not shown");
         CHECK(count(denied, "  tests::denied\n") == 1 && count(denied, "code: 5") == 1);
+
+        // The program hides the error, and nothing tells whose file it was until the test runs alone
+        a = call(L"run --holder strict --dir \"" + p.wstring() + L"\" ", L"cargo test -- trying publishing");
+        found = section(a.text, "FAILS ONLY WHILE A FILE IS HELD");
+        CHECK(a.code == 1 && count(found, "  tests::trying\n") == 1 && count(found, "three.tmp -> three.db") == 1 && count(found, "the test ran by itself") == 1);
     }
 }
 
