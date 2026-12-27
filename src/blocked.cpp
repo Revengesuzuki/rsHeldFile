@@ -193,6 +193,7 @@ std::vector<BlockedRename> blockedRenames(const std::vector<const Record*>& plai
             b.idle = std::max(b.idle, run[b.kind].idle);
             shapes.insert(f.targetShapes.begin(), f.targetShapes.end());
             b.example = *f.targets.begin()->second.begin();
+            for (auto& [old, now] : f.targets) b.usual.insert(now.begin(), now.end());
             if (auto t = f.targets.find(name); t != f.targets.end()) names.insert(t->second.begin(), t->second.end());
         }
         if (!usual) continue;

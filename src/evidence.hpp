@@ -43,7 +43,7 @@ public:
 
     // Could a helper in the Go tests next to this file have caused the error? It renames or deletes
     // files itself, and "before", the message up to the operating system's part, fits what it says.
-    // Tests other than "test", the one that failed, are no helpers.
+    // Only functions that "test", the one that failed, calls or may call are helpers.
     Origin goHelper(std::string_view path, const std::string& operation, std::string_view before, const std::string& test);
 
     // Is there a Rust test with this name (lower case) that leaves renames and deletes to the project?
@@ -56,25 +56,42 @@ public:
     // Does this test rename files, or could a helper next to it in Rust?
     bool testOrHelperRenames(const std::string& name);
 
+    // Is there a Go test with this name (lower case), and does neither it nor a function in the tests
+    // that it uses delete files?
+    bool goTestLeavesDeletes(const std::string& test);
+
     // Does no Go test in the folder of this test file delete files, and no helper package for tests either?
     bool goTestsDeleteNothing(std::string_view path);
 
-    // Are there Node tests here, and does none of their files delete anything?
-    bool nodeTestsDeleteNothing();
+    // Are there Node tests here, and does none of their files delete anything? With the full name of a
+    // test, its own file and the helpers are enough, if the name tells the file.
+    bool nodeTestsDeleteNothing(const std::string& test = {});
 
     // Does a file with this Node test rename files? If no file has the title as it is, any may be meant.
     // Jest puts the titles of the suites in front, so the end of "title" is enough.
     bool nodeTestRenames(const std::string& title);
 
+    // Is there a Node test with this title, and do only its hooks and other tests in the file delete files?
+    bool nodeTestLeavesDeletes(const std::string& title);
+
 private:
     void index();
     std::vector<std::string> nodeTests;               // JavaScript and TypeScript files with tests
-    int nodeAnswer = -1;                              // of nodeTestsDeleteNothing, once asked
+    std::map<std::string, bool> nodeDeletes;          // which of them delete files, once asked
     std::string root;
     bool indexed = false;
     std::multimap<std::string, std::string> byName;   // lowered base name, full path
     bool testCalls(const std::string& name, bool deleting);
     std::map<std::string, bool> calls;                // answers of testCalls
+    // What stands at the left edge of the Go tests in a folder: functions, and variables that may hold some
+    struct GoPart {
+        std::string name;                 // in lower case
+        std::vector<std::string> lines;
+        bool inTest = false;              // a test, or code that one of them uses
+    };
+    std::map<std::string, std::vector<GoPart>> goFolders;
+    std::vector<GoPart>& goParts(const std::string& folder);
+    bool markGoTest(std::vector<GoPart>& parts, const std::string& test);   // sets "inTest" for this test
 };
 
 // Texts for 5, 32, 33 and 145 in the language Windows runs in, next to the English ones.
@@ -91,8 +108,10 @@ std::string namedIn(std::string_view text, const std::vector<std::string>& paths
 enum class Naming { No, Loose, Exact };
 Naming namesFile(std::string_view text, const std::string& path);
 
-// "test" is the name of the test function, in lower case.
-Evidence findEvidence(std::string_view detail, const std::vector<std::string>& heldPaths, Sources& sources, const std::string& test = {});
+std::string nodeTitle(const std::string& test);   // "store > saves" of Vitest without the suites
+
+// "test" is the name of the test function, in lower case, and "full" the name in the runner's output.
+Evidence findEvidence(std::string_view detail, const std::vector<std::string>& heldPaths, Sources& sources, const std::string& test = {}, const std::string& full = {});
 
 // The line a crashed test process left behind, if a held file caused the crash.
 // Did the test fail for another reason too, besides an error of a file? Python prints such failures

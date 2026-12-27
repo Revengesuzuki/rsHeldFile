@@ -74,6 +74,7 @@ void list(string& out, const Setup& s, const std::vector<Change>& items, const s
             } else if (c.left) {
                 out += "    a delete did not happen, " + c.holder + " holder\n";
                 out += "    held file  " + shorten(c.clue, s) + "\n";
+                if (c.alone) out += "    seen when  the test ran by itself\n";
             } else {
                 out += "    holder     " + c.holder + "\n";
                 if (!c.clue.empty()) out += "    look at    " + shorten(c.clue, s) + ", which was held; the output names it or its folder\n";

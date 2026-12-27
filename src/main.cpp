@@ -164,7 +164,7 @@ private:
         return std::any_of(watched.begin(), watched.end(), [&](const wstring& w) { return _wcsnicmp((folder + L"\\").c_str(), (w + L"\\").c_str(), w.size() + 1) == 0; });
     }
     bool run(int holder, Run& out, string& error, const std::vector<wstring>& command);   // holder: -1 plain, else index into o.holders
-    bool runAlone(Verdict& v, const Run& after, Sources& sources, string& error);
+    bool runAlone(Verdict& v, const Run& after, double limit, Sources& sources, string& error);
     void save(const Run& r) const;
 
     const Options& o;
@@ -273,7 +273,7 @@ void Session::save(const Run& r) const {
 }
 
 // Some runners do not say which folder a test uses. If only one test runs, every file is its own.
-bool Session::runAlone(Verdict& v, const Run& after, Sources& sources, string& error) {
+bool Session::runAlone(Verdict& v, const Run& after, double limit, Sources& sources, string& error) {
     std::vector<string> usual;
     for (const wstring& a : o.test) usual.push_back(utf8(a));
     alone = true;
@@ -284,8 +284,8 @@ bool Session::runAlone(Verdict& v, const Run& after, Sources& sources, string& e
         std::vector<wstring> command;
         const TestResult* known = after.results.find(c.test);
         for (const string& a : aloneCommand(usual, c.test, known ? known->own : string())) command.push_back(wide(a));
-        const bool enough = plain.size() >= 5 && (seconds > 60 || plain.size() >= 30);
-        if (command.empty() || !c.evidence.heldPath.empty() || !v.unexplained.contains(c.holder) || (enough && !plain.contains(c.test))) {
+        const bool enough = plain.size() >= 5 && (seconds > limit || plain.size() >= 30);
+        if (command.empty() || !worthAlone(v, c, sources) || (enough && !plain.contains(c.test))) {
             rest.push_back(c);
             continue;
         }
@@ -342,7 +342,10 @@ int Session::go() {
             if (!step(-1, after, "Last plain run, to rule out leftovers")) return broken();
             confirm(v, after[0]);
             plain.push_back(std::move(after[0]));
-            if (!runAlone(v, plain.back(), sources, error)) return broken();
+            double limit = 0;   // seconds; as much as all runs so far took, or a minute
+            for (const std::vector<Run>* runs : {&plain, &held})
+                for (const Run& r : *runs) limit += r.seconds;
+            if (!runAlone(v, plain.back(), std::max(limit, 60.0), sources, error)) return broken();
         }
     }
     std::vector<Run> all = plain;
