@@ -630,6 +630,29 @@ Still missed:
 
 Not counted as missed: 13 results in three projects with the `shared` holder. They look like deleted files that are still in their folder until the holder lets go. Wine does that. Windows Server 2025 does not, see the table in the README.
 
+## Another eighteen projects, half of them from their repositories, 27 December 2026
+
+Written down before the measurement. 0.6.5 under Wine, with the temp folder and the projects on `tmpfs`. If a rule changes on the way, both versions are run over the saved output of the same runs.
+
+| Pool | Kept if, outside its tests, it calls | Projects | Run with |
+|---|---|---|---|
+| npm packages with Jest in their `test` script, source and tests from their GitHub repository | `rename` or `renameSync` of `fs` | 5 | jest-junit |
+| The same list | `unlink`, `rm`, `rmdir` or their `Sync` forms, and no `rename` | 2 | jest-junit |
+| npm packages with Vitest, from their repository in the same way | `rename` or `renameSync` of `fs` | 2 | JUnit XML from Vitest |
+| The 15000 most downloaded PyPI packages, tests with functions called `test_` | `os.rename`, `os.replace` or `shutil.move` | 2 | `pytest -rA`, `pytest -v` |
+| The same list | `os.remove`, `os.unlink`, `.unlink()` or `shutil.rmtree`, and none of the three above | 1 | `pytest -rA` |
+| The same list, tests with `TestCase` and without `import pytest` | `os.rename`, `os.replace` or `shutil.move` | 1 | `unittest -v` |
+| All GitHub projects in the awesome-go list | `os.Rename` | 3 | `go test -v` and `go test -json` |
+| The crates from the lists used before | `fs::rename`, `persist` or `MoveFileEx` | 2 | `cargo test` |
+
+- Most npm packages leave their tests out of the package. So far only those that ship them could be measured. Now the published package is searched for the call, and then the source and the tests come from the default branch of the repository that the package names. Packages that share a repository with others are left out.
+- For Jest and Vitest the tests must also call `os.tmpdir`, `mkdtemp` or a library for temp files at least once. Without that they seldom write files.
+- The npm names come from the 55 keywords of the last measurement, up to 750 for each. The seed is 20270102. Every name in the notes of the earlier tests is left out.
+- The other rules stay as they were: at least 20 held files in one run, two steady tests, and for Go and Python at least 10 mentions of temp folders or temp files in the tests. Projects that do not reach this are skipped and not counted. If a list runs out, the results say so.
+- The limits for time and the three counts stay: false alarm, missed, reader error. A line that names the wrong file, operation or place is a false alarm.
+- Every finding is compared with the source, and the held file it names with the path in the output. So is every test under "Changed, cause not shown", "Failed in some held runs only" and "The test's own setup or cleanup".
+- Runs of single tests with Jest are looked at separately. Until now they were tried only with a small sample.
+
 ## Next
 
 1. Until 20 January: look for tests that 0.6.5 misses or blames wrongly in projects that none of the tests used. npm packages with Jest that write files and ship their tests are nearly used up.
