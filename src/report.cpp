@@ -56,6 +56,22 @@ string shorten(string s, const Setup& setup) {
     return s;
 }
 
+// The runner ran tests and did not say which. What would it have to be told?
+string moreNames(const Run& run) {
+    if (run.results.format != "command" && std::any_of(run.results.tests.begin(), run.results.tests.end(), [](const TestResult& t) { return t.status == Status::Pass; })) return {};
+    for (const string& line : splitLines(run.output)) {
+        const string l(trim(line));
+        const size_t seconds = l.find(" in ");
+        if (contains(l, " passed") && seconds != string::npos && l.find('s', seconds) != string::npos && l.find_first_not_of("= ") != string::npos && isdigit((unsigned char)l[l.find_first_not_of("= ")]))
+            return "pytest did not name the tests that passed. Run it with -rA. (-v is not enough if the project's settings have -q.)\n";
+        if (l.starts_with("ok  \t")) return "go test did not name the tests. Run it with -v or -json.\n";
+        if (l.starts_with("Ran ") && contains(l, " test") && seconds != string::npos) return "unittest did not name the tests. Run it with -v.\n";
+        if (l.starts_with("Tests:") && contains(l, " total")) return "Jest did not write JUnit XML. Run it with --reporters=jest-junit, and give the tool --junit junit.xml.\n";
+        if (l.starts_with("Test Files ") && contains(l, "(")) return "Vitest did not write JUnit XML. Run it with --reporter=junit --outputFile=results.xml, and give the tool --junit results.xml.\n";
+    }
+    return {};
+}
+
 void list(string& out, const Setup& s, const std::vector<Change>& items, const string& title, const string& note) {
     if (items.empty()) return;
     out += "\n" + title + " (" + std::to_string(items.size()) + ")\n";
@@ -191,9 +207,20 @@ string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {
 
     out += "\n";
     for (const string& h : v.notTested) out += "NOT TESTED with the " + h + " holder: no file was held.\n";
+    for (const string& h : v.gaveNothing) out += "NOT TESTED with the " + h + " holder: a run gave no test results.\n";
+    if (!v.gaveNothing.empty()) {
+        if (!v.behind.empty()) out += "The plain runs delete these files in the project, and a run with a holder left them there. They may have stopped the runner.\nDelete them before the next run:\n";
+        for (size_t i = 0; i < v.behind.size() && (s.showAll || i < 10); i++) out += "    " + shorten(v.behind[i], s) + "\n";
+        if (!s.showAll && v.behind.size() > 10) out += "    and " + std::to_string(v.behind.size() - 10) + " more\n";
+        for (const Run& r : runs)
+            if (r.holder == v.gaveNothing[0] && r.held == 0) {
+                out += lastLines(r, "The run");
+                break;
+            }
+    }
     if (v.stable == 0) {
         out += "NOT TESTED: no test passed in every plain run.\n";
-        if (!runs.empty()) out += lastLines(runs[0], "The first plain run");
+        if (!runs.empty()) out += moreNames(runs[0]) + lastLines(runs[0], "The first plain run");
     } else if (!v.findings.empty()) {
         std::set<string> tests;   // one test may be listed for both holders
         for (const Change& c : v.findings) tests.insert(c.test);
@@ -207,6 +234,7 @@ string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {
         out += "\n";
         sometimes("");
     }
+    if (v.stable > 0 && !runs.empty()) out += moreNames(runs[0]);
     if (v.alone) out += plural(v.alone, "test") + " ran again alone, because the output did not show which files " + (v.alone == 1 ? "it uses" : "they use") + ".\n";
     if (v.renamed) out += plural(v.renamed, "test") + (v.renamed == 1 ? " was left out, because its name changes" : " were left out, because their names change") + " from run to run.\n";
     if (v.unchecked) out += "The last plain run gave no result for " + plural(v.unchecked, "changed test") + ", so what an earlier run left behind may be the cause there.\n";

@@ -1,6 +1,8 @@
 // Finds the line that shows why a test failed: a Windows file error that names a file we held.
 #pragma once
 #include <map>
+#include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -46,6 +48,9 @@ public:
     // Only functions that "test", the one that failed, calls or may call are helpers.
     Origin goHelper(std::string_view path, const std::string& operation, std::string_view before, const std::string& test);
 
+    // Does a function in the Go tests that "test" uses open files, and does it start its message like this one?
+    bool goHelperOpens(std::string_view path, std::string_view message, const std::string& test);
+
     // Is there a Rust test with this name (lower case) that leaves renames and deletes to the project?
     bool leavesFilesAlone(const std::string& name);
 
@@ -59,6 +64,9 @@ public:
     // Is there a Go test with this name (lower case), and does neither it nor a function in the tests
     // that it uses delete files?
     bool goTestLeavesDeletes(const std::string& test);
+
+    // The same for a pytest function. Its fixtures, those that every test gets, and what they call count too.
+    bool pyTestLeavesDeletes(const std::string& test);
 
     // Does no Go test in the folder of this test file delete files, and no helper package for tests either?
     bool goTestsDeleteNothing(std::string_view path);
@@ -88,9 +96,15 @@ private:
         std::string name;                 // in lower case
         std::vector<std::string> lines;
         bool inTest = false;              // a test, or code that one of them uses
+        bool always = false;              // pytest: a fixture that every test gets
     };
     std::map<std::string, std::vector<GoPart>> goFolders;
+    std::map<std::string, std::vector<GoPart>> pyFiles;   // functions, with those inside them
+    std::vector<GoPart>& pyParts(const std::string& path);
     std::vector<GoPart>& goParts(const std::string& folder);
+    std::optional<std::set<std::string>> goHelpers, nodeHelperNames;
+    const std::set<std::string>& goHelperPackages();
+    const std::set<std::string>& nodeHelpers();
     bool markGoTest(std::vector<GoPart>& parts, const std::string& test);   // sets "inTest" for this test
 };
 
@@ -114,6 +128,9 @@ std::string nodeTitle(const std::string& test);   // "store > saves" of Vitest w
 Evidence findEvidence(std::string_view detail, const std::vector<std::string>& heldPaths, Sources& sources, const std::string& test = {}, const std::string& full = {});
 
 // The line a crashed test process left behind, if a held file caused the crash.
+// Node: does the output show a failed delete that a hook or the test itself may have made?
+bool cleanupFailed(std::string_view detail, Sources& sources);
+
 // Did the test fail for another reason too, besides an error of a file? Python prints such failures
 // one after the other, each with a traceback of its own.
 bool alsoFailsItself(std::string_view detail);

@@ -51,6 +51,8 @@ struct Verdict {
     std::set<std::string> unexplained;    // holders with renames that did not happen and belong to no listed test, sure or not
     std::vector<std::string> stayed;      // held temp files that were not deleted and belong to no listed test
     std::vector<std::string> notTested;   // holders that held nothing
+    std::vector<std::string> gaveNothing; // holders with a run that gave no test results at all
+    std::vector<std::string> behind;      // then: files in the project that the plain runs delete and a held run left there
 
     // 0 nothing found, 1 findings, 2 no full answer
     int exitCode() const;
