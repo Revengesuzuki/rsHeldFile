@@ -290,12 +290,12 @@ AssertionError: expected 1 to be 2
 }
 
 static void runnerFiles() {
-    for (const wchar_t* path : {L"C:\\T\\go-build12\\b001\\x.exe", L"D:\\p\\.git\\index.lock", L"C:\\T\\jest\\haste-map-1a", L"D:\\p\\tests\\__pycache__\\a.pyc",
+    for (const wchar_t* path : {L"C:\\T\\go-build12\\b001\\x.exe", L"D:\\p\\.git\\index.lock", L"C:\\T\\jest\\haste-map-1a", L"D:\\p\\.jest-cache\\jest-transform-cache-3b1d06278548d215-869b39dc6cbce45b\\4e\\diff_4e90.map.2810572027", L"D:\\p\\.jest-cache\\haste-map-3b1d06278548d215-1", L"D:\\p\\tests\\__pycache__\\a.pyc",
                                 L"C:\\T\\r1\\MC2oVyYUqfYr2geQm5mJv\\ssr\\.tmp-1798294818384-to23vi3u5w", L"C:\\T\\r1\\MC2oVyYUqfYr2geQ-5m_v\\client\\fc0811e621fdd4cbc56b3b30b717a39eaa90cf32",
                                 L"D:\\p\\node_modules\\.vite\\vitest\\results.json", L"D:\\p\\node_modules\\.vite-temp\\vitest.config.ts.timestamp-1.mjs", L"D:\\p\\node_modules\\.vitest\\x"})
         CHECK(runnerFile(path));
     for (const wchar_t* path : {L"D:\\p\\go-builder\\x", L"D:\\p\\data\\.tmp-1798294818384-to23vi3u5w", L"C:\\T\\r1\\MC2oVyYUqfYr2geQm5mJv\\ssr\\data.json", L"C:\\T\\MC2oVyYUqfYr2geQm5mJv\\.tmp-1798294818384-to23vi3u5w",
-                                L"C:\\T\\pytest-of-runneradmin1\\pytest-0\\a.tmp", L"D:\\p\\node_modules\\conf\\a.tmp", L"C:\\T\\MC2oVyYUqfYr2geQm5mJ\\ssr\\.tmp-1798294818384-to23vi3u5w"})
+                                L"C:\\T\\pytest-of-runneradmin1\\pytest-0\\a.tmp", L"D:\\p\\node_modules\\conf\\a.tmp", L"D:\\p\\haste-map-new\\a.tmp", L"D:\\p\\jest-transform-cache-x\\a.tmp", L"C:\\T\\MC2oVyYUqfYr2geQm5mJ\\ssr\\.tmp-1798294818384-to23vi3u5w"})
         CHECK(!runnerFile(path));
 }
 
@@ -357,6 +357,10 @@ static void evidence() {
         return findEvidence("    kv_test.go:8: remove C:\\Temp\\r1\\TestSave1\\001\\data.db: The process cannot access the file because it is being used by another process.\n", held, fresh, test).countsAsFinding();
     };
     CHECK(beside("testdrop") && !beside("testgone") && !beside(""));
+    // Neither is a function that the failed test does not use
+    std::ofstream(dir / "kv" / "other_test.go") << "package kv\n\nfunc TestDrop(t *testing.T) {\n\tdrop(t)\n}\n\nfunc TestWipe(t *testing.T) {\n\twipe(t)\n}\n\nfunc wipe(t *testing.T) error {\n\treturn os.RemoveAll(p)\n}\n";
+    CHECK(beside("testdrop") && !beside("testwipe"));
+    std::filesystem::remove(dir / "kv" / "other_test.go");
     // "replace a b" is how a library may word its rename
     e = findEvidence("    kv_test.go:8: open store: replace C:\\Temp\\r1\\TestSave1\\001\\data.db C:\\x: Access is denied.\n", held, src);
     CHECK(e.operation == "rename");
@@ -390,6 +394,11 @@ static void evidence() {
     // Node's util.inspect puts the call on a line of its own
     e = findEvidence("  Error {\n    code: 'EBUSY',\n    dest: 'D:\\\\w\\\\test.db',\n    path: 'C:\\\\Temp\\\\r1\\\\TestSave1\\\\001\\\\data.db',\n    syscall: 'rename',\n  }\n", held, src);
     CHECK(e.code == "32" && e.operation == "rename");
+    // Jest shows an error object that a test compares as JSON
+    for (const char* rest : {"+       \"message\": \"EBUSY: resource busy or locked, unlink 'C:\\\\Temp\\\\r1\\\\TestSave1\\\\001\\\\data.db'\",\n", "+       \"syscall\": \"unlink\",\n"}) {
+        e = findEvidence(string("Error: expect(received).toEqual(expected) // deep equality\n\n  Object {\n+     \"error\": Object {\n+       \"code\": \"EBUSY\",\n") + rest + "+     },\n      \"path\": \"C:\\\\Temp\\\\r1\\\\TestSave1\\\\001\\\\data.db\",\n", held, src);
+        CHECK(e.operation == "delete" && e.code == "32");
+    }
 
     // Rust names no file. The source line tells the project's call from the test's own.
     std::filesystem::create_directories(dir / "src");
@@ -407,6 +416,14 @@ static void evidence() {
     CHECK(!findEvidence("thread 'd' panicked at src\\disk.rs:16" + os32, held, rust).countsAsFinding());
     e = findEvidence("thread 'a' panicked at src\\disk.rs:2:15:\nOs { code: 5, kind: PermissionDenied, message: \"Access is denied.\" }\n", held, rust);
     CHECK(e.code == "5" && !e.countsAsFinding());   // compare() looks for the blocked rename
+
+    // closing a TempDir deletes it, closing a store is the project's call
+    std::ofstream(dir / "src" / "closing.rs") << "fn a() {\n    temp_dir.close().expect(\"deleted temp dir\");\n}\n\nfn b() {\n    db.close().expect(\"deleted old files\");\n}\n";
+    Sources closing(dir.string());
+    const string pathError = ":9:\ndeleted temp dir: Custom { kind: Uncategorized, error: PathError { path: \"C:\\\\Temp\\\\r1\\\\TestSave1\", err: Os { code: 32, kind: Uncategorized, message: \"The process cannot access the file because it is being used by another process.\" } } }\n";
+    e = findEvidence("thread 'a' panicked at src\\closing.rs:2" + pathError, held, closing);
+    CHECK(e.origin == Origin::Test && !e.countsAsFinding());
+    CHECK(findEvidence("thread 'b' panicked at src\\closing.rs:6" + pathError, held, closing).countsAsFinding());
 
     // testify prints the error in Go syntax
     e = findEvidence("    move_test.go:68: \n        \tError:      \tExpected nil, but got: &os.LinkError{Op:\"rename\", Old:\"C:/Temp/r1/TestSave1/001/data.db\", New:\"C:/x\", Err:0x20}\n", held, src);
@@ -1054,6 +1071,24 @@ static void hidden() {
     CHECK(v.findings.size() == 1 && !v.findings[0].moved.empty());
     v = twoNames("left: [\".db.json.k3x9q2.tmp\", \"db.json\"]");
     CHECK(v.findings.size() == 1 && v.findings[0].left && v.findings[0].moved.empty());
+    // The program hides the failed rename of a temp file with a random name. Not every such file is renamed in
+    // the plain runs, but the output names the file that it would have become.
+    auto missing = [&](const char* text, bool there) {
+        std::vector<Run> was = {run("", {{"a", P, ""}, {"b", P, ""}}, {})};
+        was[0].record.events = {{E::Added, 10, "C:\\t\\1\\s-Kd83Qa\\.tmp-179-0a1b2c3", {}}, {E::Renamed, 11, "C:\\t\\1\\s-Kd83Qa\\.tmp-179-0a1b2c3", "C:\\t\\1\\s-Kd83Qa\\day.md"}, {E::Added, 20, "C:\\t\\1\\s-Pw47Zx\\.tmp-180-9z8y7x6", {}}};
+        Run r = run("strict", {{"a", F, text}, {"b", P, ""}}, {});
+        r.record.events = {{E::Added, 10, "C:\\t\\3\\s-Uj52Lm\\.tmp-181-5g6h7j8", {}}, {E::Added, 20, "C:\\t\\3\\s-Bn19Yt\\.tmp-182-1q2w3e4", {}}};
+        r.record.allowDelete = false;
+        if (there) r.record.events.push_back({E::Added, 30, "C:\\t\\3\\s-Uj52Lm\\day.md", {}});
+        for (const E& e : r.record.events) r.record.holds.push_back({e.path, e.ms, e.ms + 200}), r.heldPaths.push_back(e.path);
+        r.held = 2;
+        return compare(was, {r}, src);
+    };
+    v = missing("Error: ENOENT: no such file or directory, open 'C:\\t\\3\\s-Uj52Lm\\day.md'\n", false);
+    CHECK(v.findings.size() == 1 && contains(v.findings[0].moved, "5g6h7j8 -> day.md"));
+    CHECK(missing("Error: ENOENT: no such file or directory, open 'C:\\t\\3\\s-Uj52Lm\\day.md'\n", true).findings.empty());
+    CHECK(missing("Error: ENOENT: no such file or directory, open 'C:\\t\\3\\s-Uj52Lm\\night.md'\n", false).findings.empty());
+    CHECK(missing("Error: day.md is missing\n", false).findings.empty());
     // The program hides that it could not delete its temp file. No output names it, but it lies in the test's folder.
     auto retained = [&](const char* folder, const char* own) {
         std::ofstream(dir / "fetch_test.go") << "func TestFetch(t *testing.T) {\n" << own << "\tfetch(d)\n}\n";
@@ -1076,6 +1111,37 @@ static void hidden() {
     CHECK(retained("TestOther", "").findings.empty());
     CHECK(retained("TestFetch", "\tos.Remove(d)\n").findings.empty());
     std::filesystem::remove(dir / "fetch_test.go");
+    // The program hides that it could not delete a file with a plain name. Nothing in the test's folder is
+    // ever renamed, so the held file can only have been in the way of a delete.
+    auto locked = [&](const char* helper, const char* text, bool goesOn, std::vector<E> more = {}) {
+        std::ofstream(dir / "lock_test.go") << "func TestLock(t *testing.T) {\n\td := open(t)\n\tlock(d)\n}\n\n" << helper;
+        Sources fresh(dir.string());
+        std::vector<TestResult> good = {{"pkg TestLock", P, ""}, {"pkg TestOther", P, ""}}, bad = good;
+        bad[0] = {"pkg TestLock", F, text};
+        const string was = "C:\\t\\1\\TestLock5\\001\\app\\run.lock", now = "C:\\t\\3\\TestLock77\\001\\app\\run.lock";
+        std::vector<Run> before = {run("", good, {})};
+        before[0].record.events = {{E::Added, 30, was, {}}, {E::Removed, 31, was, {}}};
+        if (goesOn) before[0].record.events.insert(before[0].record.events.end(), {{E::Added, 31, was, {}}, {E::Removed, 32, was, {}}});
+        before[0].record.events.insert(before[0].record.events.end(), more.begin(), more.end());
+        Run r = run("strict", bad, {});
+        r.record.allowDelete = false;
+        r.record.events = {{E::Added, 30, now, {}}, {E::Removed, 260, now, {}}, {E::Removed, 261, "C:\\t\\3\\TestLock77\\001\\app", {}, true}};
+        r.record.holds = {{now, 30, 230}};
+        r.heldPaths = {now};
+        r.held = 1;
+        return compare(before, {r}, fresh);
+    };
+    const char *running = "    lock_test.go:3: already running\n", *names = "    lock_test.go:3: still there: C:\\t\\3\\TestLock77\\001\\app\n", *open = "func open(t *testing.T) string {\n\treturn t.TempDir()\n}\n";
+    v = locked(open, running, true);
+    CHECK(v.findings.size() == 1 && v.findings[0].left && contains(v.findings[0].clue, "run.lock"));
+    CHECK(locked(open, running, false).findings.empty());   // it may have gone in the cleanup
+    CHECK(locked(open, names, false).findings.size() == 1);
+    CHECK(locked(open, running, true, {{E::Renamed, 40, "C:\\t\\1\\TestLock5\\001\\a.db", "C:\\t\\1\\TestLock5\\001\\b.db"}}).findings.empty());
+    CHECK(locked("func open(t *testing.T) string {\n\tos.Remove(p)\n}\n", running, true).findings.empty());
+    CHECK(locked("func open(t *testing.T) string {\n\treturn clean(t)\n}\n\nfunc clean(t *testing.T) string {\n\tos.RemoveAll(p)\n}\n", running, true).findings.empty());
+    CHECK(locked("func TestGone(t *testing.T) {\n\tos.Remove(p)\n}\n\nfunc other() {\n\tos.Remove(p)\n}\n", running, true).findings.size() == 1);
+    CHECK(locked("func TestMain(m *testing.M) {\n\tos.Remove(p)\n}\n", running, true).findings.empty());
+    std::filesystem::remove(dir / "lock_test.go");
     // The test stops at a temp file that is still there, so it never got to the rename of another file.
     auto stopped = [&](const char* holder, const char* text) {
         std::vector<Run> runs = {run("", {{"t.py::test_undo", P, ""}}, {}), run(holder, {{"t.py::test_undo", F, text}}, {})};
@@ -1354,14 +1420,83 @@ void alone() {
     CHECK(!tell(plain, held, write((body + "    fn clean() -> io::Result<()> {\n        fs::remove_file(a)\n    }\n").c_str())).empty());
     // Vitest: the same, unless the test's file renames files
     std::filesystem::create_directories(dir / "test");
-    auto js = [&](const char* line) {
+    auto js = [&](const char* line, const char* other = "test('moves it', () => { fs.renameSync(a, b) })\n", const string& title = "saves it") {
         std::ofstream(dir / "test" / "a.test.ts") << "import { save } from '../src/save'\ntest('saves it', () => {\n  " << line << "\n})\n";
-        std::ofstream(dir / "test" / "b.test.ts") << "test('moves it', () => { fs.renameSync(a, b) })\n";
+        std::ofstream(dir / "test" / "b.test.ts") << other;
         Run p = plain, h = held;
-        for (Run* r : {&p, &h}) r->results.format = "junit", r->results.tests[0].name = "test/a.test.ts.store > saves it", r->results.tests[0].own = "store > saves it";
-        return tell(p, h, Sources(dir.string()), {"test/a.test.ts.store > saves it", "strict", {}, "", {}, {}, {}});
+        for (Run* r : {&p, &h}) r->results.format = "junit", r->results.tests[0].name = "test/a.test.ts.store > " + title, r->results.tests[0].own = "store > " + title;
+        return tell(p, h, Sources(dir.string()), {"test/a.test.ts.store > " + title, "strict", {}, "", {}, {}, {}});
     };
     CHECK(!js("save(a)").empty() && js("fs.renameSync(a, b)").empty());
+    // a title that no file has as it is: then no test file may rename anything, but SQL is no file operation
+    CHECK(js("save(a)", "test('moves it', () => { fs.renameSync(a, b) })\n", "saves 5 files").empty());
+    CHECK(!js("save(a)", "test('blocks RENAME TABLE a TO b', () => {})\n", "saves 5 files").empty());
+    // Node's promises give no place. The error of a delete counts if the test's own file and the helpers delete nothing.
+    auto noPlace = [&](const char* mine, const char* helper, const string& test, const char* text = "EBUSY: resource busy or locked, unlink 'C:\\t\\3\\up\\u-1.part'\n") {
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir / "src");
+        std::filesystem::create_directories(dir / "tests" / "support");
+        std::ofstream(dir / "src" / "up.test.ts") << "it('stores it', async () => {\n  await up();\n});\n" << mine;
+        std::ofstream(dir / "src" / "cli.test.ts") << "afterEach(async () => {\n  await rm(dir, { recursive: true });\n});\nit('runs it', async () => {});\n";
+        std::ofstream(dir / "tests" / "support" / "tools.ts") << helper;
+        Run p, h;
+        for (Run* r : {&p, &h}) {
+            r->results.format = "junit";
+            r->results.tests = {{test, r == &h ? Status::Fail : Status::Pass, r == &h ? text : "", {}}, {"other", Status::Pass, "", {}}};
+        }
+        h.holder = "strict";
+        h.held = 1;
+        h.heldPaths = {"C:\\t\\3\\up\\u-1.part"};
+        h.record.holds = {{h.heldPaths[0], 10, 210}};
+        Sources fresh(dir.string());
+        return compare({p}, {h}, fresh).findings.size();
+    };
+    const char* wipes = "export async function wipe() {\n  await rm(p);\n}\n";
+    CHECK(noPlace("", "", "src/up.test.ts.uploads > stores it") == 1);   // Vitest names the file
+    CHECK(noPlace("", "", "uploads stores it") == 1);                    // Jest gives the title
+    CHECK(noPlace("", "", "src/cli.test.ts.cli > runs it") == 0 && noPlace("", "", "cli runs it") == 0);
+    CHECK(noPlace("", "", "uploads stores 5 of them") == 0);             // any of the files may be meant
+    CHECK(noPlace("import { readFile } from 'node:fs/promises';\n", "", "src/up.test.ts.uploads > stores it") == 1);
+    CHECK(noPlace(wipes, "", "src/up.test.ts.uploads > stores it") == 0);
+    CHECK(noPlace("", wipes, "src/up.test.ts.uploads > stores it") == 0);
+    // The program returned the error and the test compares it. Then only the test's body could have made the call.
+    const char* shown = "Error: expect(received).toEqual(expected)\n\n  Object {\n+   \"error\": Object {\n+     \"code\": \"EBUSY\",\n+     \"message\": \"EBUSY: resource busy or locked, unlink 'C:\\\\t\\\\3\\\\up\\\\u-1.part'\",\n+   },\n";
+    CHECK(noPlace("", wipes, "uploads stores it", shown) == 1);
+    CHECK(noPlace("function wipe() {\n  fs.rmSync(p);\n}\n", "", "uploads stores it", shown) == 0);
+
+    // Jest: the program hides that it could not delete a file. If the test runs alone, a held file that is
+    // deleted without a holder can only have been in the way of that.
+    auto removes = [&](const char* body, const char* more, std::vector<const char*> files, const char* text = "Error: expect(received).toBe(expected)\n", bool lettersOnly = false) {
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir / "tests");
+        std::ofstream(dir / "tests" / "clean.test.js") << "import { clean } from '../clean.js';\n" << more << "describe('clean', () => {\n  afterEach(async () => {\n    await fs.rm(d, { recursive: true });\n  });\n\n  it('other', () => {\n    fs.unlinkSync(p);\n  });\n\n  it('drops old files', async () => {\n" << body << "  });\n});\n";
+        Run runs[3];
+        for (int i = 0; i < 3; i++) {
+            const Status s = i == 2 ? Status::Fail : Status::Pass;
+            runs[i].results.format = "junit";
+            runs[i].results.tests = {{"clean drops old files", s, i == 2 ? text : "", {}}, {"clean other", i ? Status::Skip : Status::Pass, "", {}}};
+            runs[i].record.temp = "C:\\t\\" + std::to_string(i);
+            long long ms = 10;
+            for (const char* f : files) {
+                const string path = runs[i].record.temp + (lettersOnly ? string("\\c-HqWxY") + char('p' + i) : "\\c-Kd83Q" + std::to_string(i)) + "\\" + f;
+                runs[i].record.events.push_back({FileEvent::Added, ms, path, "", false});
+                if (i == 2) runs[i].record.holds.push_back({path, ms, ms + 200});
+                if (i < 2) runs[i].record.events.push_back({FileEvent::Removed, ms + 1, path, "", false});
+                ms += 10;
+            }
+        }
+        Change c = {"clean drops old files", "strict", {}, "", {}, {}, {}};
+        return explainAlone(c, runs[0], runs[1], runs[2], *std::make_unique<Sources>(dir.string())) && c.left && c.moved.empty() ? c.clue : "";
+    };
+    CHECK(removes("    expect(await clean(d)).toBe(1);\n", "", {"old.tmp"}) == "C:\\t\\2\\c-Kd83Q2\\old.tmp");
+    CHECK(!removes("", "", {"old.tmp"}, "Error: expect(received).toBe(expected)\n", true).empty());   // a third of mkdtemp's names have no digit
+    CHECK(removes("    fs.rmSync(p);\n", "", {"old.tmp"}).empty());
+    CHECK(removes("", "function wipe() {\n  fs.rmSync(p);\n}\n", {"old.tmp"}).empty());
+    CHECK(!removes("", "const move = (a, b) => fs.renameSync(a, b);\n", {"old.tmp"}).empty());   // nothing was renamed when it ran
+    CHECK(removes("", "", {"old.tmp", "new.txt"}) == "C:\\t\\2\\c-Kd83Q2\\old.tmp");   // the other one goes after everything else
+    CHECK(removes("", "", {"a.tmp", "b.tmp", "new.txt"}).empty());   // which of the two?
+    CHECK(removes("", "", {"a.tmp", "b.tmp", "new.txt"}, "Error: found C:\\t\\2\\c-Kd83Q2\\b.tmp\n") == "C:\\t\\2\\c-Kd83Q2\\b.tmp");
+    CHECK(removes("", "", {}).empty());
     std::filesystem::remove_all(dir);
 }
 
