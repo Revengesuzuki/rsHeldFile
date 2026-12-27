@@ -1273,6 +1273,8 @@ static void hidden() {
     CHECK(keeps(plainTest, "@pytest.fixture\ndef store(tmp_path):\n    clear(tmp_path)\n    return open_store(tmp_path)\n\ndef clear(p):\n    (p / 'a.lock').unlink()\n") == 0);   // a fixture deletes
     CHECK(keeps(plainTest, "@pytest.fixture(autouse=True)\ndef wipe(tmp_path):\n    shutil.rmtree(tmp_path)\n") == 0);
     CHECK(keeps("def test_the_lock_file_is_deleted_after_use(tmp_path):\n    (tmp_path / 'a.lock').unlink()\n", "") == 0);
+    CHECK(keeps("def test_the_lock_file_is_deleted_after_use(request, tmp_path):\n    request.addfinalizer(partial(os.remove, tmp_path / 'a.lock'))\n    use(tmp_path)\n", "") == 0);   // passed on, not called
+    CHECK(keeps("def test_the_lock_file_is_deleted_after_use(tmp_path):\n    with tempfile.NamedTemporaryFile(dir=tmp_path) as f:\n        use(f)\n", "") == 0);
     CHECK(keeps(plainTest, "", "AssertionError: a.lock must be deleted\n") == 0);   // which of the two tests?
     CHECK(keeps(plainTest, "", "root = WindowsPath('C:/t/3/pytest-0/test_the_lock_file_is_deleted_12')\n", {{E::Removed, 40, "C:\\t\\1\\pytest-0\\test_the_lock_file_is_deleted_12", {}, true}}) == 0);   // with its folder
     CHECK(keeps(plainTest, "", "root = WindowsPath('C:/t/3/pytest-0/test_the_lock_file_is_deleted_12')\n", {}, 400) == 0);   // the second try worked
