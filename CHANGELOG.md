@@ -21,6 +21,7 @@ Tried under Wine only. It is released after its tests have passed on Windows.
 ### Fixed
 
 - Rust: if several renames did not happen, the report could name the file of another test.
+- Python: a temp file whose random name has no digit, or a `_`, was not always recognized, so a hidden rename could be missed or another file named.
 - Go: `defer` in a function that the test calls on the spot counted as the end of the test. The same went for `finally:` in Python if more of the test follows, or in a loop.
 - Go: a log line of a test that runs at the same time could be taken for this test's failure.
 - pytest: fixtures named with `usefixtures` or `name=`, and helpers from another test file, count when the tool checks if a test deletes files itself.

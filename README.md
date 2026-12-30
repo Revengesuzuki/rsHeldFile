@@ -140,7 +140,7 @@ Tests that changed for another reason, or for one the output does not show, are 
 | 0.6.4 | 19 more projects under Wine, 4 of which only delete files: 5 Python, 4 with Jest, 4 with Vitest, 3 Go, 3 Rust | 275 in 13 projects | 9 in 1 project |
 | 0.6.5 | 16 more projects under Wine, 2 of which only delete files: 7 with Jest, 3 Go, 2 Python, 2 with Vitest, 2 Rust | 278 in 11 projects | 2 in 1 project |
 | 0.6.6 | 20 more projects under Wine, 9 of which only delete files: 6 Go, 5 Python, 4 with Jest, 4 with Vitest, 1 Rust | 228 in 11 projects | 41 in 4 projects |
-| 0.6.7 | 20 more projects under Wine, 10 of which only delete files: 7 Python, 5 Rust, 3 Go, 3 with Jest, 2 with Vitest | 173 in 12 projects | 1 in 1 project |
+| 0.6.7 | 20 more projects under Wine, 10 of which only delete files: 7 Python, 5 Rust, 3 Go, 3 with Jest, 2 with Vitest | 173 in 12 projects | 2 in 2 projects |
 
 Every failure in the table was compared with the source. The 148 false alarms had two causes: helpers in Go tests that delete files, and `unittest` cleaning up after a test. 0.6.0 reports none of them any more. In one of the 16 projects 0.5.0 misread the output of `unittest` and found nothing where 0.6.0 finds 44 failures.
 
@@ -158,7 +158,7 @@ The two false alarms of 0.6.5 were a Rust test that closes its own temp folder. 
 
 In 39 of the 41 false alarms of 0.6.6 the project did fail, but the report named the wrong file. 38 of them are in one project, whose archive could not be renamed because the rename of its index had failed before. The other 2 were a cleanup and a file call of the tests. From the same runs 0.6.7 reports 251 failures in 12 projects, and all of them fit the source.
 
-In the one false alarm of 0.6.7 the project did fail, but the report named the file of another test. From the same runs 0.6.8 reports 176 failures in 13 projects, and all of them fit the source. New runs of three of these projects, also under Wine, found 23 more hidden or lost failures.
+In the two false alarms of 0.6.7 the project did fail, but the report named the wrong file. From the same runs 0.6.8 reports 178 failures in 13 projects, and all of them fit the source. New runs of three of these projects, also under Wine, found 23 more hidden or lost failures.
 
 In the second and third row and in those of 0.6.2 to 0.6.4 a build close to 0.5.0, 0.6.3, 0.6.4 or 0.6.5 made the runs, and the version in the table computed the result from their saved output. The 20 projects of the first row have not been run again.
 
