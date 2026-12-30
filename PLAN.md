@@ -824,6 +824,22 @@ Two more Vitest projects were run with 0.6.8 because their tests clean up quietl
 
 Still missed: 1 test in Go where two of five files should go, 3 in Rust that make the temp file themselves, 5 in Rust with two files each, 1 in Rust where a folder should go, and 1 in Rust where a record and a lock file stay.
 
+## Ten projects for the newest rules of 0.6.8, 31 December 2026
+
+Written down before the measurement. 0.6.8 as in the pull request, under Wine, with the temp folder and the projects on `tmpfs`. If a rule changes on the way, both builds are run over the saved output of the same runs.
+
+| Pool | Kept if, outside its tests, it | Projects | Run with |
+|---|---|---|---|
+| Crates from the lists used before, in random order | hides the error of `fs::remove_file` or `fs::remove_dir_all`. A test asks whether a file is gone | 3 | `cargo test` |
+| PyPI packages beyond the most downloaded ones, tests with `TestCase` and without `import pytest` | renames a file, or deletes one and hides or logs the error | 3 | `unittest -v` |
+| npm packages from the lists used before, from their GitHub repository, with Mocha | renames a file, or hides the error of `unlink` or `rm` | 2 | TAP |
+| The same with `node --test` | the same | 2 | TAP |
+
+- The rules for Cargo and `unittest` are new in 0.6.8, and they were written with the projects of the last measurement in view. Node's own runner and Mocha were not in the last five measurements.
+- The seed is 20270105 for the crates, and the PyPI list goes on where the last search stopped. Every name in the notes of the earlier tests is left out.
+- The other rules stay as they were: at least 20 held files in one run and two steady tests. Projects that do not reach this are skipped and not counted. If a list runs out, the results say so.
+- The three counts stay: false alarm, missed, reader error. A line that names the wrong file, operation or place is a false alarm. Every finding is compared with the source.
+
 ## Next
 
 0. Run the tests of 0.6.8 on Windows, then merge and release it.
