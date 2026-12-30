@@ -2,6 +2,29 @@
 
 Dates are the release dates. Every version runs on 64-bit Windows only.
 
+## 0.6.8 (not released yet)
+
+Tried under Wine only. It is released after its tests have passed on Windows.
+
+### Added
+
+- `cargo test` and `unittest`: if a program hides that it could not delete a file, the test runs again alone and the report names the file. This also works if the cleanup of a `unittest` test failed after its own assertion.
+- The report says how many tests could have run alone but did not, because that would take too long.
+
+### Changed
+
+- The data files of coverage.py are left alone. Before, pytest-cov could stop pytest, and the failed tests had no details.
+- Jest: the report finds the file error that ended the program even if a longer summary follows it.
+- Go: if a test has a single file, its name in the output is enough to count a hidden delete.
+- Rust: code after `#[cfg(any(windows, test))]` counts as the program's.
+
+### Fixed
+
+- Rust: if several renames did not happen, the report could name the file of another test.
+- Go: `defer` in a function that the test calls on the spot counted as the end of the test. The same went for `finally:` in Python if more of the test follows, or in a loop.
+- Go: a log line of a test that runs at the same time could be taken for this test's failure.
+- pytest: fixtures named with `usefixtures` or `name=`, and helpers from another test file, count when the tool checks if a test deletes files itself.
+
 ## 0.6.7 (27 December 2026)
 
 ### Added
