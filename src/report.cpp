@@ -101,6 +101,7 @@ void list(string& out, const Setup& s, const std::vector<Change>& items, const s
         }
         out += "    " + c.evidence.operation + " failed with error " + c.evidence.code + ", " + c.holder + " holder\n";
         out += "    held file  " + (c.evidence.heldPath.empty() ? "not named in the output" : shorten(c.evidence.heldPath, s)) + "\n";
+        if (c.alone) out += "    seen when  the test ran by itself\n";
         out += "    output     " + cut(shorten(c.evidence.line, s), 300) + "\n";
         if (!c.evidence.where.empty()) out += "    seen at    " + shorten(c.evidence.where, s) + "\n";
     }

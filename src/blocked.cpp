@@ -81,7 +81,11 @@ std::set<string> keptNames(const Record& r) {
 string nameShape(string_view name) {
     if (size_t cut = name.rfind('\\'); cut != string_view::npos) return nameShape(name.substr(0, cut)) + '\\' + nameShape(name.substr(cut + 1));
     string s = lower(name), out;
+    // ".report.html.uk_okjnt.tmp" (Python again): eight random characters
+    const size_t random = s.size() > 14 && s[0] == '.' && s.ends_with(".tmp") && (s[s.size() - 13] == '.' || s[s.size() - 13] == '-') &&
+        std::all_of(s.end() - 12, s.end() - 4, [](unsigned char c) { return isalnum(c) || c == '_'; }) ? s.size() - 12 : string::npos;
     for (size_t i = 0; i < s.size();) {
+        if (i == random) { out += '*'; i += 8; continue; }
         if (!isalnum((unsigned char)s[i])) { out += s[i++]; continue; }
         size_t end = i;
         while (end < s.size() && isalnum((unsigned char)s[end])) end++;

@@ -444,6 +444,21 @@ int Verdict::exitCode() const {
     return stable == 0 || !notTested.empty() || !gaveNothing.empty() || !unfinished.empty() ? 2 : 0;
 }
 
+// A folder was not renamed because of a file in it. If the output shows a failed delete, the program could not even
+// remove the old folder with that name, and that is the reason.
+static bool keepsOldFolder(Change& c, const string& folder, const string& detail, Sources& sources, const string& test) {
+    if (!normalPath(c.clue).starts_with(normalPath(folder) + '\\') || sources.testDeletes(test)) return false;
+    for (const string& line : splitLines(detail)) {
+        const string code = errorCode(line);
+        if (code != "145" && code != "32") continue;
+        c.evidence.operation = "delete", c.evidence.code = code, c.evidence.line = string(trim(line)), c.evidence.heldPath = c.clue;
+        c.evidence.origin = Origin::Project;
+        c.moved.clear(), c.clue.clear(), c.hint.clear();
+        return true;
+    }
+    return false;
+}
+
 Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sources& sources) {
     Verdict v;
     if (plain.empty()) return v;
@@ -655,6 +670,8 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                         if (c.clue.empty()) c.clue = namedIn(sample->detail, sampleRun->heldPaths, sampleRun->roots);
                     } else if (sure) {
                         tied.insert(files.begin(), files.end());
+                        for (const string& f : files)
+                            if (keepsOldFolder(c, f, sample->detail, sources, shortName(name))) break;
                         (c.shape.empty() ? v.findings : loose).push_back(c);
                         continue;
                     }
@@ -885,6 +902,8 @@ bool explainAlone(Change& c, const Run& usual, const Run& plain, const Run& held
     const TestResult *before = only(plain), *after = only(held);
     if (!before || !after || before->status != Status::Pass || after->status != Status::Fail || plain.lostEvents || held.lostEvents) return false;
     if (c.itself && !alsoFailsItself(after->detail)) return false;
+    const std::vector<string> shown = splitLines(after->detail);
+    const bool hidden = held.results.format != "cargo" || std::all_of(shown.begin(), shown.end(), [](const string& l) { return errorCode(l).empty(); });
     const string own = after->own.empty() ? c.test : after->own;
     const string title = nodeTitle(own);
     const bool testRenames = sources.testOrHelperRenames(shortName(own)) || sources.nodeTestRenames(title);
@@ -900,10 +919,12 @@ bool explainAlone(Change& c, const Run& usual, const Run& plain, const Run& held
         c.moved = movedText(b);
         c.clue = b.blocker;
         c.alone = true;
+        keepsOldFolder(c, b.path, after->detail, sources, shortName(own));
         return true;
     }
     if (!blocked.empty() || held.record.allowDelete || !(sources.nodeTestLeavesDeletes(title) || leavesDeletes(c.test, sources))) return false;
     if (cleanupFailed(after->detail, sources)) return false;   // a hook hides that it could not delete the file, and then fails on the folder
+    if (!hidden) return false;   // the output shows an error, which may be of another kind
     const string stayed = undeletedAlone(plain, held, after->detail);
     if (stayed.empty()) return false;
     c.evidence = {};
