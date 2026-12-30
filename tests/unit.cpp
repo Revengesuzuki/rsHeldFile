@@ -882,6 +882,10 @@ static void blocked() {
     CHECK(nameShape(".s.json.tmp-1432-2-14484b58-0") == nameShape(".s.json.tmp-1432-11-2e5d88-0") && nameShape("s.tmp-2e5d88") == nameShape("s.tmp-14484958"));
     // six random letters and digits, as Rust's tempfile puts between a prefix and a suffix
     CHECK(nameShape(".test.txt.1J0uZS.tmp") == nameShape(".test.txt.xUjkfK.tmp") && nameShape("save-3zHnkH") == nameShape("save-oxym8e"));
+    // Python's mkstemp(prefix=".a.html.", suffix=".tmp"): eight characters, maybe with "_" and without a digit
+    CHECK(nameShape(".a.html.uknokjnt.tmp") == nameShape(".a.html.jrg5w8sm.tmp") && nameShape(".a.html.vqm_bk3r.tmp") == nameShape(".a.html.099_2k8w.tmp"));
+    CHECK(nameShape(".log-uknokjnt.tmp") == nameShape(".log-3d46zm5c.tmp") && nameShape(".a.html.uknokjnt.tmp") != nameShape(".b.html.uknokjnt.tmp"));
+    CHECK(nameShape("a.settings.tmp") != nameShape("a.messages.tmp") && nameShape(".settings.tmp") != nameShape(".messages.tmp"));
     CHECK(nameShape("config.tmp") != nameShape("backup.tmp") && nameShape(".config.json") != nameShape(".backup.json"));
     CHECK(nameShape(".x-tmp-7e0-973659f9b202e7e7.a") == nameShape(".x-tmp-814-2bff4acebd5112fb.a"));   // a process number
     CHECK(nameShape("sha256.txt") != nameShape("sha.txt") && nameShape("v2.tmp") != nameShape("14.tmp"));
@@ -1209,6 +1213,46 @@ static void hidden() {
     CHECK(retained("TestFetch", "\tfunc() {\n\t\tdefer os.RemoveAll(d)\n\t\tfetch(d)\n\t}()\n").findings.empty());
     CHECK(retained("TestFetch", "\tt.Run(\"again\", func(t *testing.T) {\n\t\tdefer os.RemoveAll(d)\n\t\tfetch(d)\n\t})\n").findings.size() == 1);
     std::filesystem::remove(dir / "fetch_test.go");
+    // Rust: the program cannot delete an old folder, so it does not rename the new one either. The delete is the reason.
+    auto staging = [&](const char* text) {
+        std::vector<TestResult> good = {{"base::tests::publishes", P, ""}}, bad = good;
+        bad[0].status = F;
+        bad[0].detail = text;
+        std::vector<Run> runs;
+        for (int i = 1; i < 4; i++) {
+            Run r = run(i == 3 ? "strict" : "", i == 3 ? bad : good, {});
+            r.results.format = "cargo";
+            const string at = "C:\\t\\" + std::to_string(i) + "\\.tmpA1b2C" + std::to_string(i) + "\\";
+            r.record.events = {{E::Added, 30, at + ".stage", {}, true}, {E::Added, 30, at + ".stage\\old", {}}};
+            if (i < 3) r.record.events.insert(r.record.events.end(), {{E::Removed, 31, at + ".stage\\old", {}}, {E::Removed, 31, at + ".stage", {}, true}, {E::Added, 32, at + ".stage", {}, true}, {E::Renamed, 33, at + ".stage", at + "data", true}});
+            else r.record.holds = {{at + ".stage\\old", 30, 230}}, r.heldPaths = {at + ".stage\\old"}, r.held = 1;
+            runs.push_back(r);
+        }
+        Sources fresh(dir.string());
+        Verdict w = compare({runs[0], runs[1]}, {runs[2], runs[2]}, fresh);
+        return w.findings.size() == 1 ? w.findings[0].evidence.operation + "|" + w.findings[0].evidence.code + "|" + w.findings[0].moved.substr(0, 1) + "|" + baseName(w.findings[0].evidence.heldPath) : string("none");
+    };
+    CHECK(staging("Error: cannot remove C:\\t\\3\\.tmpA1b2C3\\.stage\n\nCaused by:\n    Directory is not empty. (os error 145)\n") == "delete|145||old");
+    // The same if nothing but the run of this test alone shows its files
+    {
+        Run runs[3];
+        for (int i = 0; i < 3; i++) {
+            runs[i].results.format = "cargo";
+            runs[i].results.tests = {{"base::tests::publishes", i == 2 ? F : P, i == 2 ? "Error: Sharing violation. (os error 32)\n" : ""}};
+            runs[i].record.temp = "C:\\t\\" + std::to_string(i);
+            const string at = runs[i].record.temp + "\\.tmpA1b2C" + std::to_string(i) + "\\";
+            runs[i].record.events = {{E::Added, 30, at + ".stage", {}, true}, {E::Added, 30, at + ".stage\\old", {}}};
+            if (i < 2) runs[i].record.events.insert(runs[i].record.events.end(), {{E::Removed, 31, at + ".stage\\old", {}}, {E::Removed, 31, at + ".stage", {}, true}, {E::Added, 32, at + ".stage", {}, true}, {E::Renamed, 33, at + ".stage", at + "data", true}});
+            else runs[i].record.holds = {{at + ".stage\\old", 30, 230}};
+        }
+        Change c = {"base::tests::publishes", "strict", {}, "", {}, {}, {}};
+        Sources fresh(dir.string());
+        CHECK(explainAlone(c, runs[0], runs[1], runs[2], fresh) && c.evidence.operation == "delete" && c.evidence.code == "32" && baseName(c.evidence.heldPath) == "old" && c.moved.empty() && c.alone);
+        Verdict w;
+        w.findings = {c};
+        CHECK(contains(report({}, {runs[0]}, w), "delete failed with error 32, strict holder\n    held file  ") && contains(report({}, {runs[0]}, w), "\n    seen when  the test ran by itself\n"));
+    }
+    CHECK(staging("the folder C:\\t\\3\\.tmpA1b2C3\\.stage is still there\n") == "||C|");   // no error, so only the rename is known
     // The program hides that it could not delete the only file of the test. The output has its name without a folder.
     auto only = [&](const char* text, const char* second, const char* own = "") {
         std::ofstream(dir / "prompt_test.go") << "func TestPrompt(t *testing.T) {\n\tt.Chdir(t.TempDir())\n" << own << "\tclean()\n}\n";
@@ -1782,6 +1826,8 @@ void alone() {
     CHECK(rust("        common::sweep(&tmp);\n").empty());
     CHECK(!rust("        stop(&tmp);\n", "    impl Drop for Root {\n        fn drop(&mut self) {\n            let _ = fs::remove_dir_all(&self.0);\n        }\n    }\n").empty());   // that is the end of the test
     // rstest makes "drops::case_1_plain" of it
+    // An error that the output shows is not hidden. Here a lock file cannot be opened a second time.
+    CHECK(gone("src/lib.rs", "#[cfg(test)]\nmod tests {\n    #[test]\n    fn locks() {\n        let second = lock(&root)?;\n    }\n}\n", "tests::locks", "", "Error: the lock is unavailable\n\nCaused by:\n    0: Sharing violation. (os error 32)\n").empty());
     CHECK(!gone("src/lib.rs", "#[cfg(test)]\nmod tests {\n    #[rstest]\n    fn drops(#[case] n: i32) {\n        stop(&tmp);\n    }\n}\n", "tests::drops::case_1_plain", "").empty());
     auto python = [&](const char* body, const char* more = "") {
         return gone("tests/test_a.py", (string("class TestA(unittest.TestCase):\n") + more + "    def tearDown(self):\n        shutil.rmtree(self.d)\n\n    def test_stop(self):\n        stop(self.d)\n" + body + "        self.assertEqual(os.listdir(self.d), [])\n").c_str(), "tests.test_a.TestA.test_stop", "test_stop", "AssertionError: Lists differ\n");
