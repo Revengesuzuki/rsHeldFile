@@ -278,15 +278,23 @@ bool Session::runAlone(Verdict& v, const Run& after, double limit, Sources& sour
     for (const wstring& a : o.test) usual.push_back(utf8(a));
     alone = true;
     std::map<string, Run> plain;   // by test, which may be listed for both holders
-    std::vector<Change> rest;
+    std::vector<Change> rest, own;
+    std::set<string> skipped;
     double seconds = 0;
-    for (Change& c : v.unclear) {
+    const size_t unclear = v.unclear.size();
+    std::vector<Change> tests = v.unclear;
+    tests.insert(tests.end(), v.testOwn.begin(), v.testOwn.end());
+    for (size_t i = 0; i < tests.size(); i++) {
+        Change& c = tests[i];
+        std::vector<Change>& same = i < unclear ? rest : own;
         std::vector<wstring> command;
         const TestResult* known = after.results.find(c.test);
         for (const string& a : aloneCommand(usual, c.test, known ? known->own : string())) command.push_back(wide(a));
         const bool enough = plain.size() >= 5 && (seconds > limit || plain.size() >= 30);
-        if (command.empty() || !worthAlone(v, c, sources) || (enough && !plain.contains(c.test))) {
-            rest.push_back(c);
+        const bool worth = !command.empty() && worthAlone(v, c, sources);
+        if (worth && enough && !plain.contains(c.test)) skipped.insert(c.test);
+        if (!worth || (enough && !plain.contains(c.test))) {
+            same.push_back(c);
             continue;
         }
         if (plain.empty()) puts("Runs of single tests whose cause is not shown..."), fflush(stdout);
@@ -296,10 +304,12 @@ bool Session::runAlone(Verdict& v, const Run& after, double limit, Sources& sour
         const int holder = int(std::find_if(o.holders.begin(), o.holders.end(), [&](bool h) { return holderName(h) == c.holder; }) - o.holders.begin());
         if (!run(holder, held, error, command)) return false;
         seconds += held.seconds + (fresh ? it->second.seconds : 0);
-        (explainAlone(c, after, it->second, held, sources) ? v.findings : rest).push_back(c);
+        (explainAlone(c, after, it->second, held, sources) ? v.findings : same).push_back(c);
     }
     v.unclear = rest;
+    v.testOwn = own;
     v.alone = (int)plain.size();
+    v.notAlone = (int)skipped.size();
     if (v.unclear.empty() && v.unsteady.empty()) v.blocked.clear(), v.stayed.clear();   // nothing left that they could explain
     return true;
 }
@@ -337,7 +347,7 @@ int Session::go() {
             for (size_t h = 0; h < o.holders.size(); h++)
                 if (!step((int)h, held, o.holders[h] ? "Run with the shared holder" : "Run with the strict holder")) return broken();
         v = compare(plain, held, sources);
-        if (!v.findings.empty() || !v.unclear.empty()) {
+        if (!v.findings.empty() || !v.unclear.empty() || std::any_of(v.testOwn.begin(), v.testOwn.end(), [](const Change& c) { return c.itself; })) {
             std::vector<Run> after;
             if (!step(-1, after, "Last plain run, to rule out leftovers")) return broken();
             confirm(v, after[0]);

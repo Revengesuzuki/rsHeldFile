@@ -76,6 +76,8 @@ bool runnerFile(std::wstring_view path) {
     for (wstring_view part : {L"\\.git\\", L"\\__pycache__\\", L"\\.pytest_cache\\", L"\\node-compile-cache\\", L"\\rustdoctest", L"\\jest\\haste-map-",
                               L"\\jest\\jest-transform-cache-", L"\\jest\\perf-cache-", L"\\node_modules\\.vite"})
         if (path.find(part) != wstring_view::npos) return true;
+    // coverage.py, which pytest-cov uses: ".coverage", and ".coverage.host.pid12.XaBc" for each process
+    if (wstring_view name = path.substr(path.rfind(L'\\') + 1); name == L".coverage" || name.starts_with(L".coverage.") || name.starts_with(L".coverage-")) return true;
     // Jest's cache in a folder of the project's choice: the names go on with a hash
     for (wstring_view part : {L"\\haste-map-", L"\\jest-transform-cache-", L"\\perf-cache-"})
         if (size_t at = path.find(part); at != wstring_view::npos && path.substr(at + part.size()).find_first_not_of(L"0123456789abcdef") >= 8 && path.size() >= at + part.size() + 8) return true;

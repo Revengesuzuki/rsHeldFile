@@ -367,12 +367,16 @@ string undeleted(const string& test, const string& detail, std::vector<Folders>&
     std::map<string, long long> removed;
     for (const FileEvent& e : run.record.events)
         if (e.kind == FileEvent::Removed) removed[normalPath(e.path)] = e.ms;
+    std::set<string> all;
+    for (const Hold& h : run.record.holds)
+        if (!folders.below(normalPath(h.path), test).empty()) all.insert(normalPath(h.path));
     for (const Hold& h : run.record.holds) {
         string path = normalPath(h.path), own = folders.below(path, test), folder = path.substr(0, path.rfind('\\')), shape = nameShape(own);
         if (own.empty() || !gone.contains(shape) || gone[shape] != plain.size()) continue;
         if (auto it = removed.find(path); it != removed.end() && it->second < h.to) continue;
         bool inFolder = std::count(own.begin(), own.end(), '\\') > 1;   // below "001"
-        if (early.contains(shape) || namesFile(detail, path) == Naming::Exact || (inFolder && namesFile(detail, folder) == Naming::Exact)) return h.path;
+        // If it is the only one, its name without the folder is enough.
+        if (early.contains(shape) || namesFile(detail, path) == Naming::Exact || (all.size() == 1 && namesFile(detail, path) != Naming::No) || (inFolder && namesFile(detail, folder) == Naming::Exact)) return h.path;
     }
     return {};
 }
@@ -534,7 +538,16 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                 // The output may give only the name of a file. Then the one in the test's own folder is meant.
                 std::vector<string> near = sampleRun->heldPaths;
                 std::stable_partition(near.begin(), near.end(), [&](const string& p) { return !folders[i].below(p, name).empty(); });
-                Evidence e = findEvidence(sample->detail, near, sources, shortName(sample->own.empty() ? name : sample->own), name);
+                string detail = sample->detail;
+                Evidence e;
+                while (e = findEvidence(detail, near, sources, shortName(sample->own.empty() ? name : sample->own), name), e.countsAsFinding() && e.where.empty() && !e.heldPath.empty() && folders[i].below(e.heldPath, name).empty() && folders[i].ofAnother(e.heldPath, name)) {
+                    // A line without a place may be from the log of another test that runs at the same time.
+                    string rest;
+                    for (const string& line : splitLines(detail))
+                        if (trim(line) != e.line) rest += line + '\n';
+                    if (rest.size() >= detail.size()) break;
+                    detail = rest;
+                }
                 if (e && (!best || e.countsAsFinding())) best = e, bestRun = i;
             }
             Change c{name, holder, best, {}, {}, {}, {}};
@@ -654,7 +667,10 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                     if (Tie tie = renameOf(name, maps[bestRun].find(name)->second->detail, blocked[bestRun], *runs[bestRun], folders[bestRun]); tie.rename && !tie.loose)
                         c.evidence.operation = "rename", c.evidence.heldPath = tie.rename->blocker;
                 if (best.countsAsFinding()) v.findings.push_back(c);
-                else if (best && best.origin == Origin::Test) v.testOwn.push_back(c);
+                else if (best && best.origin == Origin::Test) {
+                    c.itself = sampleRun->results.format == "unittest" && std::all_of(maps.begin(), maps.end(), [&](auto& m) { return alsoFailsItself(m.find(name)->second->detail); });
+                    v.testOwn.push_back(c);
+                }
                 else v.unclear.push_back(c);
             } else if (silent) {
                 v.unfinished.push_back(c);
@@ -698,10 +714,11 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
             }
             shown.push_back(one);
         }
+        const auto untied = std::count_if(blocked.back().begin(), blocked.back().end(), [&](const BlockedRename& b) { return !tied.contains(b.path); });
         for (Change& c : fives) {
             if (shown.size() == runs.size()) {
                 c.evidence.operation = "rename";
-                if (fives.size() == 1 && shown.back()->sure) c.evidence.heldPath = shown.back()->blocker;
+                if (fives.size() == 1 && untied == 1) c.evidence.heldPath = shown.back()->blocker;
                 v.findings.push_back(c);
             } else {
                 c.hint = c.evidence.line;
@@ -786,8 +803,22 @@ std::vector<string> aloneCommand(const std::vector<string>& command, const strin
     return {};
 }
 
+// Is it clear that neither this test nor its helpers delete files before it is over?
+static bool leavesDeletes(const string& test, Sources& sources) {
+    if (sources.nodeTestLeavesDeletes(nodeTitle(test)) || sources.rustTestLeavesDeletes(test)) return true;
+    const size_t cut = test.rfind('.');   // unittest: "tests.test_a.TestA.test_save"
+    return cut != string::npos && !contains(test, " ") && !contains(test, "::") && sources.pyTestLeavesDeletes(lower(test.substr(cut + 1)));
+}
+
 bool worthAlone(const Verdict& v, const Change& c, Sources& sources) {
-    return c.evidence.heldPath.empty() && (v.unexplained.contains(c.holder) || (c.holder == "strict" && sources.nodeTestLeavesDeletes(nodeTitle(c.test))));
+    if (c.itself) return c.holder == "strict" && leavesDeletes(c.test, sources);
+    return c.evidence.heldPath.empty() && (v.unexplained.contains(c.holder) || (c.holder == "strict" && leavesDeletes(c.test, sources)));
+}
+
+// tempfile.gettempdir() makes a file with eight random characters there and deletes it.
+static bool triesTempFolder(const Run& r, const string& path) {
+    const string p = normalPath(path), temp = normalPath(r.record.temp) + '\\';
+    return p.size() == temp.size() + 8 && p.starts_with(temp) && std::all_of(p.begin() + temp.size(), p.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; });
 }
 
 // Only one test ran, and it failed with a holder that lets nobody delete. Without a holder one of the
@@ -797,8 +828,9 @@ static string undeletedAlone(const Run& plain, const Run& held, const string& de
     auto below = [](const Run& r, const string& path) {
         const string p = normalPath(path), temp = normalPath(r.record.temp) + '\\';
         if (temp.size() < 2 || !p.starts_with(temp)) return nameShape(p);
-        const size_t end = p.find('\\', temp.size());   // mkdtemp ends the name of a folder with six random characters
-        return end == string::npos || end < temp.size() + 6 ? nameShape(p.substr(temp.size())) : nameShape(p.substr(temp.size(), end - temp.size() - 6)) + '*' + nameShape(p.substr(end));
+        // mkdtemp ends the name of a folder with six random characters, and Python's with eight
+        const size_t end = p.find('\\', temp.size()), random = r.results.format == "unittest" ? 8 : 6;
+        return end == string::npos || end < temp.size() + random ? nameShape(p.substr(temp.size())) : nameShape(p.substr(temp.size(), end - temp.size() - random)) + '*' + nameShape(p.substr(end));
     };
     std::map<string, bool> gone;   // deleted before the last file was made?
     for (const FileEvent& e : plain.record.events) {
@@ -810,14 +842,31 @@ static string undeletedAlone(const Run& plain, const Run& held, const string& de
     for (const FileEvent& e : held.record.events)
         if (e.kind == FileEvent::Removed) removed[normalPath(e.path)] = e.ms;
     std::set<string> all, early, named;
+    string said;   // without the errors of a cleanup
+    for (const string& line : splitLines(detail))
+        if (errorCode(line).empty()) said += line + '\n';
     for (const Hold& h : held.record.holds) {
         auto it = gone.find(below(held, h.path));
         auto went = removed.find(normalPath(h.path));
-        if (it == gone.end() || (went != removed.end() && went->second < h.to)) continue;
+        if (it == gone.end() || (went != removed.end() && went->second < h.to) || (held.results.format == "unittest" && triesTempFolder(held, h.path))) continue;
         all.insert(h.path);
         if (it->second) early.insert(h.path);
-        if (namesFile(detail, h.path) == Naming::Exact) named.insert(h.path);
+        if (namesFile(said, h.path) == Naming::Exact) named.insert(h.path);
     }
+    // Which files are there in the end? More than one that the plain run does not leave: any of them may be the reason.
+    auto last = [&](const Run& r) {
+        std::set<string> files;
+        for (const FileEvent& e : r.record.events) {
+            if (e.folder || (r.results.format == "unittest" && triesTempFolder(r, e.path))) continue;
+            if (e.kind != FileEvent::Added) files.erase(normalPath(e.path));
+            if (e.kind != FileEvent::Removed) files.insert(normalPath(e.kind == FileEvent::Renamed ? e.to : e.path));
+        }
+        return files;
+    };
+    std::set<string> usual;
+    for (const string& p : last(plain)) usual.insert(below(plain, p));
+    const std::set<string> end = last(held);
+    if (std::count_if(end.begin(), end.end(), [&](const string& p) { return !usual.contains(below(held, p)); }) > 1) all.clear();
     for (const std::set<string>& some : {all, named, early})
         if (some.size() == 1) return *some.begin();
     return {};
@@ -835,6 +884,7 @@ bool explainAlone(Change& c, const Run& usual, const Run& plain, const Run& held
     };
     const TestResult *before = only(plain), *after = only(held);
     if (!before || !after || before->status != Status::Pass || after->status != Status::Fail || plain.lostEvents || held.lostEvents) return false;
+    if (c.itself && !alsoFailsItself(after->detail)) return false;
     const string own = after->own.empty() ? c.test : after->own;
     const string title = nodeTitle(own);
     const bool testRenames = sources.testOrHelperRenames(shortName(own)) || sources.nodeTestRenames(title);
@@ -852,7 +902,7 @@ bool explainAlone(Change& c, const Run& usual, const Run& plain, const Run& held
         c.alone = true;
         return true;
     }
-    if (!blocked.empty() || held.record.allowDelete || !sources.nodeTestLeavesDeletes(title)) return false;
+    if (!blocked.empty() || held.record.allowDelete || !(sources.nodeTestLeavesDeletes(title) || leavesDeletes(c.test, sources))) return false;
     if (cleanupFailed(after->detail, sources)) return false;   // a hook hides that it could not delete the file, and then fails on the folder
     const string stayed = undeletedAlone(plain, held, after->detail);
     if (stayed.empty()) return false;
