@@ -58,7 +58,7 @@ for i in range(3000):
     try: os.unlink('s')
     except InterruptedError: stopped += 1
 signal.setitimer(signal.ITIMER_REAL, 0)
-print('interrupted', 'few' if stopped < 100 else stopped)
+print('interrupted', 'few' if stopped < int(os.environ.get('FEW', 100)) else stopped)
 P
 open -- python3 fails.py; expect "calls that fail or do nothing" 0 'Nothing in use was'
 open -- python3 once.py;  expect "a move to another drive, and a deleted file in a renamed folder" 1 'STILL IN USE \(2\)'
@@ -71,7 +71,8 @@ for k in range(kids):
         os.mkdir(f'kid{k}'); os.chdir(f'kid{k}'); runpy.run_path('../signals.py'); os.sys.stdout.flush(); os._exit(0)
 for k in range(kids): os.wait()
 P
-open -- python3 many.py; expect "nor if four processes delete at the same time" 0 '^interrupted few$' '^interrupted [0-9]'
+# 170 of 3000 on a runner. When one thread did all the work, it was more than 1600.
+FEW=500 open -- python3 many.py; expect "nor if four processes delete at the same time" 0 '^interrupted few$' '^interrupted [0-9]'
 mkdir -p shares/.git shares/sub shares/vendor
 echo 'const x = FILE_SHARE_DELETE' >shares/vendor/types_windows.go
 (cd shares/sub && "$tool" open -- python3 ../../a.py) >out.txt 2>&1 </dev/null; last=$?; expect "a library with the constant says nothing" 1 'STILL IN USE \([1-9]'
