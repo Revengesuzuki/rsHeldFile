@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <string>
+#include <utility>
 
 using std::wstring;
 
@@ -44,6 +45,19 @@ int wmain(int argc, wchar_t** argv) {
     GetTempPathW(MAX_PATH, buf);
     temp = buf;
     if (mode == L"quiet") {
+        result("no files", 0, "", L"", L"", "");
+        return 0;
+    }
+    if (mode == L"limits") {   // three programs that try again for some time, by the clock
+        for (auto [name, ms] : {std::pair("no patience", 0), std::pair("tries for 120 ms", 120), std::pair("tries for a second", 1000), std::pair("tries for a minute", 60000)}) {
+            const wstring to = temp + L"saved-" + std::to_wstring(ms), from = to + L"-part";
+            put(from);
+            Sleep(20);
+            const ULONGLONG end = GetTickCount64() + ms;
+            bool ok;
+            while (!(ok = MoveFileExW(from.c_str(), to.c_str(), 0)) && GetTickCount64() < end) Sleep(5);
+            result(name, ok ? 0 : 32, "", L"", L"", "");
+        }
         result("no files", 0, "", L"", L"", "");
         return 0;
     }

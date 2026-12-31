@@ -1,3 +1,4 @@
+#include <random>
 // Tests for the parts that need no Windows. The runner output below was copied from real runs
 // of small sample suites; the Windows error lines are in the form those runners print them.
 #include <algorithm>
@@ -6,6 +7,7 @@
 #include <fstream>
 
 #include "../src/compare.hpp"
+#include "../src/limit.hpp"
 #include "../src/opened.hpp"
 #include "../src/report.hpp"
 #include "../src/stopped.hpp"
@@ -2364,7 +2366,63 @@ static void usedByHand() {
     CHECK(contains(r, "%TEMP%\\x") && !contains(r, "\n::error"));
 }
 
+// Programs that try again for some time, and a search that has to find out for how long
+static void limits() {
+    std::mt19937 random(5);
+    struct Program { string name; int sure, never; };   // gets through "sure" always and through "never" never; in between chance decides
+    const std::vector<Program> all = {{"none", 0, 1}, {"short", 60, 61}, {"loop", 220, 300}, {"clock", 180, 200}, {"random", 260, 900}, {"long", 2000, 2010}, {"patient", 9999, 9999}};
+    int worst = 0;
+    for (int round = 0; round < 300; round++) {
+        std::vector<Program> programs = all;
+        const bool wide = round % 2;   // one that chance decides about over a wide range takes all runs, and the report says so
+        if (!wide) programs.erase(programs.begin() + 4);
+        std::vector<string> names;
+        for (const Program& p : programs) names.push_back(p.name);
+        LimitSearch search(names, {});
+        while (const int hold = search.next()) {
+            Results r;
+            for (const Program& p : programs) {
+                const bool works = hold <= p.sure || (hold < p.never && (int)(random() % (p.never - p.sure)) >= hold - p.sure);
+                r.tests.push_back({p.name, works ? Status::Pass : Status::Fail, ""});
+            }
+            search.add(hold, r);
+        }
+        if (!wide) worst = std::max(worst, search.tries());
+        for (const Program& p : programs) {
+            const Ends e = search.ends(p.name);
+            if (p.name == "patient") { CHECK(!e.sometimes && !e.failed && e.worked == 3200); continue; }
+            CHECK(e.worked < p.never && (!e.failed || e.failed > p.sure) && e.sometimes > p.sure);   // never a wrong end
+            if (!wide) CHECK(e.sure && e.worked + std::max(20, e.worked / 4) >= p.sure && e.failed - std::max(20, e.failed / 4) <= p.never);
+        }
+        if (failures) return;
+    }
+    printf("limit: at most %d runs\n", worst);
+    CHECK(worst < 40);
+
+    // a run that gives no results does not go on forever
+    LimitSearch dead({"a", "b"}, {});
+    Results one;
+    one.tests = {{"a", Status::Fail, ""}};
+    int n = 0;
+    while (const int hold = dead.next()) dead.add(hold, n++ % 2 ? one : Results{});
+    CHECK(n <= 40);
+    LimitSearch nothing({}, {});
+    CHECK(nothing.next() == 0);
+
+    Limits l;
+    l.stable = 3, l.patient = 1, l.held = true, l.tries = 12, l.times = {100, 200, 3200};
+    l.found = {{"TestSave", {100, 200, 100 + 50, true}, {}}, {"TestLong", {400, 0, 800, false}, {}}};
+    string text = limitReport("x", "Windows", l, false);
+    CHECK(l.exitCode() == 1 && contains(text, "GIVES UP BEFORE 200 ms (1)") && contains(text, "always worked  up to 100 ms\n    failed at times from 150 ms\n    always failed  from 200 ms"));
+    CHECK(contains(text, "Gets through 200 ms, but not through any time (1)") && contains(text, "never, up to 3200 ms\n    not sure") && contains(text, "1 of 3 tests never failed"));
+    l.found.erase(l.found.begin());
+    CHECK(l.exitCode() == 0);
+    l.held = false;
+    CHECK(l.exitCode() == 2 && contains(limitReport("x", "Windows", l, false), "NOT TESTED: no file was held"));
+}
+
 int main() {
+    limits();
     namesAround();
     namesWithBlanks();
     stopped();
