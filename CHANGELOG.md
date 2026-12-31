@@ -2,9 +2,7 @@
 
 Dates are the release dates. Every version runs on 64-bit Windows only.
 
-## 0.6.8 (not released yet)
-
-Tried under Wine only. It is released after its tests have passed on Windows.
+## 0.6.8 (31 December 2026)
 
 ### Added
 

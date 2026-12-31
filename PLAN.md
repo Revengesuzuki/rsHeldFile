@@ -821,7 +821,7 @@ The rule for a hidden delete when a Vitest test runs alone has met its first rea
 
 Two more Vitest projects were run with 0.6.8 because their tests clean up quietly. They have 3 findings, all right, and none of them needed this rule.
 
-0.6.8 itself has run under Wine only. There three checks of `tests/windows_tests.cpp` fail, and the same three fail with 0.6.7. The run on Windows is still to be done, and 0.6.8 is not released before it passes.
+In these projects 0.6.8 has run under Wine only. There three checks of `tests/windows_tests.cpp` fail, and the same three fail with 0.6.7. On Windows Server 2025 all tests passed on the same day, in one run of the `ci` workflow. The ten and twenty projects were not run there.
 
 Still missed: 1 test in Go where two of five files should go, 3 in Rust that make the temp file themselves, 5 in Rust with two files each, 1 in Rust where a folder should go, and 1 in Rust where a record and a lock file stay.
 
@@ -865,6 +865,5 @@ In one project with `unittest` the program builds an SQLite database and renames
 
 ## Next
 
-0. Run the tests of 0.6.8 on Windows, then merge and release it.
 1. Until 20 January: look for tests that 0.6.8 misses or blames wrongly in projects that none of the tests used. PyPI beyond the most downloaded packages has more projects with `unittest`. No project with Jest has met the rule for a hidden delete when a test runs alone.
 2. From 21 January: audits and fixes only. If the comparison or the holder changes before 23 January, repeat a short Windows run.
