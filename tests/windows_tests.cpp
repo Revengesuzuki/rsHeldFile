@@ -252,6 +252,14 @@ static void languages() {
         Answer a = call(L"run --holder strict --dir \"" + q.wstring() + L"\" ", L"go test -v ./...");
         std::string found = section(a.text, "FAILS ONLY WHILE A FILE IS HELD");
         CHECK(a.code == 1 && count(found, "TestLock\n") == 1 && count(found, "a delete did not happen") == 1 && count(found, "run.lock") == 1);
+        // the program hides a failed rename, and only the temp folder tells whose it was. Go leaves out ":" in its name.
+        q = work / L"names";
+        write(q / "go.mod", "module example.com/names\n\ngo 1.21\n");
+        write(q / "names.go", "package names\n\nimport (\n\t\"os\"\n\t\"time\"\n)\n\nfunc Save(path string) {\n\tos.WriteFile(path+\".tmp\", nil, 0o644)\n\ttime.Sleep(20 * time.Millisecond)\n\tos.Rename(path+\".tmp\", path)\n}\n");
+        write(q / "names_test.go", "package names\n\nimport (\n\t\"os\"\n\t\"path/filepath\"\n\t\"testing\"\n)\n\nfunc TestDial(t *testing.T) {\n\tfor _, name := range []string{\"::1\", \"a:b\"} {\n\t\tt.Run(name, func(t *testing.T) {\n\t\t\tp := filepath.Join(t.TempDir(), \"data.db\")\n\t\t\tSave(p)\n\t\t\tif _, err := os.Stat(p); err != nil {\n\t\t\t\tt.Fatal(\"not saved\")\n\t\t\t}\n\t\t})\n\t}\n}\n");
+        a = call(L"run --holder strict --dir \"" + q.wstring() + L"\" ", L"go test -v ./...");
+        found = section(a.text, "FAILS ONLY WHILE A FILE IS HELD");
+        CHECK(a.code == 1 && count(found, "TestDial/::1\n") == 1 && count(found, "TestDial/a:b\n") == 1 && count(found, "a rename did not happen") == 2 && count(found, "expected   %TEMP%\\TestDialab") == 1);
     }
     if (have(L"python", L"--version")) {
         fs::path p = work / L"unittest";
@@ -281,6 +289,14 @@ static void languages() {
               "def test_clean(tmp_path):\n    p = tmp_path / 'old.db'\n    p.write_text('x')\n    time.sleep(0.02)\n    os.unlink(p)\n\n\ndef test_nothing():\n    pass\n");
         checkLanguage(p, L"python -m pytest -rA", "tests/test_store.py::test_save\n", "tests/test_store.py::test_clean\n", "test_nothing", "store.py:9");
         checkLanguage(p, L"python -m pytest -v", "tests/test_store.py::test_save\n", "tests/test_store.py::test_clean\n", "test_nothing", "store.py:9");
+        // the same with a parameter that has "::" in it, and with a letter outside of ASCII
+        fs::path q = work / L"pytest names";
+        write(q / "store.py", "import os\nimport time\n\n\ndef save(path):\n    with open(path + '.tmp', 'w') as f:\n        f.write('x')\n    time.sleep(0.02)\n    try:\n        os.replace(path + '.tmp', path)\n    except OSError:\n        pass\n");
+        write(q / "conftest.py", "");
+        write(q / "tests" / "test_names.py", "import pytest\n\nimport store\n\n\n@pytest.mark.parametrize('address', ['::1'])\ndef test_save(tmp_path, address):\n    store.save(str(tmp_path / 'data.db'))\n    assert (tmp_path / 'data.db').exists(), 'not saved'\n\n\ndef test_l\xc3\xb6sen(tmp_path):\n    store.save(str(tmp_path / 'data.db'))\n    assert (tmp_path / 'data.db').exists(), 'not saved'\n");
+        Answer a = call(L"run --holder strict --dir \"" + q.wstring() + L"\" ", L"python -m pytest -rA");
+        const std::string found = section(a.text, "FAILS ONLY WHILE A FILE IS HELD");
+        CHECK(a.code == 1 && count(found, "::test_save[::1]\n") == 1 && count(found, "::test_l\xc3\xb6sen\n") == 1 && count(found, "a rename did not happen") == 2);
     }
     if (have(L"node", L"--version")) {
         fs::path p = work / L"node";
