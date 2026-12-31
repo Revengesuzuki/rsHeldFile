@@ -38,12 +38,20 @@ $calls = @(
     @('run', '--', 'no-such-program'), @('run', '--dir', 'nowhere', '--', $sample), @('frobnicate'), @('--help'), @('--version'),
     @('use', '--watch', $app, '--', $sample, 'by-hand', $app), @('use', '--holder', 'shared', '--watch', $app, '--', 'sample', 'by-hand', $app), @('use', '--watch', $project, '--', 'sample quiet && echo done'),
     @('use', '--watch', $home2, '--', $sample, 'quiet'), @('use', '--watch', 'C:\', '--', $sample, 'quiet'), @('use', '--watch', $app, '--', 'no-such-program'), @('use', '--watch', $app))
-$codes = foreach ($c in $calls) { & $tool @c *> "$tools\out.txt"; "$LASTEXITCODE  $($c -join ' ')".Replace($root, '...') }
+# "use" leaves the files of the program in its temp folder and says where. Only what is in a folder that it named is expected.
+$named = @()
+$codes = foreach ($c in $calls) {
+    & $tool @c *> "$tools\out.txt"; "$LASTEXITCODE  $($c -join ' ')".Replace($root, '...')
+    foreach ($line in Get-Content "$tools\out.txt") { if ($line -match 'You can delete them later: (.+)$') { $named += $Matches[1].Substring($root.Length) } }
+}
 Pop-Location
 foreach ($n in $old.Keys) { [Environment]::SetEnvironmentVariable($n, $old[$n]) }
 $codes
 $after = Snapshot
-$diff = Compare-Object $before $after
+$all = @(Compare-Object $before $after)
+$expected = @($all | Where-Object { $path = $_.InputObject.Split('|')[0]; $_.SideIndicator -eq '=>' -and ($named | Where-Object { $path -in $_, "$_\1", "$_\1\mine.part", "$_\1\mine.done" }) })
+$diff = @($all | Where-Object { $_ -notin $expected })
+"LEFT BY use, WHICH NAMED $($named.Count) FOLDERS: $($expected.Count) entries"; $expected | ForEach-Object { "  $($_.InputObject.Split('|')[0])" }
 "DIFFERENCES: $(@($diff).Count) of $($before.Count) entries"; $diff | ForEach-Object { "  $($_.SideIndicator) $($_.InputObject)" }
 "LEFT RUNNING: $(@(Get-Process rsheldfile, sample -ErrorAction SilentlyContinue).Count)"
 $stuck = 0; $free = 0
