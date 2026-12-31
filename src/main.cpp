@@ -436,7 +436,7 @@ int Session::use() {
     u.files = stoppedFiles(calls, holder.events, [&](const string& path, const StoppedCall& c) {
         const ULONGLONG at = writeTime(wide(path));
         return at && at != c.written ? now - ((long long)clock - (long long)at) / 10000 : -1;
-    });
+    }, holder.lostEvents > 0);
     for (const StoppedFile& file : u.files) u.times.push_back(timeOfDay(now - file.ms));
     u.held = (int)holder.files.size();
     u.missed = holder.missed;

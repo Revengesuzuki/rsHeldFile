@@ -450,14 +450,14 @@ string xmlText(string_view s) {
     return out;
 }
 
+// The value of an attribute. The text of another one, such as a test's title, may have " name=" in it.
 string xmlAttribute(string_view tag, string_view name) {
-    for (size_t at = 0; (at = tag.find(name, at)) != string_view::npos; at++) {
-        size_t eq = at + name.size();
-        if (at == 0 || !contains(" \t\r\n", tag.substr(at - 1, 1)) || eq + 1 >= tag.size() || tag[eq] != '=') continue;
-        char quote = tag[eq + 1];
-        size_t end = tag.find(quote, eq + 2);
+    const char* blank = " \t\r\n";
+    for (size_t at = tag.find_first_of(blank); at != string_view::npos && (at = tag.find_first_not_of(blank, at)) != string_view::npos;) {
+        const size_t eq = tag.find('=', at), quote = eq == string_view::npos ? eq : tag.find_first_of("\"'", eq), end = quote == string_view::npos ? quote : tag.find(tag[quote], quote + 1);
         if (end == string_view::npos) return {};
-        return xmlText(tag.substr(eq + 2, end - eq - 2));
+        if (trim(tag.substr(at, eq - at)) == name) return xmlText(tag.substr(quote + 1, end - quote - 1));
+        at = end + 1;
     }
     return {};
 }

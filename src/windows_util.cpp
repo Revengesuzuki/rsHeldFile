@@ -25,6 +25,7 @@ std::string systemText(DWORD error) {
 std::wstring fullPath(const std::wstring& p) {
     std::vector<wchar_t> buf(32768);
     DWORD n = GetFullPathNameW(p.c_str(), (DWORD)buf.size(), buf.data(), nullptr);
+    if (n >= buf.size()) return p;   // longer than Windows allows, so no call will find it
     std::wstring full(buf.data(), n);
     n = GetLongPathNameW(full.c_str(), buf.data(), (DWORD)buf.size());
     if (n && n < buf.size()) full.assign(buf.data(), n);

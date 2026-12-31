@@ -33,6 +33,7 @@ public:
         for (size_t i = 0; i < events.size(); i++) {
             const Event& e = events[i];
             from[e.path].push_back(i);
+            if (e.folder && e.kind != FileEvent::Added) gone.push_back(i);
             if (e.kind != FileEvent::Renamed) continue;
             onto[e.to].push_back(i);
             if (e.folder) folders.push_back(i);
@@ -57,6 +58,8 @@ public:
     const Event* first(const string& path, FileEvent::Kind kind, Moment call) const { return pick(find(from, path), call, [&](const Event& e) { return e.kind == kind; }); }
     const Event* taken(const string& path, Moment call) const { return pick(find(onto, path), call, [](const Event&) { return true; }); }
     const Event* folderOfIt(const string& path, Moment call) const { return pick(&folders, call, [&](const Event& e) { return path.starts_with(e.path + '\\'); }); }
+    // a folder around it that is not there any more
+    const Event* leftWith(const string& path, Moment call) const { return pick(&gone, call, [&](const Event& e) { return path.starts_with(e.path + '\\'); }); }
     // a file of the same kind in the same folder, under another name
     const Event* another(const string& path, Moment call) const { return pick(find(kinds, folderOf(path) + '\\' + nameShape(baseName(path))), call, [&](const Event& e) { return e.path != path; }); }
 
@@ -76,12 +79,12 @@ private:
 
     std::vector<Event> events;   // in the order of time
     Index from, onto, kinds;
-    std::vector<size_t> folders;
+    std::vector<size_t> folders, gone;
 };
 
 }   // namespace
 
-std::vector<StoppedFile> stoppedFiles(const std::vector<StoppedCall>& calls, const std::vector<FileEvent>& events, const std::function<long long(const string&, const StoppedCall&)>& changed) {
+std::vector<StoppedFile> stoppedFiles(const std::vector<StoppedCall>& calls, const std::vector<FileEvent>& events, const std::function<long long(const string&, const StoppedCall&)>& changed, bool lost) {
     const Later later(events);
     std::vector<StoppedFile> out;
     std::map<std::pair<string, int>, size_t> seen;   // a program that tries again stops at the same file many times
@@ -121,6 +124,10 @@ std::vector<StoppedFile> stoppedFiles(const std::vector<StoppedCall>& calls, con
             break;
         }
         if (done && done->ms < c.until) continue;   // it went through while the file was held, so nothing was stopped
+        if (f.outcome == StoppedFile::Never) {
+            then(later.leftWith(path, call), "its folder was moved or deleted", false);
+            if (lost) f.outcome = StoppedFile::Unclear;
+        }
         auto [it, fresh] = seen.try_emplace({path, c.kind}, out.size());
         if (fresh) {
             out.push_back(f);
