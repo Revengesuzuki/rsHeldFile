@@ -367,9 +367,10 @@ private:
                 receiveWaiting();
                 struct stat s{};
                 if (e->d_name[0] == '.' || stat((fds + e->d_name).c_str(), &s) || !S_ISREG(s.st_mode) || (folder && s.st_nlink == 0)) continue;
-                auto same = [&](const struct stat& x) { return s.st_ino == x.st_ino && s.st_dev == x.st_dev; };
-                if (!folder && same(what)) found(removes ? OpenedFile::Delete : OpenedFile::Rename, locked(proc, e->d_name) ? OpenedFile::Locked : OpenedFile::Open, shown);
-                else if (replaces && same(onto)) found(OpenedFile::Replace, locked(proc, e->d_name) ? OpenedFile::Locked : OpenedFile::Open, shownTo);
+                // Windows only minds the name that a file was opened with, not another one of the same file.
+                auto same = [&](const struct stat& x, const string& name) { return s.st_ino == x.st_ino && s.st_dev == x.st_dev && (s.st_nlink == 1 || linkTo(fds + e->d_name) == inFull(name)); };
+                if (!folder && same(what, path)) found(removes ? OpenedFile::Delete : OpenedFile::Rename, locked(proc, e->d_name) ? OpenedFile::Locked : OpenedFile::Open, shown);
+                else if (replaces && same(onto, to)) found(OpenedFile::Replace, locked(proc, e->d_name) ? OpenedFile::Locked : OpenedFile::Open, shownTo);
                 else if (const string open = folder ? linkTo(fds + e->d_name) : string(); folder && open.starts_with(inside)) found(OpenedFile::Folder, OpenedFile::Open, open);
             }
             closedir(d);
@@ -405,6 +406,13 @@ private:
             return p.substr(0, p.rfind('/') + 1);
         };
         return !stat(folder(a).c_str(), &x) && !stat(folder(b).c_str(), &y) && x.st_dev == y.st_dev;
+    }
+
+    // The folder without links in it, and the name as it is: the file itself may be a link.
+    static string inFull(const string& path) {
+        char real[PATH_MAX];
+        const size_t cut = path.rfind('/');
+        return realpath(path.substr(0, cut + 1).c_str(), real) ? (strcmp(real, "/") ? string(real) : string()) + path.substr(cut) : string();
     }
 
     static bool emptyFolder(const string& path) {
