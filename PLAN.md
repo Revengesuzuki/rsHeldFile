@@ -946,9 +946,21 @@ On Windows Server 2025 the tests also run a program that leaves the job and neve
 
 This review is not clean either, so the count of clean reviews starts again at zero.
 
+## Third review from start to end, 31 December 2026
+
+First the action. Up to 0.6.8 it started CMake in the folder of the project that uses it, and files there could influence the build. A test with CMake for Windows under Wine and a harmless file showed it. Now the build starts in an empty folder. 0.6.10 came out with this and with the fixes of the first two reviews, without waiting for the rest of this one. `ci.yml` checks the folder when started by hand.
+
+Then everything in `src` was read again, line by line, this time looking for what happens when Windows refuses something. Four faults came out of it. A folder that cannot be read ended the search for source files and JUnit XML files, a rename that changes only the case lost the hold, a temp folder with too long a path led to the root of the drive, and `C:.` in `PATH` passed for a folder. The first three were seen to fail in a test before the fix. The fourth was found by reading, and its test was only run after the fix.
+
+`compare`, `explainAlone` and the report got 30,000 sets of made-up runs with the sanitizers on: random names, paths, orders of events, output of all runners mixed line by line, and random source files. Nothing came up, and no set took longer than 0.1 seconds.
+
+Not tried, as before: a drive other than NTFS on Windows, a network drive, a runner without CMake on Windows, and running out of memory.
+
+This review found faults, so the count of clean reviews stays at zero.
+
 ## Next
 
-0. 0.6.9 will not be released. Its changes come out with the next release. The action example in README.md points to v0.6.8 until then, with a line of `options` that later versions do not need. Take that line out with the next release.
+0. 0.6.9 was never released by itself. Its changes came out with 0.6.10.
 1. No new features. Finish the measurement with Go, Rust, Vitest and pytest.
 2. Review everything from start to end: source, action, workflows and the commands in the README, with broken, empty, very large and hostile input. The tool must not crash, and must not delete or change files of the user.
 3. The final version is due on 7 January 2027 (moved forward from 23 January on 31 December). It needs two reviews in a row without a finding, green tests on `main`, a package tried on a clean machine, and the action tried in another public repository.
