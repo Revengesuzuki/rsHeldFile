@@ -96,6 +96,12 @@ bool goPackage(string_view line, string& pkg) {
     return !pkg.empty();
 }
 
+void addUtf8(string& out, unsigned c) {
+    const int more = c < 0x80 ? 0 : c < 0x800 ? 1 : c < 0x10000 ? 2 : 3;
+    out += (char)(more == 0 ? c : (more == 1 ? 0xC0 : more == 2 ? 0xE0 : 0xF0) | c >> 6 * more);
+    for (int i = more; i-- > 0;) out += (char)(0x80 | (c >> 6 * i & 63));
+}
+
 string jsonField(string_view line, string_view key) {
     string mark = "\"" + string(key) + "\":\"";
     size_t at = line.find(mark);
@@ -110,9 +116,7 @@ string jsonField(string_view line, string_view key) {
         case 'r': out += '\r'; break;
         case 'u': {
             unsigned c = i + 4 < line.size() ? (unsigned)strtoul(string(line.substr(i + 1, 4)).c_str(), nullptr, 16) : 0;
-            if (c < 0x80) out += (char)c;
-            else if (c < 0x800) { out += (char)(0xC0 | c >> 6); out += (char)(0x80 | (c & 63)); }
-            else { out += (char)(0xE0 | c >> 12); out += (char)(0x80 | (c >> 6 & 63)); out += (char)(0x80 | (c & 63)); }
+            addUtf8(out, c);
             i += 4;
             break;
         }
@@ -416,7 +420,7 @@ Results readUnittest(string_view output) {
 namespace {
 
 string xmlText(string_view s) {
-    static const std::pair<string_view, char> names[] = {{"lt;", '<'}, {"gt;", '>'}, {"amp;", '&'}, {"quot;", '"'}, {"apos;", '\''}, {"#10;", '\n'}, {"#xA;", '\n'}, {"#13;", '\r'}, {"#9;", '\t'}, {"#39;", '\''}};
+    static const std::pair<string_view, char> names[] = {{"lt;", '<'}, {"gt;", '>'}, {"amp;", '&'}, {"quot;", '"'}, {"apos;", '\''}};
     string out;
     for (size_t i = 0; i < s.size(); i++) {
         if (s[i] == '&') {
@@ -429,6 +433,17 @@ string xmlText(string_view s) {
                     break;
                 }
             if (found) continue;
+            // "&#xA;" and "&#34;", a character by its number
+            const string_view number = s.substr(i + 1, 10);
+            const size_t end = number.find(';');
+            const bool hex = number.starts_with("#x");
+            const string_view digits = end == string_view::npos || !number.starts_with("#") ? string_view() : number.substr(hex ? 2 : 1, end - (hex ? 2 : 1));
+            if (!digits.empty() && digits.find_first_not_of(hex ? "0123456789abcdefABCDEF" : "0123456789") == string_view::npos)
+                if (const unsigned long c = strtoul(string(digits).c_str(), nullptr, hex ? 16 : 10); c > 0 && c < 0x110000) {
+                    addUtf8(out, (unsigned)c);
+                    i += end + 1;
+                    continue;
+                }
         }
         out += s[i];
     }

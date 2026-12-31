@@ -445,18 +445,20 @@ int Verdict::exitCode() const {
 }
 
 // A folder was not renamed because of a file in it. If the output shows a failed delete, the program could not even
-// remove the old folder with that name, and that is the reason.
-static bool keepsOldFolder(Change& c, const string& folder, const string& detail, Sources& sources, const string& test) {
-    if (!normalPath(c.clue).starts_with(normalPath(folder) + '\\') || sources.testDeletes(test)) return false;
+// remove the old folder with that name, and that is the reason. If the test deletes something itself, it may have been that.
+enum class OldFolder { No, Program, Unclear };
+static OldFolder keepsOldFolder(Change& c, const string& folder, const string& detail, Sources& sources, const string& test) {
+    if (!normalPath(c.clue).starts_with(normalPath(folder) + '\\')) return OldFolder::No;
     for (const string& line : splitLines(detail)) {
         const string code = errorCode(line);
         if (code != "145" && code != "32") continue;
+        if (sources.testDeletes(test)) return OldFolder::Unclear;
         c.evidence.operation = "delete", c.evidence.code = code, c.evidence.line = string(trim(line)), c.evidence.heldPath = c.clue;
         c.evidence.origin = Origin::Project;
         c.moved.clear(), c.clue.clear(), c.hint.clear();
-        return true;
+        return OldFolder::Program;
     }
-    return false;
+    return OldFolder::No;
 }
 
 Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sources& sources) {
@@ -692,9 +694,15 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                         c.clue = namedIn(sample->detail, own, sampleRun->roots);
                         if (c.clue.empty()) c.clue = namedIn(sample->detail, sampleRun->heldPaths, sampleRun->roots);
                     } else if (sure) {
-                        tied.insert(files.begin(), files.end());
+                        OldFolder old = OldFolder::No;
                         for (const string& f : files)
-                            if (keepsOldFolder(c, f, sample->detail, sources, shortName(name))) break;
+                            if (old = keepsOldFolder(c, f, sample->detail, sources, shortName(sample->own.empty() ? name : sample->own)); old != OldFolder::No) break;
+                        if (old == OldFolder::Unclear) {
+                            c.moved.clear();
+                            v.unclear.push_back(c);
+                            continue;
+                        }
+                        tied.insert(files.begin(), files.end());
                         (c.shape.empty() ? v.findings : loose).push_back(c);
                         continue;
                     }
@@ -951,12 +959,14 @@ bool explainAlone(Change& c, const Run& usual, const Run& plain, const Run& held
     if (testRenames && !blocked.empty()) return false;
     for (const BlockedRename& b : blocked) {
         if (!b.sure && renamed.contains(b.kind)) continue;   // it may be one that keeps its name in the plain run too
-        c.evidence = {};
-        c.hint = bestHint(after->detail);
-        c.moved = movedText(b);
-        c.clue = b.blocker;
-        c.alone = true;
-        keepsOldFolder(c, b.path, after->detail, sources, shortName(own));
+        Change now = c;
+        now.evidence = {};
+        now.hint = bestHint(after->detail);
+        now.moved = movedText(b);
+        now.clue = b.blocker;
+        now.alone = true;
+        if (keepsOldFolder(now, b.path, after->detail, sources, shortName(own)) == OldFolder::Unclear) return false;
+        c = now;
         return true;
     }
     if (!blocked.empty() || held.record.allowDelete || !(sources.nodeTestLeavesDeletes(title) || leavesDeletes(c.test, sources))) return false;

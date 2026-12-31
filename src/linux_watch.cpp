@@ -1,4 +1,4 @@
-// The kernel can tell a program about chosen system calls of another one (seccomp, "user notification", Linux 5.5).
+// The kernel can tell a program about chosen system calls of another one (seccomp, "user notification", Linux 5.19).
 // That needs no rights, works for programs without a C library such as those of Go, and is inherited by all that the
 // command starts. The call waits for an answer, and the answer here is always "go on".
 //
@@ -22,6 +22,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <climits>
 #include <cstddef>
@@ -31,6 +32,14 @@
 #include <sstream>
 
 #include "text.hpp"
+
+// Newer than the headers of some systems
+#ifndef SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV
+#define SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV (1UL << 5)
+#endif
+#ifndef SECCOMP_IOCTL_NOTIF_SET_FLAGS
+#define SECCOMP_IOCTL_NOTIF_SET_FLAGS SECCOMP_IOW(4, __u64)
+#endif
 
 using std::string;
 
@@ -53,7 +62,7 @@ int listenToMyself() {
     };   // x32 programs have numbers above these, and pass
     for (unsigned nr : {
 #ifdef SYS_unlink
-             (unsigned)SYS_unlink, (unsigned)SYS_rename,
+             (unsigned)SYS_unlink, (unsigned)SYS_rename, (unsigned)SYS_rmdir,
 #endif
 #ifdef SYS_renameat
              (unsigned)SYS_renameat,
@@ -66,7 +75,8 @@ int listenToMyself() {
     sock_fprog p{(unsigned short)f.size(), f.data()};
     // The kernel wants this of programs without rights. With it, sudo does not work in the command.
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) return -1;
-    return (int)syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_NEW_LISTENER, &p);
+    // Without the second flag (Linux 5.19) a signal could end a call that waits for the answer, which then fails with EINTR.
+    return (int)syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_NEW_LISTENER | SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV, &p);
 }
 
 bool sendHandle(int socket, int fd) {
@@ -118,6 +128,7 @@ public:
         std::vector<long long> in(std::max<size_t>(sizes.seccomp_notif, sizeof(seccomp_notif)) / 8 + 1), answer(std::max<size_t>(sizes.seccomp_notif_resp, sizeof(seccomp_notif_resp)) / 8 + 1);
         auto* n = (seccomp_notif*)in.data();
         auto* a = (seccomp_notif_resp*)answer.data();
+        ioctl(listener, SECCOMP_IOCTL_NOTIF_SET_FLAGS, 1ULL);   // Linux 6.6: hand over to this process at once
         sigset_t none;
         sigemptyset(&none);
         for (;;) {
@@ -204,51 +215,103 @@ private:
     void look(const seccomp_notif& n) {
         const int nr = n.data.nr, pid = (int)n.pid;
         const auto* arg = n.data.args;
-        bool at = true, removes = nr == SYS_unlinkat;
+        bool at = true, removes = nr == SYS_unlinkat, removesFolder = nr == SYS_unlinkat && (arg[2] & AT_REMOVEDIR);
 #ifdef SYS_unlink
-        if (nr == SYS_unlink || nr == SYS_rename) at = false, removes = nr == SYS_unlink;
+        if (nr == SYS_unlink || nr == SYS_rename || nr == SYS_rmdir) at = false, removes = nr != SYS_rename, removesFolder = nr == SYS_rmdir;
 #endif
         calls++;
         tell("calls", std::to_string(calls));
-        if (removes && at && (arg[2] & AT_REMOVEDIR)) return;
         string shown, shownTo;
-        const string path = from(pid, at ? (int)arg[0] : AT_FDCWD, textAt(pid, arg[at ? 1 : 0]), shown);
+        const string name = textAt(pid, arg[at ? 1 : 0]);
+        if (name.empty()) return;   // the call will fail
+        const string path = from(pid, at ? (int)arg[0] : AT_FDCWD, name, shown);
         struct stat what{}, onto{};
         if (lstat(path.c_str(), &what)) return;   // the call will fail
         const bool folder = S_ISDIR(what.st_mode);
-        if (folder && removes) return;   // Go tries this first with every folder, and the call will fail
+        // Go tries to delete each folder as a file first. That and the next one will fail.
+        if (removes && (folder != removesFolder || (folder && !emptyFolder(path)))) return;
         if (!folder && !S_ISREG(what.st_mode)) return;
         bool replaces = false;
+        string to;
         if (!removes) {
-            const string to = from(pid, at ? (int)arg[2] : AT_FDCWD, textAt(pid, arg[at ? 3 : 1]), shownTo);
-            replaces = !lstat(to.c_str(), &onto) && S_ISREG(onto.st_mode) && (onto.st_ino != what.st_ino || onto.st_dev != what.st_dev);
+            const string target = textAt(pid, arg[at ? 3 : 1]);
+            to = from(pid, at ? (int)arg[2] : AT_FDCWD, target, shownTo);
+            if (target.empty() || !sameDrive(path, to)) return;   // the call will fail. Then most programs copy the file and delete it
+            if (!lstat(to.c_str(), &onto)) {
+                if (nr == SYS_renameat2 && (arg[4] & 1)) return;                            // RENAME_NOREPLACE
+                if (onto.st_ino == what.st_ino && onto.st_dev == what.st_dev) return;       // two names of one file: nothing happens
+                if (folder != S_ISDIR(onto.st_mode) || (folder && !emptyFolder(to))) return;   // the call will fail
+                replaces = S_ISREG(onto.st_mode);
+            }
         }
         char real[PATH_MAX];   // /proc shows open files by their real path
         const string inside = folder && realpath(path.c_str(), real) ? string(real) + "/" : string();
         std::vector<int> all;
         tree(getpid(), all);
         for (int p : all) {
-            const string fds = "/proc/" + std::to_string(p) + "/fd/";
+            const string proc = "/proc/" + std::to_string(p), fds = proc + "/fd/";
+            std::map<string, bool> once;
+            auto found = [&](OpenedFile::Call call, OpenedFile::Use use, const string& file) {
+                if (leaveOut(file) || !once.try_emplace(file, true).second) return;
+                const Process opener = process(p), caller = process(pid);
+                const bool own = sameProcess(p, pid);
+                tell("file", std::to_string(call), file, call == OpenedFile::Replace ? string() : shownTo, opener.program, opener.kind, caller.program, caller.kind + (own ? "*" : ""), std::to_string(use));
+            };
+            struct stat now{};
+            if (folder && !stat((proc + "/cwd").c_str(), &now)) {
+                if (now.st_ino == what.st_ino && now.st_dev == what.st_dev) found(removes ? OpenedFile::Delete : OpenedFile::Rename, OpenedFile::Current, shown);
+                else if (const string current = linkTo(proc + "/cwd"); !removes && current.starts_with(inside)) found(OpenedFile::Folder, OpenedFile::Current, current);
+            }
+            if (folder && removes) continue;
             DIR* d = opendir(fds.c_str());
             if (!d) continue;
-            std::map<string, bool> once;
             while (dirent* e = readdir(d)) {
                 struct stat s{};
-                if (e->d_name[0] == '.' || stat((fds + e->d_name).c_str(), &s) || !S_ISREG(s.st_mode)) continue;
+                if (e->d_name[0] == '.' || stat((fds + e->d_name).c_str(), &s) || !S_ISREG(s.st_mode) || (folder && s.st_nlink == 0)) continue;
                 auto same = [&](const struct stat& x) { return s.st_ino == x.st_ino && s.st_dev == x.st_dev; };
-                OpenedFile f{OpenedFile::Delete, shown, shownTo, {}, {}, {}, {}, false};
-                if (!folder && same(what)) f.call = removes ? OpenedFile::Delete : OpenedFile::Rename;
-                else if (replaces && same(onto)) f.call = OpenedFile::Replace, f.path = shownTo, f.target.clear();
-                else if (const string open = folder ? linkTo(fds + e->d_name) : string(); folder && open.starts_with(inside)) f.call = OpenedFile::Folder, f.path = open;
-                else continue;
-                if (leaveOut(f.path) || !once.try_emplace(f.path, true).second) continue;
-                const Process &opener = process(p), &caller = process(pid);
-                f.own = sameProcess(p, pid);
-                f.opener = opener.program, f.openerKind = opener.kind, f.caller = caller.program, f.callerKind = caller.kind;
-                tell("file", std::to_string(f.call), f.path, f.target, f.opener, f.openerKind, f.caller, f.callerKind + (f.own ? "*" : ""));
+                if (!folder && same(what)) found(removes ? OpenedFile::Delete : OpenedFile::Rename, OpenedFile::Open, shown);
+                else if (replaces && same(onto)) found(OpenedFile::Replace, OpenedFile::Open, shownTo);
+                else if (const string open = folder ? linkTo(fds + e->d_name) : string(); folder && open.starts_with(inside)) found(OpenedFile::Folder, OpenedFile::Open, open);
             }
             closedir(d);
+            // Programs, libraries and views of a file. Windows only minds if they are deleted or replaced.
+            if (folder || (!removes && !replaces)) continue;
+            if (const int use = mapped(proc, removes ? what : onto, removes ? path : to); use >= 0) found(removes ? OpenedFile::Delete : OpenedFile::Replace, (OpenedFile::Use)use, removes ? shown : shownTo);
         }
+    }
+
+    // How is this file in the memory of a process? -1 if it is not. The numbers of drives are not the same there on every file system.
+    static int mapped(const string& proc, const struct stat& file, const string& path) {
+        const string all = readFile(proc + "/maps", 64 << 20), number = " " + std::to_string(file.st_ino) + " ", name = baseName(path);
+        int use = -1;
+        for (size_t at = 0; (at = all.find(number, at)) != string::npos; at++) {   // "7f00-7f10 r-xp 00000000 08:01 1234   /tmp/a.so"
+            const size_t start = all.rfind('\n', at) + 1, end = std::min(all.find('\n', at), all.size());
+            const string line = all.substr(start, end - start);
+            if (!contains(line, "/" + name)) continue;
+            const size_t rights = line.find(' ') + 1;
+            if (line.compare(rights + 2, 1, "x") == 0) return OpenedFile::Runs;
+            use = OpenedFile::Mapped;
+        }
+        return use;
+    }
+
+    // Are the folders of the two on the same file system? The files themselves may say otherwise in a container.
+    static bool sameDrive(const string& a, const string& b) {
+        struct stat x{}, y{};
+        auto folder = [](string p) {
+            while (p.size() > 1 && p.back() == '/') p.pop_back();
+            return p.substr(0, p.rfind('/') + 1);
+        };
+        return !stat(folder(a).c_str(), &x) && !stat(folder(b).c_str(), &y) && x.st_dev == y.st_dev;
+    }
+
+    static bool emptyFolder(const string& path) {
+        DIR* d = opendir(path.c_str());
+        if (!d) return false;
+        bool empty = true;
+        while (dirent* e = readdir(d)) empty = empty && (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."));
+        closedir(d);
+        return empty;
     }
 
     static bool sameProcess(int process, int thread) { return process == thread || !access(("/proc/" + std::to_string(process) + "/task/" + std::to_string(thread)).c_str(), F_OK); }
@@ -283,8 +346,12 @@ string watchCommand(const std::vector<string>& command, Watched& result) {
     if (helper < 0) return "cannot start a process: " + string(strerror(errno));
     if (helper == 0) {
         prctl(PR_SET_CHILD_SUBREAPER, 1);   // so that whatever the command leaves behind stays below us
+        sigset_t every, before;   // Ctrl+C must not end this process between the next two steps
+        sigfillset(&every);
+        sigprocmask(SIG_BLOCK, &every, &before);
         const pid_t child = fork();
         if (child == 0) {
+            sigprocmask(SIG_SETMASK, &before, nullptr);
             const int l = listenToMyself();
             if (l < 0 || !sendHandle(sockets[1], l)) _exit(125);
             close(l);
@@ -303,7 +370,7 @@ string watchCommand(const std::vector<string>& command, Watched& result) {
         sigset_t ended;
         sigemptyset(&ended);
         sigaddset(&ended, SIGCHLD);
-        sigprocmask(SIG_BLOCK, &ended, nullptr);
+        sigprocmask(SIG_SETMASK, &ended, nullptr);
         close(sockets[1]), close(records[0]);
         const int l = child < 0 ? -1 : receiveHandle(sockets[0]);
         // This process may outlive the tool. Nobody should wait for it, or find its folder in use.
@@ -324,19 +391,19 @@ string watchCommand(const std::vector<string>& command, Watched& result) {
         for (size_t to; (to = text.find(string(2, '\0'), from)) != string::npos;) {
             // A field may be empty, so two zero bytes do not always end a record. Count the fields.
             std::vector<string> fields;
-            const size_t need = text.compare(from, 5, "file\0", 5) == 0 ? 8 : 2;
+            const size_t need = text.compare(from, 5, "file\0", 5) == 0 ? 9 : 2;
             size_t at = from;
             for (size_t end; fields.size() < need && (end = text.find('\0', at)) != string::npos; at = end + 1) fields.push_back(text.substr(at, end - at));
             if (fields.size() < need || at >= text.size()) break;
             from = at + 1;
             if (fields[0] == "calls") result.calls = atoi(fields[1].c_str());
             else if (fields[0] == "end") result.exitCode = atoi(fields[1].c_str()), ended = true;
-            else result.files.push_back({(OpenedFile::Call)atoi(fields[1].c_str()), fields[2], fields[3], fields[4], fields[5], fields[6], fields[7], false});
+            else result.files.push_back({(OpenedFile::Call)atoi(fields[1].c_str()), fields[2], fields[3], fields[4], fields[5], fields[6], fields[7], false, (OpenedFile::Use)atoi(fields[8].c_str())});
             if (fields[0] == "file" && fields[7].ends_with("*")) result.files.back().own = true, result.files.back().callerKind.pop_back();
         }
         text.erase(0, from);
     }
     close(records[0]);
-    if (!ended) return "the kernel does not let this program watch another one (it needs Linux 5.5 or later, and no other watcher)";
+    if (!ended) return "the kernel does not let this program watch another one (it needs Linux 5.19 or later, and no other watcher)";
     return {};
 }

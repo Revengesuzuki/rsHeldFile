@@ -8,12 +8,14 @@
 struct OpenedFile {
     enum Call { Delete, Rename, Replace, Folder };   // it, it, another file onto it, a folder that it is in
     Call call;
-    std::string path;       // of the file that is open
+    std::string path;       // of the file or folder that is in use
     std::string target;     // of a rename
     std::string opener;     // the program that has it open
     std::string openerKind; // from programKind()
     std::string caller, callerKind;
     bool own = false;       // the same process
+    enum Use { Open, Mapped, Runs, Current };   // mapped into memory but closed, a program or library, the current folder
+    Use use = Open;
 };
 
 // "go", "rust", "python", "ruby", "node", "java", "c" or, if nobody measured it, "other"
@@ -28,6 +30,9 @@ Judged onWindows(const OpenedFile& f);
 
 // Files that a library treats in another way on Windows, and the caches and temp files of test runners
 bool leaveOut(const std::string& path);
+
+// Go and pytest name the temp folder of a test after the test. Its name, or nothing if there is no such folder.
+std::string testIn(const std::string& path);
 
 struct Watched {
     std::vector<OpenedFile> files;

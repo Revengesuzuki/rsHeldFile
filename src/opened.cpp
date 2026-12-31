@@ -26,6 +26,9 @@ string programKind(const string& program, bool goBuild, bool rustBuild) {
 Judged onWindows(const OpenedFile& f) {
     const bool rust = f.openerKind == "rust", shares = rust || f.openerKind == "node";   // lets others delete and rename
     const bool unknown = f.openerKind == "java" || f.openerKind == "other";              // Java has ways of both kinds
+    if (f.use == OpenedFile::Current) return {OnWindows::Fails, f.call == OpenedFile::Folder ? 5 : 32};
+    if (f.use == OpenedFile::Runs) return f.call == OpenedFile::Delete || f.call == OpenedFile::Replace ? Judged{OnWindows::Fails, 5} : Judged{OnWindows::Works, 0};
+    if (f.use == OpenedFile::Mapped) return f.call == OpenedFile::Delete ? Judged{OnWindows::Unknown, 5} : Judged{OnWindows::Works, 0};   // fails on Server 2022, not on 2025
     switch (f.call) {
     case OpenedFile::Folder: return {OnWindows::Fails, 5};   // however the file was opened
     case OpenedFile::Replace:
@@ -46,6 +49,18 @@ bool leaveOut(const string& path) {
     return runnerFile(std::wstring(p.begin(), p.end()));   // looks for plain letters only
 }
 
+string testIn(const string& path) {
+    string before;
+    for (size_t from = 0, to; from < path.size(); from = to + 1) {
+        to = std::min(path.find('/', from), path.size());
+        const string part = path.substr(from, to - from);
+        const size_t end = part.find_last_not_of("0123456789") + 1;
+        if (end < part.size() && to < path.size() && (before.starts_with("pytest-") ? part.starts_with("test") : part.starts_with("Test") && end > 4 && path.compare(to, 3, "/00") == 0)) return part.substr(0, end);
+        before = part;
+    }
+    return {};
+}
+
 int Watched::code() const {
     if (std::any_of(files.begin(), files.end(), [](const OpenedFile& f) { return onWindows(f).result == OnWindows::Fails; })) return 1;
     return calls == 0 || exitCode != 0 ? 2 : 0;
@@ -53,6 +68,8 @@ int Watched::code() const {
 
 string openedReport(const string& version, const Watched& w) {
     static const char* calls[] = {"deleted", "renamed", "replaced by another file", "in a folder that was renamed"};
+    static const char* uses[] = {"while it was open", "while it was closed but mapped into memory", "while it ran or was loaded", "while it was the current folder of a program"};
+    static const char* by[] = {"open in    ", "mapped in  ", "used by    ", "folder of  "};
     struct Group { const OpenedFile* first; int count = 0; int error = 0; };
     string out = "\nrsheldfile " + version + ", Linux\n" + std::to_string(w.calls) + (w.calls == 1 ? " delete or rename seen\n" : " deletes and renames seen\n");
     auto part = [&](OnWindows result, const string& title, const string& note) {
@@ -63,7 +80,7 @@ string openedReport(const string& version, const Watched& w) {
             if (j.result != result) continue;
             string shape = f.path;
             std::replace(shape.begin(), shape.end(), '/', '\\');
-            auto [it, fresh] = known.try_emplace(std::to_string(f.call) + nameShape(shape) + '|' + f.openerKind, groups.size());
+            auto [it, fresh] = known.try_emplace(std::to_string(f.call) + std::to_string(f.use) + nameShape(shape) + '|' + f.openerKind + '|' + testIn(f.path), groups.size());
             if (fresh) groups.push_back({&f, 0, j.error});
             groups[it->second].count++;
         }
@@ -73,19 +90,20 @@ string openedReport(const string& version, const Watched& w) {
         for (const Group& g : groups) {
             if (!w.showAll && shown == 20) break;
             shown++;
-            out += "\n  " + printableLine(g.first->path) + "\n    " + calls[g.first->call] + " while it was open" + (result == OnWindows::Works ? "" : ", error " + std::to_string(g.error) + " on Windows") + "\n";
+            out += "\n  " + printableLine(g.first->path) + "\n    " + calls[g.first->call] + " " + uses[g.first->use] + (result == OnWindows::Works ? "" : ", error " + std::to_string(g.error) + " on Windows") + "\n";
             if (!g.first->target.empty()) out += "    to         " + printableLine(g.first->target) + "\n";
-            out += "    open in    " + printableLine(g.first->opener) + " (" + g.first->openerKind + ")\n";
+            if (const string test = testIn(g.first->path); !test.empty()) out += "    test       " + printableLine(test) + ", by the name of the folder\n";
+            out += string("    ") + by[g.first->use] + printableLine(g.first->opener) + " (" + g.first->openerKind + ")\n";
             out += "    call by    " + (g.first->own ? string("the same process") : printableLine(g.first->caller) + " (" + g.first->callerKind + ")") + "\n";
             if (g.count > 1) out += "    " + std::to_string(g.count - 1) + " more with a similar name\n";
         }
         if (shown < groups.size()) out += "\n  and " + std::to_string(groups.size() - shown) + " more, shown with --all\n";
     };
-    part(OnWindows::Fails, "WINDOWS WOULD REFUSE THIS, THE FILE IS STILL OPEN", "Close the file first.");
-    part(OnWindows::Unknown, "Still open, and it depends on how the program opens files on Windows", "Not counted.");
+    part(OnWindows::Fails, "WINDOWS WOULD REFUSE THIS, IT IS STILL IN USE", "Close the file first, or leave the folder.");
+    part(OnWindows::Unknown, "Still in use, and it depends on how the program opens files on Windows or on the version of Windows", "Not counted.");
     out += "\n";
     if (w.exitCode) out += "The command itself failed with exit code " + std::to_string(w.exitCode) + ", so there may be more.\n";
     if (w.calls == 0) out += "NOT TESTED: the command deleted and renamed nothing.\n";
-    else if (w.code() == 0) out += "No open file was deleted or renamed in a way that Windows refuses.\n";
+    else if (w.code() == 0) out += "Nothing in use was deleted or renamed in a way that Windows refuses.\n";
     return out;
 }
