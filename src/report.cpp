@@ -329,5 +329,6 @@ string useReport(const Setup& s, const Use& u) {
     }
     if (never || unclear) out += "This does not say which program made the call. Close others that use these folders before you try again.\n";
     if (u.running) out += "The program is still running. Its temp folder stays, and you can delete it later: " + s.workFolder + "\n";
+    else if (u.left) out += "The program left files in its temp folder. They stay, because a program that it started may still need them. You can delete them later: " + s.workFolder + "\n";
     return printable(out);
 }

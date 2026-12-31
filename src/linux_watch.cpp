@@ -116,6 +116,17 @@ string readFile(const string& path, size_t limit) {
     return out;
 }
 
+// Handles that the caller of the tool left open for us, such as a pipe whose end somebody waits for
+void closeOthers(int a, int b) {
+    std::vector<int> all;
+    if (DIR* d = opendir("/proc/self/fd")) {
+        while (dirent* e = readdir(d)) all.push_back(atoi(e->d_name));
+        closedir(d);
+    }
+    for (int fd : all)
+        if (fd > 2 && fd != a && fd != b) close(fd);
+}
+
 string linkTo(const string& path) {
     char b[PATH_MAX];
     const ssize_t n = readlink(path.c_str(), b, sizeof b);
@@ -495,6 +506,7 @@ string watchCommand(const std::vector<string>& command, Watched& result) {
         // This process may outlive the tool. Nobody should wait for it, or find its folder in use.
         const int null = open("/dev/null", O_RDWR | O_CLOEXEC);
         for (int fd : {0, 1, 2}) dup2(null, fd);
+        closeOthers(l, records[1]);
         (void)!chdir("/");
         if (l >= 0) Helper(l, records[1], child).run();
         _exit(0);

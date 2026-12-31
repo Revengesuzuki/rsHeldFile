@@ -24,6 +24,7 @@ struct Use {
     double seconds = 0;
     std::string why;                 // the errors behind "unheard"
     bool running = false;            // the program still runs
+    bool left = false;               // it has ended, and its temp folder is not empty
     std::vector<int> skipped;        // files left out, for each name in Setup::skip
     std::vector<StoppedFile> files;
     std::vector<std::string> times;  // of day, for each file
