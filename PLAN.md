@@ -1271,3 +1271,9 @@ A loop with fixed waits has the same limit in each run. One with random waits ha
 Wine had shown a sharp limit for fixed waits. Windows has none, probably because its `Sleep` may take up to 16 ms longer than asked. Only a loop that looks at the clock has one. Tests that run at the same time moved the ends by one step at most.
 
 What follows for `limit`: it gives both ends for every test, never one number. A search that halves the range can be led astray by one lucky run between the two ends, so each end needs several runs before it is told. The feature stays, because "always worked up to 220 ms" is the answer that somebody with such a loop needs. Not tried: a real project, and a machine under load.
+
+**The code, 31 December 2026**, on the branch `next-3`. After two plain runs the tests run with files held for 200 ms, which `--hold` changes, and for 3,200 ms. Then the search halves the steps between the longest time that worked and the shortest that failed, and the same at the upper end. All tests share one ladder of times, each a fifth longer than the one before. The first version gave every test times of its own and needed all 40 runs for six programs with different limits, the ladder needs at most 34. Each end is told after three runs. If the runs do not suffice, the report says that the numbers are not sure. That always happens if chance decides over a wide range.
+
+`compare()` says which file it was and whether the cleanup of the test failed. The exit code is 1 if a test gives up before the time given with `--hold`.
+
+In 300 simulated rounds no end was wrong. Under Wine three small programs with fixed waits got the limits that they have, in 23 runs. Not tried yet: a real project, tests that run at the same time, a machine under load. Files that are let through are counted and make a limit look longer. If the first real projects show that the numbers do not help, another feature is chosen, as said above.

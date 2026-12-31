@@ -2,6 +2,12 @@
 
 Dates are the release dates. The versions before 2.0.0 run on 64-bit Windows only.
 
+## 3.0.0 (not released yet)
+
+### Added
+
+- `rsheldfile limit -- <test command>` finds for each test how long a file may be held before the test fails. It gives both ends, the longest time that always worked and the time from which it always failed, because between them chance decides.
+
 ## 2.0.0 (not released yet)
 
 ### Added
