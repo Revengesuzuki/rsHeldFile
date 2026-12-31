@@ -241,7 +241,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (mode == L"noisy") {   // sample noisy <folder>: makes one file after the other for 25 seconds
         int i = 0;
-        for (const ULONGLONG end = GetTickCount64() + 25000; GetTickCount64() < end; Sleep(5))
+        for (const ULONGLONG end = GetTickCount64() + 25000; GetTickCount64() < end; pause(5))
             CloseHandle(CreateFileW((argv[2] + wstring(L"\\noise") + std::to_wstring(i++)).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr));
         return 0;
     }
