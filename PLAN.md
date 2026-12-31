@@ -1120,14 +1120,25 @@ All of `src`, `unit.cpp`, `matrix.cpp`, `sample.cpp`, `windows_tests.cpp`, the R
 
 The Windows tests now have such names with the real Go and pytest. A Go or Python in `C:\Program Files` was not tried there, only its output in the unit tests. A path on a network drive (`\\server\my share`) is still cut at the blank. 60,000 rounds of random names and output, under the address and undefined behaviour sanitizers, found nothing more. The measurements above were not computed again.
 
+## Twelfth review from start to end, 31 December 2026
+
+All of `src`, `windows_tests.cpp`, the README, `ci.yml` and `action.yml` were read line by line. Of `unit.cpp` only the parts that belong to the faults were read, and `matrix.cpp` and `sample.cpp` were not. Four faults, so this is no clean round. Each was shown by a test that failed before the change:
+
+- The eleventh review left out one half of the names with numbers. `TestSave2123456789` can be the folder of `TestSave2` or of `TestSave`. `TestSave` no longer got it, but `TestSave2` still did, though the README said that nobody does. Now neither gets it if both are possible. Go's number has 32 bits, and pytest counts from 0, so for pytest there has to be a folder with the number before it. That makes most folders clear again. In 3,000 random rounds with 12 numbered subtests of Go the old code tied 83 of 10,986 hidden renames to the wrong test and the new one none. The price is 370 right ones that are now listed without a file. With 20,000 subtests it was 3 wrong and 374 right before, none wrong and 302 right now. With pytest nothing was wrong, and nothing got lost.
+- A source file in a folder with a blank on a network drive, `\\server\my tools\Go`, was cut at the blank, as `C:\Program Files` was before the eleventh review.
+- For Go with JUnit XML the tool looked for a test called like the package and the test together, found none, and so never tied a hidden delete of a file with an ordinary name.
+- `echo hello` ran an `echo.exe` from the current folder. The README says that a program given by its name alone has to be in `PATH`, and `cmd` would take its own `echo`.
+
+The Windows tests ran under Wine too, where three checks fail that never worked there. A project or a watched folder on a network drive was not tried. Windows may refuse to report changes there, because the tool asks with a buffer of more than 64 KB, and then it says so and ends.
+
 ## Gate for 1.0.0, 31 December 2026
 
 | What | State |
 |---|---|
 | The feature, tried on real programs | done, by scripts. Nobody used it by hand |
-| Tests on Windows | done with the code of the eleventh review, in pull request 28 |
-| A clean review from start to end | open, the eleventh review found four faults |
-| No harm, with the new code | done with the code of the eleventh review (`39a86c5`): 19 calls, 87 entries. The only difference are the files of the program in the two temp folders that `use` leaves and names. Nothing left running, no connection. Except for what is waiting |
+| Tests on Windows | done with the code of the twelfth review, in pull request 29 |
+| A clean review from start to end | open, the twelfth review found four faults |
+| No harm, with the new code | done with the code of the twelfth review (`f97c835`): 19 calls, no difference in 87 entries. `use` left 6 entries in the two temp folders that it names. Nothing left running, no connection. Except for what is waiting |
 | Package on a clean machine, every command of the README | done |
 | Action in another repository, with and without `options` | done, with 0.6.11 and with `main` at `8cb7adb` |
 | The tool is stopped in the middle, Ctrl+C with `use` | waiting for the owner's approval |
