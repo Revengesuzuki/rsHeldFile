@@ -1139,13 +1139,22 @@ First the places that the twelfth review changed, then the rest of `src`, all of
 
 One fault, so this is no clean round. The readers, the comparison and the report were also fed 80,000 random pieces of runner output, with the address and undefined behaviour sanitizers of GCC. Nothing was reported. That was on Linux, and does not cover the parts that need Windows.
 
+## Fourteenth review from start to end, 31 December 2026
+
+First the place that the thirteenth review changed, then the rest of `src`, `windows_tests.cpp`, `sample.cpp`, `matrix.cpp`, the README, `ci.yml` and `action.yml`. `unit.cpp` was not read again as a whole, only the parts that the new tests needed. Two faults, each shown by tests that failed before the change:
+
+- If Windows dropped file notices, hidden renames are only a place to look, and this file has said so since 0.2.0. The rules for hidden deletes came later and did not know that: a file whose delete was among the dropped notices counted as one that stayed. The same was true for a rename whose new name the output gives, and for the files that a run left in the project.
+- `exit code: 5` and `exited with code: 32` were read as errors 5 and 32 of Windows, because the reader looked for `code:` and a number. If a held file was named nearby, the report gave that line as the reason.
+
+No project is known where either happened. Two faults, so this is no clean round.
+
 ## Gate for 1.0.0, 31 December 2026
 
 | What | State |
 |---|---|
 | The feature, tried on real programs | done, by scripts. Nobody used it by hand |
-| Tests on Windows | done with the code of the thirteenth review, in its pull request |
-| A clean review from start to end | open, the thirteenth review found one fault |
+| Tests on Windows | done with the code of the fourteenth review, in its pull request |
+| A clean review from start to end | open, the fourteenth review found two faults |
 | No harm, with the new code | done with the code of the thirteenth review (`952abf6`): 19 calls, no difference in 87 entries. `use` left 6 entries in the two temp folders that it names. Nothing left running, no connection. Except for what is waiting |
 | Package on a clean machine, every command of the README | done |
 | Action in another repository, with and without `options` | done, with 0.6.11 and with `main` at `8cb7adb` |
