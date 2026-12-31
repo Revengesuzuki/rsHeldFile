@@ -12,8 +12,16 @@ using std::string;
 using std::string_view;
 
 const TestResult* Results::find(string_view name) const {
-    for (const TestResult& t : tests)
-        if (t.name == name) return &t;
+    if (known != tests.size()) {
+        places.clear();
+        for (size_t i = 0; i < tests.size(); i++) places.emplace(tests[i].name, i);
+        known = tests.size();
+    }
+    auto it = places.find(string(name));
+    if (it != places.end() && tests[it->second].name == name) return &tests[it->second];
+    if (tests.size() < 64)   // cheap, and right even if somebody changed a name
+        for (const TestResult& t : tests)
+            if (t.name == name) return &t;
     return nullptr;
 }
 
@@ -429,7 +437,7 @@ string xmlAttribute(string_view tag, string_view name) {
 
 }   // namespace
 
-Results readJunit(string_view xml) {
+static Results readXml(string_view xml) {
     Builder b;
     string current, printed;   // the test, and what stands in its <system-out> and <system-err>
     bool inPrinted = false, explained = false;   // explained: there was text in <failure>
@@ -505,7 +513,21 @@ Results readJunit(string_view xml) {
     return b.out;
 }
 
-Results readOutput(string_view format, string_view output, unsigned exitCode) {
+// The error stands near the start or the end of what a test printed. Without a limit, a test that
+// prints megabytes would keep the comparison busy for hours.
+static Results shortened(Results r) {
+    const size_t half = 128 << 10;
+    for (TestResult& t : r.tests) {
+        if (t.detail.size() <= 2 * half + 100) continue;
+        size_t from = half, to = t.detail.size() - half;
+        while (from > half - 4 && ((unsigned char)t.detail[from] & 0xC0) == 0x80) from--;   // keep UTF-8 whole
+        while (to < t.detail.size() - half + 4 && ((unsigned char)t.detail[to] & 0xC0) == 0x80) to++;
+        t.detail.replace(from, to - from, "\n(cut)\n");
+    }
+    return r;
+}
+
+static Results readAll(string_view format, string_view output, unsigned exitCode) {
     using Reader = Results (*)(string_view);
     static const std::pair<string_view, Reader> readers[] = {
         {"go", readGoJson}, {"go", readGo}, {"cargo", readCargo}, {"pytest", readPytest}, {"unittest", readUnittest}, {"tap", readTap}};
@@ -525,3 +547,7 @@ Results readOutput(string_view format, string_view output, unsigned exitCode) {
     r.tests.push_back({"(whole command)", exitCode ? Status::Fail : Status::Pass, string(output)});
     return r;
 }
+
+Results readOutput(string_view format, string_view output, unsigned exitCode) { return shortened(readAll(format, output, exitCode)); }
+
+Results readJunit(string_view xml) { return shortened(readXml(xml)); }
