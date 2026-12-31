@@ -1430,11 +1430,14 @@ static void hidden() {
     std::filesystem::remove(dir / "test_fetch.py");
     // The program hides that it could not delete a file with a plain name. Nothing in the test's folder is
     // ever renamed, so the held file can only have been in the way of a delete.
-    auto locked = [&](const char* helper, const char* text, bool goesOn, std::vector<E> more = {}) {
+    auto locked = [&](const char* helper, const char* text, bool goesOn, std::vector<E> more = {}, bool xml = false) {
         std::ofstream(dir / "lock_test.go") << "func TestLock(t *testing.T) {\n\td := open(t)\n\tlock(d)\n}\n\n" << helper;
         Sources fresh(dir.string());
         std::vector<TestResult> good = {{"pkg TestLock", P, ""}, {"pkg TestOther", P, ""}}, bad = good;
         bad[0] = {"pkg TestLock", F, text};
+        if (xml)   // from gotestsum
+            for (auto* list : {&good, &bad})
+                for (TestResult& t : *list) t.own = t.name.substr(4), t.name = "example.com/m/pkg." + t.own;
         const string was = "C:\\t\\1\\TestLock5\\001\\app\\run.lock", now = "C:\\t\\3\\TestLock77\\001\\app\\run.lock";
         std::vector<Run> before = {run("", good, {})};
         before[0].record.events = {{E::Added, 30, was, {}}, {E::Removed, 31, was, {}}};
@@ -1451,6 +1454,8 @@ static void hidden() {
     const char *running = "    lock_test.go:3: already running\n", *names = "    lock_test.go:3: still there: C:\\t\\3\\TestLock77\\001\\app\n", *open = "func open(t *testing.T) string {\n\treturn t.TempDir()\n}\n";
     v = locked(open, running, true);
     CHECK(v.findings.size() == 1 && v.findings[0].left && contains(v.findings[0].clue, "run.lock"));
+    CHECK(locked(open, running, true, {}, true).findings.size() == 1);
+    CHECK(locked("func open(t *testing.T) string {\n\tos.Remove(p)\n}\n", running, true, {}, true).findings.empty());
     CHECK(locked(open, running, false).findings.empty());   // it may have gone in the cleanup
     CHECK(locked(open, names, false).findings.size() == 1);
     CHECK(locked(open, running, true, {{E::Renamed, 40, "C:\\t\\1\\TestLock5\\001\\a.db", "C:\\t\\1\\TestLock5\\001\\b.db"}}).findings.empty());
@@ -2156,9 +2161,9 @@ static void namesWithBlanks() {
     Sources src(top.string()), none("nowhere");
     // Go and Python are installed in "C:\\Program Files" unless somebody chooses another folder. The test made these calls.
     const std::vector<string> held = {"C:\\Temp\\r1\\k\\data.db"};
-    for (const string go : {"C:/go", "C:/Program Files/Go", "C:/Program Files (x86)/Go"})
+    for (const string go : {"C:/go", "C:/Program Files/Go", "C:/Program Files (x86)/Go", "//server/my tools/Go"})
         CHECK(findCrash("panic: rename C:\\Temp\\r1\\k\\data.tmp C:\\Temp\\r1\\k\\data.db: Access is denied.\n\ngoroutine 7 [running]:\npanic({0x6b, 0x56})\n\t" + go + "/src/runtime/panic.go:859 +0x125\ndial.TestDial(...)\n\tC:/w/dial_test.go:4 +0x25\n", held, src).origin == Origin::Test);
-    for (const string python : {"C:\\Python312", "C:\\Program Files\\Python312"}) {
+    for (const string python : {"C:\\Python312", "C:\\Program Files\\Python312", "\\\\server\\my tools\\Python312", "\\\\file-1.local\\tools$\\of all\\Python312"}) {
         const Evidence e = findEvidence(">       shutil.rmtree(p)\ntests\\test_set.py:12: \n_ _ _\n" + python + "\\Lib\\shutil.py:770: in rmtree\nE   PermissionError: [WinError 32] being used by another process: 'C:\\\\Temp\\\\r1\\\\k\\\\data.db'\n\n" + python + "\\Lib\\shutil.py:666: PermissionError\n", held, src);
         CHECK(e && e.origin == Origin::Test);
     }
@@ -2169,9 +2174,12 @@ static void namesWithBlanks() {
     // what stands in front of a place is not a part of it
     CHECK(findEvidence("EPERM: operation not permitted, rename 'C:\\Temp\\r1\\k\\data.db' -> 'b'\n    at save C:\\w: in src/store.js:3:5\n", held, src).where == "src/store.js:3");
 
+    for (const string front : {"at save https://x.org/a: in ", "at save //see ", "at save a//b/c ", "at save \\\\ "})
+        CHECK(findEvidence("EPERM: operation not permitted, rename 'C:\\Temp\\r1\\k\\data.db' -> 'b'\n    " + front + "src/store.js:3:5\n", held, src).where == "src/store.js:3");
+
     // The temp folder of a test, as Go and pytest name it. Both were run to see these names.
     using E = FileEvent;
-    auto found = [&](const string& name, const string& own, const string& folder, Sources& sources, const string& passes = {}) {
+    auto found = [&](const string& name, const string& own, const string& folder, Sources& sources, const string& passes = {}, const std::vector<string>& more = {}) {
         std::vector<Run> runs;
         for (const char* holder : {"", "shared"}) {
             Run r;
@@ -2181,7 +2189,9 @@ static void namesWithBlanks() {
             r.roots = {"C:\\t\\3"};
             r.record.allowDelete = true;
             const string file = string("C:\\t\\") + (*holder ? "3" : "1") + "\\" + folder + "\\db.json";
-            r.record.events = {{E::Added, 1, file, {}}, {E::Added, 9, file + ".tmp-5", {}}};
+            for (const string& name : more) r.record.events.push_back({E::Added, 0, string("C:\\t\\") + (*holder ? "3" : "1") + "\\" + name, {}, true});
+            r.record.events.push_back({E::Added, 1, file, {}});
+            r.record.events.push_back({E::Added, 9, file + ".tmp-5", {}});
             if (*holder) r.record.holds = {{file, 1, 201}}, r.held = 1;
             else r.record.events.push_back({E::Renamed, 10, file + ".tmp-5", file});
             r.heldPaths = {file};
@@ -2200,7 +2210,13 @@ static void namesWithBlanks() {
     // "TestDial1907" may be the folder of TestDial or of TestDial/1, and "test_load20" that of test_load or test_load2.
     CHECK(!found("m/dial TestDial/a", "", "TestDial1907\\001", none, "m/dial TestDial/1") && found("m/dial TestDial/a", "", "TestDial1907\\001", none));
     CHECK(found("m/dial TestDial/a", "", "TestDial2907\\001", none, "m/dial TestDial/1") && found("m/dial TestDial/1/a", "", "TestDial1907\\001", none, "m/dial TestDial/1"));
-    CHECK(!found("m/dial TestDial", "", "TestDial1907\\001", none, "m/dial TestDial1") && found("m/dial TestDial1", "", "TestDial1907\\001", none, "m/dial TestDial"));
+    CHECK(!found("m/dial TestDial", "", "TestDial1907\\001", none, "m/dial TestDial1") && !found("m/dial TestDial1", "", "TestDial1907\\001", none, "m/dial TestDial"));
+    // Go's number is one of 32 bits, and pytest counts from 0, so most folders fit one name only.
+    CHECK(!found("m/dial TestDial2", "", "TestDial2123456789\\001", none, "m/dial TestDial") && found("m/dial TestDial2", "", "TestDial21234567890\\001", none, "m/dial TestDial"));
+    CHECK(!found("m/dial.TestDial/12", "TestDial/12", "TestDial12123456\\001", none, "m/dial TestDial/1") && found("m/dial.TestDial/12", "TestDial/12", "TestDial124123456789\\001", none, "m/dial TestDial/1"));
+    CHECK(!found("m/dial TestDial/12", "", "TestDial12123456\\001", none, "m/dial TestDial/1") && found("m/dial TestDial/12", "", "TestDial124123456789\\001", none, "m/dial TestDial/1"));
+    CHECK(found("m/dial TestDial5", "", "TestDial5123456789\\001", none, "m/dial TestDial"));
+    CHECK(!found("a.py::test_load2", "", "test_load21", none, "a.py::test_load", {"test_load0", "test_load20"}) && found("a.py::test_load2", "", "test_load21", none, "a.py::test_load", {"test_load0"}));
     CHECK(!found("a.py::test_load", "", "test_load20", none, "a.py::test_load2") && found("a.py::test_load2", "", "test_load20", none, "a.py::test_load") && found("a.py::test_load", "", "test_load0", none, "a.py::test_load2"));
     for (const auto& [name, folder] : std::vector<std::pair<string, string>>{{"test_\u00f6de", "test_\u00f6de0"}, {"test_\u4fdd\u5b58[::1]", "test_\u4fdd\u5b58___1_0"}, {"test_\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7", "test_\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e70"}}) {
         CHECK(found("tests/test_net.py::" + name, "", folder, none));
@@ -2308,6 +2324,10 @@ static void openedOnLinux() {
     CHECK(used(O::Delete, O::Locked).result == OnWindows::Unknown && used(O::Folder, O::Locked).result == OnWindows::Fails);
     CHECK(used(O::Delete, O::Mapped).result == OnWindows::Unknown && used(O::Replace, O::Mapped).result == OnWindows::Works);
     CHECK(testIn("/tmp/TestSave2345/001/a") == "TestSave" && testIn("/tmp/pytest-of-me/pytest-3/test_save_a_0/x/b") == "test_save_a_" && testIn("/tmp/TestSave/001/a").empty() && testIn("/w/Test1/a").empty() && testIn("/tmp/pytest-of-me/pytest-3").empty() && testIn("").empty());
+    // The name of a test may end in a number itself. Go's own has ten digits at most, pytest counts from 0 and cuts names at 30.
+    CHECK(testIn("/tmp/TestSave21234567890/001/a") == "TestSave2" && testIn("/tmp/TestSave23999999999/001/a") == "TestSave2" && testIn("/tmp/TestSave25999999999/001/a") == "TestSave25" && testIn("/tmp/TestSave1234567890/001/a") == "TestSave");
+    CHECK(testIn("/tmp/pytest-of-me/pytest-3/test_load20/a") == "test_load2 or test_load" && testIn("/tmp/pytest-of-me/pytest-3/test_load0/a") == "test_load" && testIn("/tmp/pytest-of-me/pytest-3/popen-gw1/test_load0/a") == "test_load");
+    CHECK(testIn("/tmp/pytest-of-me/pytest-3/test_" + string(25, 'a') + "20/a") == "test_" + string(25, 'a'));
     Watched w;
     CHECK(w.code() == 2 && contains(openedReport("9", w), "NOT TESTED"));
     w.calls = 5;

@@ -565,6 +565,12 @@ int wmain(int argc, wchar_t** argv) {
         a = call(L"run --runs 1 --dir \"" + fake.wstring() + L"\"", line);
         CHECK(a.has("Results read as: command"));   // the sample prints TAP
     }
+    // nor in that of a word that cmd handles itself
+    fs::copy_file(fake / L"hostname.exe", fake / L"echo.exe");
+    for (const wchar_t* line : {L"echo hello", L"echo", L"\"echo hello\""}) {
+        a = call(L"run --runs 1", line);
+        CHECK(a.has("Results read as: command"));
+    }
     a = call(L"run --runs 1", L"onlyhere");
     CHECK(a.code == 2 && a.has("not in PATH"));
     a = call(L"run --runs 1 --keep \"" + (work / L"logs-here").wstring() + L"\"", L".\\onlyhere.cmd");
