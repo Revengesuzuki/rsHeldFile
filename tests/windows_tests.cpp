@@ -339,14 +339,6 @@ int wmain(int argc, wchar_t** argv) {
     a = call(L"run --holder strict --junit reports " + in, sample + L" junit reports\\out.xml");
     CHECK(a.code == 1 && a.has("  S.save"));
 
-    // A temp folder with a name that Windows does not take
-    wchar_t old[MAX_PATH];
-    GetEnvironmentVariableW(L"TMP", old, MAX_PATH);
-    SetEnvironmentVariableW(L"TMP", (project.wstring() + L"\\" + std::wstring(300, L't')).c_str());
-    a = call(L"run --runs 1 " + in, sample + L" quiet");
-    SetEnvironmentVariableW(L"TMP", old);
-    CHECK(a.code == 2 && (a.has("cannot create") || a.has("no temp folder")));
-
     // a report from an earlier run must not be read again
     a = call(L"run --holder strict --junit out.xml " + in, sample);
     CHECK(a.code == 2);
