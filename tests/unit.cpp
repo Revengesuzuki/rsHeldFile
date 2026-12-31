@@ -2104,6 +2104,11 @@ static void namesAround() {
     CHECK(r.tests.size() == 1 && r.tests[0].detail == "Failed\n\ta_test.go:8: open \"x\" \xC3\xA9 \xF0\x9F\x98\x80\r\n");
     r = readJunit("<testcase name=\"a\"><failure>&#; &#x; &#xZ; &#0; &#x110000; &#99999999999; &# &</failure></testcase>");
     CHECK(r.tests[0].detail == "\n&#; &#x; &#xZ; &#0; &#x110000; &#99999999999; &# &");
+
+    // the name of an attribute can stand in the text of another one
+    r = readJunit("<testcase classname=\"reads name=x and status='notrun'\" name = \"saves 'a'\" time=\"1\"><failure type=\"a message=b\" message='no \"b\"'/></testcase>");
+    CHECK(r.tests.size() == 1 && r.tests[0].name == "reads name=x and status='notrun'.saves 'a'" && r.tests[0].own == "saves 'a'");
+    CHECK(r.tests[0].status == Status::Fail && r.tests[0].detail == "no \"b\"\n");
 }
 
 static void stopped() {
@@ -2149,6 +2154,17 @@ static void stopped() {
     // with the shared holder a held file may have another name by then
     r = of({{C::Replace, 150, 110, 310, t}}, {made, {E::Renamed, 120, t, s}, {E::Added, 130, t, {}}, {E::Renamed, 400, t, s}});
     CHECK(r.size() == 1 && r[0].outcome == StoppedFile::Later && r[0].how == "replaced");
+    // The folder of the file went somewhere else, say into the recycle bin. Nothing shows what became of the file in it.
+    for (const E& gone : {E{E::Removed, 5000, "C:\\app", {}, true}, E{E::Renamed, 5000, "C:\\app", "C:\\old", true}})
+        for (C::Kind kind : {C::Delete, C::Rename, C::Write}) {
+            r = of({{kind, 120, 110, 310, t}}, {made, gone});
+            CHECK(r.size() == 1 && r[0].outcome == StoppedFile::Unclear && r[0].how == "its folder was moved or deleted" && r[0].after == 4880);
+        }
+    r = of({{C::Rename, 120, 110, 310, t}}, {{E::Removed, 50, "C:\\app", {}, true}, made, {E::Removed, 5000, "C:\\ap", {}, true}});
+    CHECK(r.size() == 1 && r[0].outcome == StoppedFile::Never);
+    // if Windows dropped notices, the second try may be among them
+    r = stoppedFiles({{C::Rename, 120, 110, 310, t}}, {made}, [](const std::string&, const C&) { return -1LL; }, true);
+    CHECK(r.size() == 1 && r[0].outcome == StoppedFile::Unclear && r[0].how.empty());
     // writing: only the time of the last write tells
     CHECK(of({{C::Write, 120, 110, 310, s}}, {}, -1)[0].outcome == StoppedFile::Never);
     CHECK(of({{C::Write, 120, 110, 310, s}}, {}, 340)[0].outcome == StoppedFile::Later);
@@ -2181,6 +2197,9 @@ static void openedOnLinux() {
     for (const char* k : {"python", "go", "c", "ruby"}) CHECK(of(O::Delete, k, "c").error == 32 && of(O::Rename, k, "rust").result == OnWindows::Fails && of(O::Replace, k, "rust").error == 5);
     for (const char* k : {"node", "rust"}) CHECK(of(O::Delete, k, "c").result == OnWindows::Works && of(O::Rename, k, "c").result == OnWindows::Works && of(O::Replace, k, "go").error == 5 && of(O::Replace, k, "rust").result == OnWindows::Works && of(O::Folder, k, k).error == 5);
     CHECK(of(O::Delete, "java", "java").result == OnWindows::Unknown && of(O::Folder, "java", "java").result == OnWindows::Fails);
+    // The project opens files on Windows so that others may delete them. That helps no replaced file and no folder.
+    auto sharing = [](OpenedFile::Call call) { return onWindows({call, "/a", {}, "x", "go", "y", "go", false}, true).result; };
+    CHECK(sharing(OpenedFile::Delete) == OnWindows::Unknown && sharing(OpenedFile::Rename) == OnWindows::Unknown && sharing(OpenedFile::Replace) == OnWindows::Fails && sharing(OpenedFile::Folder) == OnWindows::Fails);
     CHECK(leaveOut("/dev/shm/sem.x") && leaveOut("/tmp/a.db-shm") && leaveOut("/p/.git/index.lock") && !leaveOut("/tmp/a.db"));
     // Measured on Windows Server 2022 and 2025
     auto used = [](OpenedFile::Call call, OpenedFile::Use use) { return onWindows({call, "/a", {}, "x", "node", "y", "node", false, use}); };

@@ -207,6 +207,14 @@ int wmain(int argc, wchar_t** argv) {
         printf("stopped %d of 200\n", stopped);
         return 0;
     }
+    if (mode == L"aside") {   // sample aside <folder>: tries until the file has its other name
+        const wstring dir = argv[2] + wstring(L"\\");
+        put(dir + L"doc.txt");
+        int stopped = 0;
+        while (stopped < 100 && move(dir + L"doc.txt", dir + L"doc.bak")) stopped++, Sleep(30);
+        printf("stopped %d times\n", stopped);
+        return 0;
+    }
     if (mode == L"twice") {   // sample twice <folder>: saves two times in quick succession
         int stopped = 0;
         for (int i = 0; i < 50; i++) {
