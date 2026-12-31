@@ -1,6 +1,7 @@
 #include "results.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <map>
 #include <set>
@@ -24,6 +25,11 @@ const TestResult* Results::find(string_view name) const {
         for (const TestResult& t : tests)
             if (t.name == name) return &t;
     return nullptr;
+}
+
+size_t parametersAt(string_view test) {
+    const size_t file = test.find(".py::"), at = test.find('[', file == string_view::npos ? 0 : file);
+    return at == string_view::npos || at == 0 || !(isalnum((unsigned char)test[at - 1]) || test[at - 1] == '_') ? test.size() : at;
 }
 
 namespace {
@@ -237,7 +243,7 @@ Results readPytest(string_view output) {
         size_t cut = t.name.find("::");
         if (cut == string::npos) continue;
         string file = baseName(t.name.substr(0, cut)), key = t.name.substr(cut + 2);
-        for (size_t p; (p = key.find("::")) != string::npos;) key.replace(p, 2, ".");
+        for (size_t p; (p = key.find("::")) < parametersAt(key);) key.replace(p, 2, ".");   // the heading has the parameters as they are
         if (auto it = byHead.find(key); it != byHead.end())
             for (size_t n : it->second)
                 if (contains(sections[n].second, file)) t.detail += sections[n].second;
