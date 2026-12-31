@@ -995,8 +995,8 @@ This review found faults, so the count of clean reviews stays at zero.
 
 ## Next
 
-0. 0.6.9 was never released by itself. Its changes came out with 0.6.10.
-1. No new features. The measurement lacks one project with Go and one with Vitest.
-2. What the fourth review did not try, see above.
-3. Review everything from start to end: source, action, workflows and the commands in the README, with broken, empty, very large and hostile input. The tool must not crash, and must not delete or change files of the user.
-4. The final version is due on 7 January 2027 (moved forward from 23 January on 31 December). It needs two reviews in a row without a finding, green tests on `main`, a package tried on a clean machine, and the action tried in another public repository.
+Main versions come out in order, 1.0.0, 2.0.0 and 3.0.0, and each brings one large feature that a user notices. Fixes, reviews and documents come out as 0.x. Target for the end of the work is 7 January 2027. No test is loosened for the date.
+
+1. What the fourth review did not try, see above. The measurement lacks one project with Go and one with Vitest.
+2. 1.0.0, planned: hold files while somebody uses a program by hand. Today the tool needs tests that pass. The bug reports it was made for come from people who used a program, and many programs have no test that saves a file. The tool would start any program, hold its new files, and list the renames and deletes that a held file stopped. Before any code: look for real reports that such a mode would have reproduced, and write down how the result is judged without a plain run to compare with. If that cannot be done without false alarms, choose another feature and write down why.
+3. Before each main version: tests on Windows, two reviews in a row without a finding, a trial on real projects, the comparison of files before and after with the new code, a package tried on a clean machine, and the action tried in another public repository.
