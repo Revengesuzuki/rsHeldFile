@@ -13,6 +13,7 @@ struct FileEvent {
     std::string path;
     std::string to;       // only for Renamed; always in the same folder as path
     bool folder = false;
+    unsigned long long order = 0;   // counts events and stopped calls together, because ms stands still for up to 16
 };
 
 struct Hold {
