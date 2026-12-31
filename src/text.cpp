@@ -105,5 +105,5 @@ bool runnerFile(std::wstring_view path) {
     size_t file = path.rfind(L'\\'), folder = file == 0 || file == wstring_view::npos ? file : path.rfind(L'\\', file - 1);
     if (folder == wstring_view::npos || folder < 22 || path[folder - 22] != L'\\' || path.substr(folder - 21, 21).find(L'\\') != wstring_view::npos) return false;
     wstring_view name = path.substr(file + 1);
-    return (name.starts_with(L".tmp-") && digits(name.substr(5, 13)) && name.substr(18, 1) == L"-") || (name.size() == 40 && name.find_first_not_of(L"0123456789abcdef") == wstring_view::npos);
+    return (name.starts_with(L".tmp-") && name.size() > 18 && digits(name.substr(5, 13)) && name.substr(18, 1) == L"-") || (name.size() == 40 && name.find_first_not_of(L"0123456789abcdef") == wstring_view::npos);
 }

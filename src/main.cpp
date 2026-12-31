@@ -410,6 +410,7 @@ int Session::use() {
         fprintf(stderr, "NOT TESTED: %s\n", printableLine(error).c_str());
         return 2;
     }
+    made = false;   // if this ends early, the program may still use its temp folder
     const ULONGLONG begin = GetTickCount64();
     std::vector<StoppedCall> calls;
     std::map<string, long long> told;
@@ -448,7 +449,7 @@ int Session::use() {
     Setup setup{RSHELDFILE_VERSION, windowsVersion(), {}, {}, o.holdMs, 1, o.showAll, utf8(work), {}, {}};
     for (const wstring& s : o.skip) setup.skip.push_back(utf8(s));
     fputs(useReport(setup, u).c_str(), stdout);
-    if (u.running) made = false;   // its temp folder is still in use
+    made = !u.running;
     return u.exitCode();
 }
 
