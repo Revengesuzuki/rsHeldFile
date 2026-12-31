@@ -1,6 +1,12 @@
 # Changelog
 
-Dates are the release dates. Every version runs on 64-bit Windows only.
+Dates are the release dates. The versions before 2.0.0 run on 64-bit Windows only.
+
+## 2.0.0 (not released yet)
+
+### Added
+
+- `rsheldfile open -- <test command>` runs on Linux. It lists files and folders that the tests delete, rename or replace while a program still has them open, runs them or has them as its current folder, because Windows would refuse that. It needs no Windows machine and no rights.
 
 ## 1.0.0 (not released yet)
 
@@ -12,6 +18,10 @@ Dates are the release dates. Every version runs on 64-bit Windows only.
 
 - A program whose path has a blank in it, such as `"C:\Program Files\x\y.exe"`, could not be started if nothing followed it. Windows was asked for `C:\Program`.
 - The tool waited without a limit at the end of a run if another program kept making files in a watched folder. Now it waits for two seconds at most.
+- If the project was in a folder with a name like `test` or `test-utils`, or had such a name itself, failures of its code in `unittest`, Jest, Vitest and Mocha were listed as the test's own. Now the names of folders in front of the project do not count, nor does that of the repository.
+- JUnit XML from Go programs such as `gotestsum` has tabs and quotes written as numbers (`&#x9;`, `&#34;`). They were not read, so the place of an error could be lost.
+- `unittest` and JUnit XML: if a test deleted a folder itself and that failed, the report could say that the program's delete did. Such a test is now listed as "cause not shown", also in Go and pytest.
+- pytest: a fixture with `autouse=True` on a line of its own was not seen as one that every test gets. If it deleted files, the delete could be taken for the program's.
 
 ## 0.6.11 (31 December 2026)
 

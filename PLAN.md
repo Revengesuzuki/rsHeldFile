@@ -1059,16 +1059,27 @@ Nobody has used a program by hand with it yet, only scripts. Ctrl+C has not been
 
 **The package on another machine.** Built on one runner, unpacked on a second one that had nothing of this project, and used with every command of the README: Go, pytest, `unittest`, Node, Mocha, Jest, Vitest, Cargo, `check`, `--help`, `use` from PowerShell and from cmd. All did what the README says. The program needs two libraries, both part of Windows. The action ran in another public repository, [rsHeldFile-example](https://github.com/Revengesuzuki/rsHeldFile-example), with and without `options` and with `contents: read` only. That was 0.6.11, the released version.
 
+## Sixth review from start to end, 31 December 2026
+
+All of `src` was read line by line this time, first what the fifth review left out: `evidence.cpp`, `report.cpp` and the second half of `compare.cpp`. Not read again: the tests, the README and `action.yml`. Four faults, each shown first by a unit test that failed:
+
+- Whether a file belongs to the tests was decided by its whole path. Python's own tracebacks and those of Node have whole paths, so in a project in `C:\test\store`, or in a repository called `test-utils`, every failure was the test's own. Now only the path from the repository on counts. Without a repository the name of the project folder still counts, because `--dir` may name the folder with the tests.
+- Go's XML encoder writes a tab as `&#x9;` and a quote as `&#34;`. The reader knew `&#9;` and `&quot;`. It now reads every character that is given by its number.
+- A program that cannot delete an old folder does not rename the new one, and the report then names the delete. It has to look whether the test deletes something itself. For `unittest` and JUnit XML it looked under the name with the class in front, and so never found the test. If the test does delete something, nobody can tell whose delete failed, so that is no finding any more, for no runner.
+- The decorator of a pytest fixture was searched for `autouse` in its first line only.
+
+The first two hid findings, the last two could give false ones. None of them showed in the measurements, whose projects had other names and other reports.
+
 ## Gate for 1.0.0, 31 December 2026
 
 | What | State |
 |---|---|
 | The feature, tried on real programs | done, by scripts. Nobody used it by hand |
-| Tests on Windows | green, run 57 |
-| A clean review from start to end | open, the fifth review found six faults |
-| No harm, with the new code | done, except for what is waiting |
+| Tests on Windows | green on `main` after the sixth review, run 59 |
+| A clean review from start to end | open, the sixth review found four faults |
+| No harm, with the new code | done again after the sixth review: 87 entries, no difference, nothing left running, no connection. Except for what is waiting |
 | Package on a clean machine, every command of the README | done |
-| Action in another repository, with and without `options` | done with 0.6.11. The new version needs one more run there |
+| Action in another repository, with and without `options` | done, with 0.6.11 and with `main` at `8cb7adb` |
 | The tool is stopped in the middle, Ctrl+C with `use` | waiting for the owner's approval |
 | Hostile values for `options` of the action, and changes in `action.yml` | waiting for the owner's approval |
 | README, CHANGELOG | written, the notes "not released yet" and the version number change on the day |
@@ -1081,7 +1092,7 @@ Main versions come out in order, 1.0.0, 2.0.0 and 3.0.0, and each brings one lar
 
 1. Before 1.0.0: the open lines of the table above.
 2. The measurement lacks one project with Go and one with Vitest. It needs a machine whose log is not public, because findings in other projects are not published here.
-3. 2.0.0: see below. 3.0.0: choose the feature the same way, from reports and with a test of the idea before any code.
+3. 2.0.0 and 3.0.0: see below.
 
 ## 2.0.0: find on Linux what Windows would refuse, 31 December 2026
 
@@ -1100,8 +1111,41 @@ Main versions come out in order, 1.0.0, 2.0.0 and 3.0.0, and each brings one lar
 
 Rust's own `fs::rename` replaces a file that Rust has open. So a file that Node or Rust has open does not count when it is deleted or renamed, and for Java the report says that it depends.
 
+**In use without being open**, measured on Windows Server 2022 and 2025 (`holds.py` on the branch `share-probe`):
+
+| | delete | rename | replace | rename its folder |
+|---|---|---|---|---|
+| a program that runs, a loaded library | 5 | works | 5 | works |
+| only mapped into memory, 2022 | 5 | works | works | works |
+| only mapped into memory, 2025 | works | works | works | works |
+| current folder of a program | 32 | 32 | not tried | 5 |
+
+Python's `mmap` keeps the file open by itself, so it is the first table that counts there. The first and the last row are findings, the views are a hint.
+
+**Six faults found by reading `linux_watch.cpp`**, each with a test that failed: calls that fail or do nothing (`RENAME_NOREPLACE`, two names of one file, a full target folder, another drive, a bad address) were reported. So was a deleted file in a renamed folder. The worst one: a signal ended a delete that was waiting for the answer, and the program got `EINTR`. That happened to 582 of 3,000 deletes with 5,000 signals a second, and to none without the tool. With a newer flag of the kernel (5.19) it is about 10, because a signal can still come before the helper has seen the call. The tool now refuses older kernels.
+
+**22 modules of Go, 31 December 2026.** Not one of them was picked for its result, but all of them because they work with files. The tests ran on Linux with `open`, and again under Wine with a Go library that prints each delete and rename that is refused with 5 or 32. Wine is not Windows. 17 modules could be compared. 53 findings:
+
+- 17 were refused under Wine too.
+- 12 are wrong, all in one module, which opens its files with a call of its own on Windows that shares deletes. Nothing on Linux shows that. The README says so.
+- 24 could not be compared: the test is skipped, not built or fails before that on Windows, or runs on Linux only. 4 of them deleted one of two names of a running program, which nobody has measured. Those are no longer reported.
+
+Lock files were wrong at first, because programs have other code for them on Windows. A file with a lock is only a hint now, 16 in this measurement. Python, Node and Rust projects were not measured, nor was a real Windows machine: its log would show findings of other projects.
+
+**Which test it was** is told if Go or pytest named the temp folder after the test. For others nothing shows it.
+
 **False alarms looked for:** SQLite, `tempfile`, `multiprocessing`, Git, `sed`, `sort` and GCC delete or rename open files only in `/dev/shm` and, with SQLite, a `-shm` file. Both are left out.
 
 **Traps found.** A process keeps the filter for its whole life, and if nobody listens, its deletes fail. So a helper process listens until the last one has ended. A delete that a program made three seconds after the command had ended still worked. What happens if somebody kills the helper itself was not tried. `sudo` does not work in the watched command.
 
-**Open:** real projects, with their results on Windows as the answer to compare with. Which test it was. Files that are mapped but closed. A folder that is the current one of a program. The action on Linux, which needs a change in `action.yml`. README and CHANGELOG. CI on Linux.
+**Open:** projects in Python, Node and Rust. One of two names of a running program, on Windows. The action on Linux, which needs a change in `action.yml`. A clean review. The same machine before and after, on Linux.
+
+## 3.0.0: how long a program endures, chosen on 31 December 2026
+
+**The feature.** `rsheldfile limit -- <test command>` finds for each test the longest time that a file may be held before the test fails: "TestSave gets through 100 ms, not 150". Now there is one hold time for all, and a test passes or not.
+
+**Why this one.** Whoever repairs such a fault adds a loop that tries again, and has to pick how long. The numbers in use differ by a factor of 30: [2 seconds](https://tip.golang.org/src/cmd/internal/robustio/robustio_flaky.go) in the `go` command, whose source calls it arbitrary, and [60 seconds](https://github.com/isaacs/node-graceful-fs/pull/119) in graceful-fs. Nobody sees whether the loop does what it should, or gives up sooner. The reports were found with two web searches, and only excerpts were read.
+
+**Left out:** names that Windows does not allow, such as `CON` or two that differ in the case only. That is useful too, but has nothing to do with held files, and other tools check names in a repository.
+
+**The riskiest part**, to be tried before any code: is the limit the same in each run? A loop with random waits has no sharp limit, and tests that run at the same time shift it. If two searches for the same test differ by more than one step, only a range can be told, and if the range is wide, the feature is worth nothing. Then another one is chosen.

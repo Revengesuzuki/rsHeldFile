@@ -22,7 +22,7 @@ FAILS ONLY WHILE A FILE IS HELD (1)
 
 For a program without such tests there is `rsheldfile use`, which holds the new files [while you use it](#while-you-use-a-program).
 
-It runs on Windows only. Anywhere else it says so and exits with code 2.
+On Linux there is `rsheldfile open`, which lists files that your tests [delete or rename while they are still in use](#on-linux). Windows would refuse that. Everything else runs on Windows only.
 
 ## Which calls break
 
@@ -134,6 +134,48 @@ The holder is `strict` unless you say `--holder shared`. `--hold`, `--skip`, `--
 
 **Try it with a copy of your data.** A program that handles a held file badly can lose what you save. Other programs that save in the same folder meet held files too, and the report does not say which program made a call. The tool therefore refuses folders that many programs share, such as your user folder or all of `%APPDATA%`. Close a copy of the program that is already running, because many programs hand over to it and end at once.
 
+## On Linux
+
+Linux lets a program delete or rename a file that is still open. Windows does not, so a test that forgets to close a file passes on Linux and fails on Windows. This finds such places without a Windows machine:
+
+```
+rsheldfile open -- go test ./...
+```
+
+```
+WINDOWS WOULD REFUSE THIS, IT IS STILL IN USE (1)
+  Close the file first, or leave the folder.
+
+  /tmp/TestLeak1845/001/leak.txt
+    deleted while it was open, error 32 on Windows
+    test       TestLeak, by the name of the folder
+    open in    /tmp/go-build22/b001/x.test (go)
+    call by    the same process
+```
+
+It works with any command. The kernel tells the tool about each delete and rename before it happens, and the tool looks who has the file open. Every call then goes on as it is.
+
+What Windows refuses was measured on Windows Server 2022 and 2025. It depends on the use:
+
+| The file or folder | delete | rename | replace | rename a folder above |
+|---|---|---|---|---|
+| open in Python, Go, C, C++ or Ruby | 32 | 32 | 5 | 5 |
+| open in Node or Rust | works | works | 5 | 5 |
+| a program that runs, or a loaded library | 5 | works | 5 | works |
+| the current folder of a program | 32 | 32 | | 5 |
+
+These are listed as hints and do not count: files open in Java, PHP and other languages that were not measured, because it depends on how they were opened there. Files that the program has locked with `flock` or `fcntl`: such a program needs other code for them on Windows. Files that are closed but still mapped into memory, which only Server 2022 refuses to delete.
+
+Limits:
+
+- It needs Linux 5.19 or later on x86-64 or ARM64, and no rights. `sudo` does not work in the watched command, and neither does a program that watches others in the same way.
+- Code that is there for Linux only, such as a test for inotify, is reported too, and so are files that a library opens in another way on Windows, where it can share them. Look what the program does there. In 22 Go modules 12 of 53 findings were wrong for that reason, all in one module. 17 were refused under Wine as well, and 24 could not be compared. No project in Python, Node or Rust has been measured.
+- The name of the test is only known if Go or pytest named the temp folder after it.
+- A signal that arrives within a few microseconds after a delete began can stop it with `EINTR`, which local drives do not do otherwise. With 5,000 signals a second that happened to about 10 of 3,000 deletes.
+- Do not kill the second `rsheldfile` process. As long as programs of the command run, their deletes and renames need it. What happens then was not tried.
+
+To build it: `cmake -S . -B build && cmake --build build`.
+
 ## What counts
 
 The tests run twice as usual, then twice with each kind of holder. A test is listed under "FAILS ONLY WHILE A FILE IS HELD" if it passes in every plain run, fails in every run of one holder, and one of these is true:
@@ -143,7 +185,7 @@ The tests run twice as usual, then twice with each kind of holder. A test is lis
 - Its output names a temp file that was held, and the plain runs always delete or rename files of that kind. The program could not delete it and did not say so. With Go and pytest it is enough that the file is still in the test's temp folder, unless the test deletes files itself. Deletes that run when the test is over, such as `defer os.RemoveAll(dir)`, do not matter. With Go this also works for files with an ordinary name, such as a lock file, if nothing in that folder is renamed. The test must go on after the delete in the plain runs, or its output must name the file or its folder. With pytest it works for such files if the plain runs delete the file and leave its folder, and neither the test nor its fixtures delete files. Only the `strict` holder can cause this.
 - It is a Rust test that shows error 32, 33 or 5. Rust does not name the file, so the tool reads the source line that reported the error, or the whole test function if the test returned the error. If the test made the file call itself, it does not count. Error 5 has many causes, so it also needs a blocked rename for each test that shows it.
 
-Files in folders such as `testutil`, `test-utils` or `testing` count as part of the tests.
+Files in folders such as `testutil`, `test-utils` or `testing` count as part of the tests. The names of folders in front of the repository do not count.
 
 If the test process itself ends early, the report looks for the file error that ended it: a panic in Go, an exception in C++, an error in Node that nobody caught, or in Jest the last message of a program that called `process.exit()`.
 
