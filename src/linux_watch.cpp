@@ -129,34 +129,56 @@ public:
     void run() {
         seccomp_notif_sizes sizes{};
         syscall(SYS_seccomp, SECCOMP_GET_NOTIF_SIZES, 0, &sizes);
-        std::vector<long long> in(std::max<size_t>(sizes.seccomp_notif, sizeof(seccomp_notif)) / 8 + 1);
+        in.resize(std::max<size_t>(sizes.seccomp_notif, sizeof(seccomp_notif)) / 8 + 1);
         answerSize = std::max<size_t>(sizes.seccomp_notif_resp, sizeof(seccomp_notif_resp)) / 8 + 1;
-        auto* n = (seccomp_notif*)in.data();
         ioctl(listener, SECCOMP_IOCTL_NOTIF_SET_FLAGS, 1ULL);   // Linux 6.6: hand over to this process at once
-        // A signal can end a call until it was received here, and no longer after that. So this thread does nothing
-        // else, and another one looks at the files.
-        std::thread looking(&Helper::answerAll, this);
+        // A signal can end a call until it was received here, and no longer after that. If more than one thread of the
+        // command makes calls, this thread does nothing but receive them, and another one looks at the files. If only
+        // one does, the next call cannot come before the answer. Then it is quicker to look at the files right here.
+        std::thread looking;
+        try {
+            looking = std::thread(&Helper::answerAll, this);
+        } catch (const std::exception&) {   // too many threads already: this one does all of it, more slowly
+        }
         sigset_t none;
         sigemptyset(&none);
-        for (bool more = true; more;) {
+        while (true) {
             reap(WNOHANG);
             pollfd p{listener, POLLIN, 0};
             if (ppoll(&p, 1, nullptr, &none) < 0) {   // SIGCHLD can only come in here
                 if (errno == EINTR) continue;
                 break;
             }
-            more = p.revents & POLLIN;   // if not, nobody has the filter any more
-            std::fill(in.begin(), in.end(), 0);
-            if (!more || ioctl(listener, SECCOMP_IOCTL_NOTIF_RECV, n)) continue;   // the process was killed meanwhile
-            bool kept = false;
-            try {
-                std::lock_guard g(m);
-                received.push_back(*n);
-                kept = true;
-            } catch (const std::exception&) {   // out of memory: the call still has to go on
+            if (!(p.revents & POLLIN)) break;   // nobody has the filter any more
+            if (!receive()) continue;
+            std::unique_lock lock(m);
+            if (received.size() > 1 || busy) together = afterOverlap;
+            else if (together > 0) together--;
+            if (!looking.joinable()) {
+                while (!received.empty()) {
+                    const seccomp_notif n = received.front();
+                    received.pop_front();
+                    lock.unlock();
+                    lookAndGoOn(n);
+                    lock.lock();
+                }
+                continue;
             }
-            if (kept) wake.notify_one();
-            else goOn(n->id);
+            if (together > 0 || received.empty()) {
+                lock.unlock();
+                wake.notify_one();
+                continue;
+            }
+            busy = true;   // so the other thread leaves the queue alone
+            const seccomp_notif n = received.front();
+            received.pop_front();
+            lock.unlock();
+            lookAndGoOn(n);
+            lock.lock();
+            if (received.empty()) continue;
+            together = afterOverlap;
+            lock.unlock();
+            wake.notify_one();
         }
         reap(0);
         {
@@ -164,22 +186,53 @@ public:
             over = true;
         }
         wake.notify_one();
-        looking.join();
+        if (looking.joinable()) looking.join();
     }
 
 private:
+    static constexpr int afterOverlap = 1000;   // so many calls without another one at the same time, and one thread does it all again
+
+    bool receive() {
+        std::fill(in.begin(), in.end(), 0);
+        auto* n = (seccomp_notif*)in.data();
+        if (ioctl(listener, SECCOMP_IOCTL_NOTIF_RECV, n)) return false;   // the process was killed meanwhile
+        try {
+            std::lock_guard g(m);
+            received.push_back(*n);
+            return true;
+        } catch (const std::exception&) {   // out of memory: the call still has to go on
+        }
+        goOn(n->id);
+        return false;
+    }
+
+    // Did others come while the first thread looks at files itself?
+    void receiveWaiting() {
+        if (std::this_thread::get_id() != receiver) return;
+        for (pollfd p{listener, POLLIN, 0}; poll(&p, 1, 0) > 0 && (p.revents & POLLIN);) receive();
+    }
+
+    void lookAndGoOn(const seccomp_notif& n) {
+        try {
+            look(n);
+        } catch (const std::exception&) {
+        }
+        {
+            std::lock_guard g(m);   // before the answer: the next call of the same thread is not one at the same time
+            busy = false;
+        }
+        goOn(n.id);
+    }
+
     void answerAll() {
         for (std::unique_lock lock(m);;) {
-            wake.wait(lock, [this] { return over || !received.empty(); });
+            wake.wait(lock, [this] { return !busy && (over || !received.empty()); });
             if (received.empty()) return;
+            busy = true;
             const seccomp_notif n = received.front();
             received.pop_front();
             lock.unlock();
-            try {
-                look(n);
-            } catch (const std::exception&) {
-            }
-            goOn(n.id);
+            lookAndGoOn(n);
             lock.lock();
         }
     }
@@ -293,6 +346,7 @@ private:
         std::vector<int> all;
         tree(getpid(), all);
         for (int p : all) {
+            receiveWaiting();
             const string proc = "/proc/" + std::to_string(p), fds = proc + "/fd/";
             std::map<string, bool> once;
             auto found = [&](OpenedFile::Call call, OpenedFile::Use use, const string& file) {
@@ -310,6 +364,7 @@ private:
             DIR* d = opendir(fds.c_str());
             if (!d) continue;
             while (dirent* e = readdir(d)) {
+                receiveWaiting();
                 struct stat s{};
                 if (e->d_name[0] == '.' || stat((fds + e->d_name).c_str(), &s) || !S_ISREG(s.st_mode) || (folder && s.st_nlink == 0)) continue;
                 auto same = [&](const struct stat& x) { return s.st_ino == x.st_ino && s.st_dev == x.st_dev; };
@@ -381,11 +436,14 @@ private:
     int listener, out, calls = 0;
     pid_t command;
     size_t answerSize = 0;
-    std::map<string, Process> programs;   // only for look()
-    std::mutex m, writing;                // for the next three, and for "out"
+    std::vector<long long> in;
+    const std::thread::id receiver = std::this_thread::get_id();
+    int together = 0;                     // more than 0: calls came at the same time, so the other thread looks
+    std::map<string, Process> programs;   // only for look(), which runs in one thread at a time
+    std::mutex m, writing;                // for the next four, and for "out"
     std::condition_variable wake;
     std::deque<seccomp_notif> received;
-    bool over = false;
+    bool busy = false, over = false;
 };
 
 }   // namespace
