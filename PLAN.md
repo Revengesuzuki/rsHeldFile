@@ -936,9 +936,17 @@ Source, action, workflow and README were read, and the parsers and the compariso
 
 This review is not clean, so the two clean reviews in a row are still to come. Not tried: a hostile project on a real Windows machine, a drive other than NTFS on Windows, and a network drive.
 
+## Second review from start to end, 31 December 2026
+
+Everything in `src`, the action and the workflow was read again. The parsers got every pair of 36 typical lines, 6000 times each, and mutated output with the sanitizers. The script of the action ran in PowerShell 7.4 on Linux with a stand-in for CMake. Each fix got a test that failed before, except for the two in the action's script, which `ci.yml` checks when started by hand, and the wait at the end of a run: there a small program with the same lock showed the problem.
+
+The worst one: the action failed without `options`, the way the README shows it. The workflow had only tried it with options. Releases up to 0.6.8 have this problem. With `options: --runs 2`, which is the default, they work.
+
+This review is not clean either, so the count of clean reviews starts again at zero.
+
 ## Next
 
-0. 0.6.9 is merged but not released. The action example in README.md points to v0.6.8 until then. After the release, make it v0.6.9. The tag has to point to the commit that the package was built from, e3ab70c. Do not merge 0.6.10 before that is settled.
+0. 0.6.9 will not be released. Its changes come out with the next release. The action example in README.md points to v0.6.8 until then, with a line of `options` that later versions do not need. Take that line out with the next release.
 1. No new features. Finish the measurement with Go, Rust, Vitest and pytest.
 2. Review everything from start to end: source, action, workflows and the commands in the README, with broken, empty, very large and hostile input. The tool must not crash, and must not delete or change files of the user.
 3. The final version is due on 7 January 2027 (moved forward from 23 January on 31 December). It needs two reviews in a row without a finding, green tests on `main`, a package tried on a clean machine, and the action tried in another public repository.
