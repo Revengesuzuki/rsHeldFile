@@ -15,7 +15,7 @@ else()
   add_compile_options(-Wall -Wextra)
 endif()
 
-add_library(core STATIC src/text.cpp src/results.cpp src/evidence.cpp src/blocked.cpp src/compare.cpp src/report.cpp)
+add_library(core STATIC src/text.cpp src/results.cpp src/evidence.cpp src/blocked.cpp src/compare.cpp src/stopped.cpp src/report.cpp)
 
 add_executable(rsheldfile src/main.cpp)
 target_compile_definitions(rsheldfile PRIVATE RSHELDFILE_VERSION="${PROJECT_VERSION}")
