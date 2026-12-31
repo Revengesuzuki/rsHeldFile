@@ -2,6 +2,7 @@
 // windows_tests <rsheldfile.exe> <sample.exe>
 #include "../src/windows_util.hpp"
 
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -20,6 +21,8 @@ struct Answer {
     std::string text;
     bool has(const char* s) const { return text.find(s) != std::string::npos; }
 };
+
+static const char* left = "You can delete them later: ";   // the end of the line has the temp folder that "use" did not delete
 
 static Answer call(const std::wstring& options, const std::wstring& test) {
     fs::path out = work / L"out.txt";
@@ -48,6 +51,11 @@ static Answer call(const std::wstring& options, const std::wstring& test) {
     for (char c : s.str())
         if (c != '\r') text += c;
     printf("\n> rsheldfile %ls -- %ls (exit %d)\n%s", options.c_str(), test.c_str(), code, text.c_str());
+    if (const size_t at = text.find(left); at != std::string::npos && options.starts_with(L"use")) {
+        const std::string folder = text.substr(at + strlen(left), text.find('\n', at) - at - strlen(left));
+        CHECK(fs::path(folder).filename().string().starts_with("rsheldfile-") && !fs::is_empty(fs::path(folder) / "1"));
+        removeTree(fs::path(folder).wstring());
+    }
     return {code, text};
 }
 
@@ -91,7 +99,7 @@ static void byHand() {
     };
     std::wstring dir = fresh(L"app strict");
     Answer a = call(L"use --watch \"" + dir + L"\"", sample + L" by-hand \"" + dir + L"\"");
-    CHECK(a.code == 1 && a.has("the program ran"));
+    CHECK(a.code == 1 && a.has("the program ran") && a.has(left));
     std::string part = section(a.text, lost);
     CHECK(count(part, "a call to") == 6);
     CHECK(listed(part, "once.json.tmp", "rename the file (or delete it)"));
@@ -185,7 +193,7 @@ static void byHand() {
 
     dir = fresh(L"app quiet");
     a = call(L"use --watch \"" + dir + L"\"", sample + L" quiet");
-    CHECK(a.code == 2 && a.has("NOT TESTED: no new file could be held in"));
+    CHECK(a.code == 2 && a.has("NOT TESTED: no new file could be held in") && !a.has(left));
     CHECK(call(L"use", sample + L" quiet").code == 2);
     CHECK(call(L"use --runs 1 --watch \"" + dir + L"\"", sample + L" quiet").code == 2);
     CHECK(call(L"use --watch \"" + dir + L"\"", L"").code == 2);

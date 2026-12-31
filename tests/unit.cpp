@@ -2097,6 +2097,21 @@ static void namesAround() {
     CHECK(python(top / "test-utils", "store.py") == Origin::Project && node(top / "test-utils", "src/store.js") == Origin::Project);
     // --dir names the folder with the tests
     CHECK(python(top / "test-utils" / "tests", "helper.py") == Origin::Test);
+    // Many projects have a folder "lib". Python's own library is in one too, and that one has os.py in it.
+    fs::create_directories(top / "app" / ".git");
+    fs::create_directories(top / "app" / "env" / "Lib");
+    std::ofstream(top / "app" / "env" / "Lib" / "os.py") << "x\n";
+    CHECK(python(top / "app", "lib/store.py") == Origin::Project && python(top / "app", "src/lib/store/disk.py") == Origin::Project);
+    CHECK(python(top / "app", "env/Lib/shutil.py") == Origin::Test);   // called by the test itself
+    CHECK(python(top / "app", "env/Lib/site-packages/store.py") == Origin::Project);
+    {
+        Sources src((top / "app").string());
+        const Evidence e = findEvidence("tests\\test_a.py:3: in test_save\n    save()\nsrc\\lib\\store.py:2: in save\n    os.replace(tmp, p)\nE   PermissionError: " + saved + "\nsrc\\lib\\store.py:2: PermissionError\n", held, src, "test_save");
+        CHECK(e.origin == Origin::Project && e.where == "src\\lib\\store.py:2");
+        // the same with Go, whose own code is in "src\runtime" and "src\testing"
+        const string place = (top / "app" / "src" / "runtime" / "store.go").generic_string() + ":7";
+        CHECK(findCrash("panic: rename C:\\Temp\\r1\\k\\data.tmp C:\\Temp\\r1\\k\\data.db: Access is denied.\n\ngoroutine 7 [running]:\npanic({0x6b, 0x56})\n\tC:/go/src/runtime/panic.go:859 +0x125\nstore.Save(...)\n\t" + place + " +0x25\nstore.TestSave(...)\n\tC:/w/x_test.go:9 +0x25\n", held, src).where == place);
+    }
     fs::remove_all(top);
 
     // Go's encoder, which gotestsum uses, writes tabs, quotes and returns as numbers.
@@ -2195,6 +2210,11 @@ static void usedByHand() {
     u.folders = {"C:\\app"};
     u.skipped = {2};
     CHECK(u.exitCode() == 2 && contains(useReport(setup, u), "NOT TESTED"));
+    u.left = true;
+    CHECK(contains(useReport(setup, u), "left files in its temp folder") && contains(useReport(setup, u), "C:\\T\\rsheldfile-1\n"));
+    u.running = true;
+    CHECK(!contains(useReport(setup, u), "left files in its temp folder"));
+    u.running = u.left = false;
     u.held = 3;
     CHECK(u.exitCode() == 0 && contains(useReport(setup, u), "No call was stopped for good") && contains(useReport(setup, u), "left out 2 files"));
     u.files.push_back({StoppedCall::Rename, StoppedFile::Later, 5, "C:\\app\\a.tmp", "renamed", 40});
