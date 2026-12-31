@@ -69,12 +69,30 @@ std::string pythonEscaped(std::string_view utf8) {
     return out;
 }
 
+void walk(const std::filesystem::path& root, const std::function<bool(const std::filesystem::path&)>& skip, const std::function<void(const std::filesystem::path&)>& file) {
+    namespace fs = std::filesystem;
+    std::vector<fs::path> folders = {root};
+    while (!folders.empty()) {
+        const fs::path folder = std::move(folders.back());
+        folders.pop_back();
+        std::error_code ec, unknown;
+        for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+            if (it->symlink_status(unknown).type() != fs::file_type::directory) {   // also not a junction
+                if (!it->is_directory(unknown)) file(it->path());
+            } else if (!skip(it->path())) {
+                folders.push_back(it->path());
+            }
+        }
+    }
+}
+
 bool runnerFile(std::wstring_view path) {
     using std::wstring_view;
     auto digits = [](wstring_view s) { return !s.empty() && s.find_first_not_of(L"0123456789") == wstring_view::npos; };
     if (size_t at = path.find(L"\\go-build"); at != wstring_view::npos && digits(path.substr(at + 9, 1))) return true;
     for (wstring_view part : {L"\\.git\\", L"\\__pycache__\\", L"\\.pytest_cache\\", L"\\node-compile-cache\\", L"\\rustdoctest", L"\\jest\\haste-map-",
-                              L"\\jest\\jest-transform-cache-", L"\\jest\\perf-cache-", L"\\node_modules\\.vite"})
+                              L"\\jest\\jest-transform-cache-", L"\\jest\\perf-cache-", L"\\node_modules\\.vite",
+                              L"\\.rapid-failfile-tmp-"})
         if (path.find(part) != wstring_view::npos) return true;
     // coverage.py, which pytest-cov uses: ".coverage", and ".coverage.host.pid12.XaBc" for each process
     if (wstring_view name = path.substr(path.rfind(L'\\') + 1); name == L".coverage" || name.starts_with(L".coverage.") || name.starts_with(L".coverage-")) return true;

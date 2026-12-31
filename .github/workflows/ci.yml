@@ -44,6 +44,13 @@ jobs:
           if ($report -match 'Did not finish|NOT TESTED' -or $report -notmatch 'of 2 steady tests|in 2 steady tests') { throw 'Vitest did not run its tests while files were held' }
           exit 0
       # Only when started by hand: try the action and pack the download.
+      # This stands in for CMake in the next steps. It writes down the folder it was started in and calls the real one.
+      - if: github.event_name == 'workflow_dispatch'
+        run: |
+          $folder = "$env:RUNNER_TEMP\stand-in"
+          mkdir $folder | Out-Null
+          "@>>`"$folder\where.txt`" echo %CD%", "@`"$((Get-Command cmake).Source)`" %*" | Set-Content "$folder\cmake.cmd"
+          $folder >> $env:GITHUB_PATH
       - if: github.event_name == 'workflow_dispatch'
         id: action
         continue-on-error: true
@@ -61,6 +68,9 @@ jobs:
       - if: github.event_name == 'workflow_dispatch'
         run: |
           if ('${{ steps.action.outputs.exit-code }}' -ne '1' -or '${{ steps.plain.outputs.exit-code }}' -ne '1') { throw 'the action did not report the failures in the sample' }
+          $where = @(Get-Content "$env:RUNNER_TEMP\stand-in\where.txt")
+          $where
+          if ($where.Count -ne 4 -or ($where -like "$env:GITHUB_WORKSPACE*")) { throw 'the action did not build in a folder of its own' }
           mkdir dist | Out-Null
           Copy-Item build\Release\rsheldfile.exe, LICENSE, NOTICE, README.md dist
       - if: github.event_name == 'workflow_dispatch'

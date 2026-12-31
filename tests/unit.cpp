@@ -291,7 +291,7 @@ AssertionError: expected 1 to be 2
 }
 
 static void runnerFiles() {
-    for (const wchar_t* path : {L"C:\\T\\go-build12\\b001\\x.exe", L"D:\\p\\.git\\index.lock", L"C:\\T\\jest\\haste-map-1a", L"D:\\p\\.jest-cache\\jest-transform-cache-3b1d06278548d215-869b39dc6cbce45b\\4e\\diff_4e90.map.2810572027", L"D:\\p\\.jest-cache\\haste-map-3b1d06278548d215-1", L"D:\\p\\tests\\__pycache__\\a.pyc",
+    for (const wchar_t* path : {L"C:\\T\\go-build12\\b001\\x.exe", L"D:\\p\\.git\\index.lock", L"C:\\T\\jest\\haste-map-1a", L"D:\\p\\testdata\\rapid\\TestA\\.rapid-failfile-tmp-123", L"D:\\p\\.jest-cache\\jest-transform-cache-3b1d06278548d215-869b39dc6cbce45b\\4e\\diff_4e90.map.2810572027", L"D:\\p\\.jest-cache\\haste-map-3b1d06278548d215-1", L"D:\\p\\tests\\__pycache__\\a.pyc",
                                 L"C:\\T\\r1\\MC2oVyYUqfYr2geQm5mJv\\ssr\\.tmp-1798294818384-to23vi3u5w", L"C:\\T\\r1\\MC2oVyYUqfYr2geQ-5m_v\\client\\fc0811e621fdd4cbc56b3b30b717a39eaa90cf32",
                                 L"D:\\p\\node_modules\\.vite\\vitest\\results.json", L"D:\\p\\node_modules\\.vite-temp\\vitest.config.ts.timestamp-1.mjs", L"D:\\p\\node_modules\\.vitest\\x",
                                 L"D:\\p\\.coverage", L"D:\\p\\.coverage.host.pid1364.XHBpur1x", L"D:\\p\\.coverage-journal"})
@@ -332,6 +332,25 @@ static void evidence() {
 
     e = findEvidence("    store_test.go:5: unlinkat .\\data.db: The process cannot access the file because it is being used by another process.\n", held, src);
     CHECK(e.operation == "delete" && e.code == "32" && e.origin == Origin::Test && !e.countsAsFinding());
+
+    // The message around the error names another held file. What stands beside the error text is meant.
+    {
+        const string t = "C:\\Temp\\r1\\TestSave1\\001\\", used = "The process cannot access the file because it is being used by another process";
+        const std::vector<string> three = {t + "data.db", t + "data.db.tmp1", t + "data.db.bak2"};
+        e = findEvidence("    store_test.go:11: cannot save " + three[0] + ": failed to replace " + three[1] + ": remove " + three[2] + ": " + used + ".\n", three, src);
+        CHECK(e.operation == "delete" && e.heldPath == three[2] && e.countsAsFinding());
+        e = findEvidence("    store_test.go:11: cannot save " + three[2] + ": rename " + three[1] + " " + three[0] + ": " + used + ".\n", three, src);
+        CHECK(e.operation == "rename" && e.heldPath == three[1]);
+        e = findEvidence("    store_test.go:11: cannot save " + three[2] + ": rename " + three[1] + " " + three[0] + ": Access is denied.\n", three, src);
+        CHECK(e.operation == "rename" && e.heldPath == three[0]);
+        e = findEvidence("store.SaveError: cannot save '" + three[0] + "': [WinError 32] " + used + ": '" + three[2] + "'\n", three, src);
+        CHECK(e.heldPath == three[2]);
+        e = findEvidence("Error: cannot save " + three[2] + ": EBUSY: resource busy or locked, rename '" + three[1] + "' -> '" + three[0] + "'\n", three, src);
+        CHECK(e.operation == "rename" && e.heldPath == three[1]);
+        // the file beside the error text was not held, so no held file made this call fail
+        e = findEvidence("    store_test.go:11: cannot save " + three[0] + ": remove " + t + "data.db.old: " + used + ".\n", three, src);
+        CHECK(!e);
+    }
 
     // the folder above a held file was moved
     e = findEvidence("    store_test.go:11: rename C:\\Temp\\r1\\TestSave1\\001\\snap C:\\Temp\\r1\\TestSave1\\001\\done: Access is denied.\n", held, src);
@@ -982,6 +1001,10 @@ static void blocked() {
     }
     followRenames(rotated);
     CHECK(rotated.holds.size() < 60);
+    // a held file whose name changes in nothing but the case, and then to another one
+    Record letters{{renamed(2, "C:\\t\\3\\Data.tmp", "C:\\t\\3\\data.tmp"), renamed(3, "C:\\t\\3\\data.tmp", "C:\\t\\3\\data.db")}, {{"C:\\t\\3\\Data.tmp", 1, 201}}, true};
+    followRenames(letters);
+    CHECK(letters.holds.size() == 3 && letters.holds.back().path == "C:\\t\\3\\data.db" && letters.holds.back().to == 201);
     r.holds.resize(1);
     r.holds[0].to = 1;   // let go before the rename
     followRenames(r);

@@ -24,6 +24,7 @@ int main() {
 #include "process.hpp"
 #include "report.hpp"
 #include "selfcheck.hpp"
+#include "text.hpp"
 #include "windows_util.hpp"
 
 namespace fs = std::filesystem;
@@ -126,8 +127,7 @@ string junitText(const wstring& path, ULONGLONG since, bool& tooLong) {
     std::vector<fs::path> files;
     std::error_code ec;
     if (fs::is_directory(path, ec)) {
-        for (fs::recursive_directory_iterator it(path, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
-            if (it->path().extension() == L".xml") files.push_back(it->path());
+        walk(path, [](const fs::path&) { return false; }, [&](const fs::path& f) { if (f.extension() == L".xml") files.push_back(f); });
         std::sort(files.begin(), files.end());
     } else {
         files.push_back(path);
@@ -150,10 +150,9 @@ string junitText(const wstring& path, ULONGLONG since, bool& tooLong) {
 class Session {
 public:
     explicit Session(const Options& o) : o(o), project(fullPath(o.dir)) {
-        wchar_t temp[MAX_PATH + 1];
-        temp[0] = 0;
-        GetTempPathW(MAX_PATH + 1, temp);
-        work = fullPath(temp) + L"\\rsheldfile-" + std::to_wstring(GetCurrentProcessId());
+        std::vector<wchar_t> temp(32768);
+        GetTempPathW((DWORD)temp.size(), temp.data());
+        if (temp[0]) work = fullPath(temp.data()) + L"\\rsheldfile-" + std::to_wstring(GetCurrentProcessId());
         if (!o.junit.empty()) junit = (fs::path(project) / o.junit).wstring();
         if (!o.keep.empty()) keep = fullPath(o.keep);
     }
@@ -185,6 +184,7 @@ private:
 
 string Session::prepare() {
     if (!fs::is_directory(project)) return "no such folder: " + utf8(project);
+    if (work.empty()) return "Windows gives no temp folder";
     if (!makeNewFolder(work)) return "cannot create " + utf8(work) + ": " + systemText(GetLastError());
     made = true;
     if (!keep.empty()) {

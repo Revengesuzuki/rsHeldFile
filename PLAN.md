@@ -926,6 +926,23 @@ The tests of 0.6.9 passed on Windows Server 2025 on the same day. The fifteen pr
 
 Not finished. Two projects with pytest have been measured, with 3 findings. One finding named the wrong file of the two in a rename, which led to the correction above. A run of another project got stuck in Wine. Go, Rust and Vitest have not been run.
 
+### More results, 31 December 2026
+
+The lists of the first draw were lost, so the other projects were drawn again by the same rules with the seed 20270109. A build close to 0.6.11 made the runs. Everything that decides about these findings was as in 0.6.10.
+
+| | Projects | Findings | False alarms |
+|---|---|---|---|
+| Go | 2 | 76 | 13 |
+| Rust | 3 | 158 | 0 |
+| Vitest | 2 | 44 | 0 |
+| pytest | 1 | 10 | 0 |
+
+In 6 of the false alarms Go printed "failed to replace a: remove b: ...", and the report blamed a. In 6 others both files of "rename a b: ..." were held, and the report named the second one for error 32. In the last one the test library could not save its own notes about a failure. A test showed the first two before the fix, and the saved runs give the right file in all 12 now.
+
+The findings were compared with the source by the line that failed, in groups where many tests call the same function. Tests that the report missed were not counted this time.
+
+One project with Go and one with Vitest are missing from the plan. Of the others that were drawn, some do not build for Windows, some hold fewer than 20 files, and several got stuck under Wine and were stopped after some minutes. The script now ends such runs by itself.
+
 ## First review from start to end, 31 December 2026
 
 Source, action, workflow and README were read, and the parsers and the comparison got broken, empty, very large and hostile input on Linux, with the address and undefined behaviour sanitizers. What it found is listed in CHANGELOG.md under 0.6.10. Most important:
@@ -946,9 +963,21 @@ On Windows Server 2025 the tests also run a program that leaves the job and neve
 
 This review is not clean either, so the count of clean reviews starts again at zero.
 
+## Third review from start to end, 31 December 2026
+
+First the action. Up to 0.6.8 it started CMake in the folder of the project that uses it, and files there could influence the build. A test with CMake for Windows under Wine and a harmless file showed it. Now the build starts in an empty folder. 0.6.10 came out with this and with the fixes of the first two reviews, without waiting for the rest of this one. `ci.yml` checks the folder when started by hand.
+
+Then everything in `src` was read again, line by line, this time looking for what happens when Windows refuses something. Three faults came out of it. A folder that cannot be read ended the search for source files and JUnit XML files, a rename that changes only the case lost the hold, and `C:.` in `PATH` passed for a folder. The first two were seen to fail in a test before the fix, the first one under Wine. The third was found by reading, and its test was only run after the fix. Under Wine, `TMP` with too long a path led the tool to the root of the drive. Windows Server 2025 uses another temp folder then, so this is no fault there, but the tool now stops if it gets no temp folder at all.
+
+`compare`, `explainAlone` and the report got 30,000 sets of made-up runs with the sanitizers on: random names, paths, orders of events, output of all runners mixed line by line, and random source files. Nothing came up, and no set took longer than 0.1 seconds. The measurement above then found one more fault, a wrong file name.
+
+Not tried, as before: a drive other than NTFS on Windows, a network drive, a runner without CMake on Windows, and running out of memory.
+
+This review found faults, so the count of clean reviews stays at zero.
+
 ## Next
 
-0. 0.6.9 will not be released. Its changes come out with the next release. The action example in README.md points to v0.6.8 until then, with a line of `options` that later versions do not need. Take that line out with the next release.
-1. No new features. Finish the measurement with Go, Rust, Vitest and pytest.
+0. 0.6.9 was never released by itself. Its changes came out with 0.6.10.
+1. No new features. The measurement lacks one project with Go and one with Vitest.
 2. Review everything from start to end: source, action, workflows and the commands in the README, with broken, empty, very large and hostile input. The tool must not crash, and must not delete or change files of the user.
 3. The final version is due on 7 January 2027 (moved forward from 23 January on 31 December). It needs two reviews in a row without a finding, green tests on `main`, a package tried on a clean machine, and the action tried in another public repository.

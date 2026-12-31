@@ -104,18 +104,45 @@ bool namesInFolder(const string& text, const string& name, string_view path) {
     return false;
 }
 
+// What the failed call printed beside the error text: "remove a: <text>" and "rename a b: <text>" in Go,
+// "<text>: 'a' -> 'b'" in Python, "<text>, rename 'a' -> 'b'" in Node. Paths further away belong to the messages
+// around it. "text" is a normalPath. Empty if there is no whole path beside it.
+string_view besideError(string_view text) {
+    auto whole = [](string_view s) { return contains(s, ":\\") || contains(s, "%temp%"); };
+    for (auto& [words, code] : errorTexts()) {
+        const size_t at = text.rfind(words);
+        if (at == string_view::npos) continue;
+        string_view before = text.substr(0, at), after = text.substr(at + words.size());
+        if (const size_t end = before.rfind(": "); end != string_view::npos && !contains(before.substr(end), "\\")) {   // "the process cannot access the file because it is "
+            before = before.substr(0, end);
+            if (const size_t from = before.rfind(": "); from != string_view::npos) before.remove_prefix(from + 2);
+            for (string_view call : {"remove ", "unlinkat ", "rename ", "open "})
+                if (before.starts_with(call) && whole(before)) return before;
+        }
+        if (after.starts_with(".")) after.remove_prefix(1);
+        if (const size_t from = after.find(", "); after.starts_with(": ") && !after.starts_with(": '") && !after.starts_with(": \"") && from != string_view::npos && from < 60) after.remove_prefix(from);   // "ebusy: resource busy or locked, "
+        if ((after.starts_with(": '") || after.starts_with(": \"") || after.starts_with(", ")) && whole(after)) return after;
+    }
+    return {};
+}
+
 // The held file itself, or a folder above it that the program tried to move. On a line that has
 // no error text of its own only the full path counts: a file named LOG would match any sentence.
 string heldPathIn(string_view line, const std::vector<string>& held, bool fullOnly) {
     string text = normalPath(line);
+    const string beside(besideError(text));
+    if (!beside.empty()) text = beside;
     // Both names of a rename may be held files. Error 32 is about the first, error 5 about the second.
     const size_t arrow = text.find(" -> ");
-    const string code = arrow == string::npos ? "" : errorCode(line);
+    const string code = errorCode(line);
     const string* any = nullptr;
     for (const string& path : held) {
         string p = normalPath(path);
         if (!namesPath(text, p)) continue;
-        const bool first = arrow != string::npos && namesPath(string_view(text).substr(0, arrow), p);
+        // Go has no arrow: "rename a b"
+        const bool pair = arrow == string::npos && text.starts_with("rename ") && !beside.empty();
+        const bool first = pair ? !text.ends_with(p) : arrow != string::npos && namesPath(string_view(text).substr(0, arrow), p);
+        if (arrow == string::npos && !pair) return path;
         if ((code != "32" && code != "5") || first == (code == "32")) return path;
         if (!any) any = &path;
     }
@@ -489,7 +516,8 @@ void findOrigin(Evidence& e, const std::vector<string>& lines, size_t at, Source
 
 // The error line may not say what was called, but pytest's "> code" line above it does.
 string operationNear(const std::vector<string>& lines, size_t at) {
-    string op = operationIn(lines[at]);
+    string op = operationIn(besideError(normalPath(lines[at])));
+    if (op == "file access") op = operationIn(lines[at]);
     for (size_t i = at; op == "file access" && i-- > 0 && i + 14 > at;)
         if (lines[i].starts_with(">")) return operationIn(string_view(lines[i]).substr(1));
     size_t from = at;
@@ -520,7 +548,7 @@ Evidence evidenceAt(const std::vector<string>& lines, size_t at, const std::vect
     string code = errorCode(lines[at]);
     if (code.empty()) return e;
     string path = heldPathIn(lines[at], held, false);
-    for (size_t d = 1; path.empty() && d <= 3; d++) {   // some runners put the path on a line nearby
+    for (size_t d = 1; path.empty() && d <= 3 && besideError(normalPath(lines[at])).empty(); d++) {   // some runners put the path on a line nearby
         if (at >= d) path = heldPathIn(lines[at - d], held, true);
         if (path.empty() && at + d < lines.size()) path = heldPathIn(lines[at + d], held, true);
     }
@@ -581,26 +609,21 @@ string errorCode(string_view line) {
 
 void Sources::index() {
     indexed = true;
-    std::error_code ec;
-    fs::recursive_directory_iterator it(fs::path(std::u8string(root.begin(), root.end())), fs::directory_options::skip_permission_denied, ec), end;
-    for (; !ec && it != end; it.increment(ec)) {
-        auto u8 = it->path().filename().u8string();
-        string name = lower(string(u8.begin(), u8.end()));
-        if (it->is_directory(ec)) {
-            if (name == ".git" || name == "node_modules" || it->is_symlink(ec)) it.disable_recursion_pending();
-            continue;
-        }
+    auto text = [](const fs::path& p) {
+        const std::u8string s = p.u8string();
+        return string(s.begin(), s.end());
+    };
+    auto skip = [&](const fs::path& folder) { const string name = lower(text(folder.filename())); return name == ".git" || name == "node_modules"; };
+    walk(fs::path(std::u8string(root.begin(), root.end())), skip, [&](const fs::path& found) {
+        const string name = lower(text(found.filename())), path = text(found);
         if (name.ends_with(".go") || name.ends_with(".rs") || name.ends_with(".py")) {
-            auto full = it->path().u8string();
-            byName.emplace(name, string(full.begin(), full.end()));
+            byName.emplace(name, path);
         }
         for (string_view ext : {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"}) {
-            auto full = it->path().u8string();
-            string path(full.begin(), full.end());
             if (name.ends_with(ext) && (contains(name, "setup") || isTestFile(string_view(path).substr(std::min(path.size(), root.size() + 1))))) nodeTests.push_back(path), byName.emplace(name, path);
             else if (name.ends_with(ext)) nodeCode.emplace(name, path);
         }
-    }
+    });
 }
 
 std::vector<string> readLines(const string& path) {
