@@ -178,6 +178,7 @@ Results readPytest(string_view output) {
         {"PASSED", Status::Pass}, {"FAILED", Status::Fail}, {"ERROR", Status::Fail}, {"SKIPPED", Status::Skip}, {"XFAIL", Status::Skip}, {"XPASS", Status::Pass}};
     Builder b;
     std::vector<std::pair<string, string>> sections;   // heading and text of each failure
+    std::vector<size_t> collecting;                    // those of files that could not be imported
     bool inSection = false;
     for (const string& line : splitLines(output)) {
         // "____ TestX.test_y ____", with a single underscore on each side when the name is long
@@ -185,6 +186,7 @@ Results readPytest(string_view output) {
             string head = line.substr(from, line.find_last_of(' ') - from);
             for (string_view p : {"ERROR at setup of ", "ERROR at teardown of ", "ERROR at call of "})
                 if (head.starts_with(p)) head.erase(0, p.size());
+            if (head.starts_with("ERROR collecting ")) collecting.push_back(sections.size());
             sections.emplace_back(head, "");
             inSection = true;
             continue;
@@ -195,12 +197,13 @@ Results readPytest(string_view output) {
             continue;
         }
         // "ERROR tests/a.py - ...": a file that could not be imported stands for its tests
-        for (auto& [head, text] : sections)
-            if (head.starts_with("ERROR collecting ") && line.starts_with("ERROR " + head.substr(17)) && !contains(line, "::")) {
-                TestResult& t = b.at(head.substr(17));
-                t.status = Status::Fail;
-                t.detail = text;
-            }
+        if (line.starts_with("ERROR ") && !contains(line, "::"))
+            for (size_t n : collecting)
+                if (const string file = sections[n].first.substr(17); line.compare(6, file.size(), file) == 0) {
+                    TestResult& t = b.at(file);
+                    t.status = Status::Fail;
+                    t.detail = sections[n].second;
+                }
         for (auto [word, status] : words) {
             string id;
             if (line.starts_with(string(word) + " ")) {   // summary: "FAILED path::name - message"
@@ -220,13 +223,16 @@ Results readPytest(string_view output) {
             break;
         }
     }
+    std::unordered_map<string, std::vector<size_t>> byHead;
+    for (size_t n = 0; n < sections.size(); n++) byHead[sections[n].first].push_back(n);
     for (TestResult& t : b.out.tests) {
         size_t cut = t.name.find("::");
         if (cut == string::npos) continue;
         string file = baseName(t.name.substr(0, cut)), key = t.name.substr(cut + 2);
         for (size_t p; (p = key.find("::")) != string::npos;) key.replace(p, 2, ".");
-        for (auto& [head, text] : sections)
-            if (head == key && contains(text, file)) t.detail += text;
+        if (auto it = byHead.find(key); it != byHead.end())
+            for (size_t n : it->second)
+                if (contains(sections[n].second, file)) t.detail += sections[n].second;
     }
     b.out.format = "pytest";
     return b.out;
@@ -291,6 +297,7 @@ Results readCargo(string_view output) {
         std::set<string> failed;
         bool list = false;                // inside the last "failures:"
         string block;                     // the test whose output is being read
+        size_t outer = string::npos;      // the nearest program around this one that has a block
     };
     Builder b;
     if (auto lines = splitLines(output); std::none_of(lines.begin(), lines.end(), [&](const string& l) { return starts(trim(l)) || starts(string_view(l).substr(l.rfind(" ... ") == string::npos ? 0 : l.rfind(" ... ") + 5)); })) return b.out;
@@ -309,7 +316,8 @@ Results readCargo(string_view output) {
         if ((line.starts_with("     Running ") && line.ends_with(")")) || line.starts_with("   Doc-tests ")) {
             open.assign(1, {});
         } else if (starts(rest)) {
-            open.emplace_back();
+            const size_t outer = open.back().block.empty() ? open.back().outer : open.size() - 1;
+            open.emplace_back().outer = outer;
         } else if (line.starts_with("---- ") && line.ends_with(" ----")) {
             string name = line.substr(5, line.size() - 10);
             for (string_view tail : {" stdout", " stderr"})
@@ -324,8 +332,8 @@ Results readCargo(string_view output) {
                 if (!own.empty() && b.at(own).status == Status::Started) b.set(own, open.back().failed.contains(name) ? Status::Fail : Status::Pass);
             open.pop_back();
             if (open.empty()) open.emplace_back();
-        } else if (auto p = std::find_if(open.rbegin(), open.rend(), [](const Program& x) { return !x.block.empty(); }); p != open.rend()) {
-            addLine(b.at(p->block).detail, line);
+        } else if (const size_t reader = open.back().block.empty() ? open.back().outer : open.size() - 1; reader != string::npos) {
+            addLine(b.at(open[reader].block).detail, line);
         } else if (open.back().list) {
             open.back().failed.emplace(text);
         }

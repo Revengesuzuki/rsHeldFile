@@ -83,7 +83,10 @@ bool Holder::watchFolder(const std::wstring& root, bool folderNames, std::string
 }
 
 void Holder::stop() {
-    stopping = true;
+    {
+        std::lock_guard g(m);   // or work() could look at "stopping" before this and go to sleep after it
+        stopping = true;
+    }
     wake.notify_all();
     for (std::thread& t : threads) t.join();
     threads.clear();

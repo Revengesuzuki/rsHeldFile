@@ -1,5 +1,7 @@
 #include "process.hpp"
 
+#include <algorithm>
+#include <atomic>
 #include <map>
 #include <thread>
 
@@ -85,11 +87,14 @@ bool endsWith(const wstring& s, const wchar_t* end) {
     return s.size() >= n && _wcsicmp(s.c_str() + s.size() - n, end) == 0;
 }
 
+// A path from the project folder on, such as ".\\test.exe"
+bool relativePath(const wstring& s) { return s.find_first_of(L"\\/") != wstring::npos && s[0] != L'\\' && s[0] != L'/' && s.find(L':') == wstring::npos; }
+
 // A name without a folder. Words that cmd handles itself are not programs.
 bool bareName(const wstring& s) {
     if (s.empty()) return false;
     for (wchar_t c : s)
-        if (!iswalnum(c) && !wcschr(L"_-+.", c)) return false;
+        if (c < 32 || wcschr(L"\\/:*?\"<>|&^%", c)) return false;
     for (const wchar_t* own : {L"assoc", L"call", L"cd", L"chdir", L"cls", L"copy", L"date", L"del", L"dir", L"echo", L"endlocal", L"erase", L"exit", L"for", L"ftype", L"goto", L"if", L"md", L"mkdir",
                                L"mklink", L"move", L"path", L"pause", L"popd", L"prompt", L"pushd", L"rd", L"rem", L"ren", L"rename", L"rmdir", L"set", L"setlocal", L"shift", L"start", L"time", L"title", L"type", L"ver", L"verify", L"vol"})
         if (_wcsicmp(s.c_str(), own) == 0) return false;
@@ -103,7 +108,6 @@ wstring shell() {
     return wstring(buf.data(), GetSystemDirectoryW(buf.data(), (UINT)buf.size())) + L"\\cmd.exe";
 }
 
-// Output in the old console code page would break the path comparison later.
 std::string toUtf8(const std::string& s) {
     if (s.empty() || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), (int)s.size(), nullptr, 0)) return s;
     int n = MultiByteToWideChar(CP_ACP, 0, s.data(), (int)s.size(), nullptr, 0);
@@ -112,13 +116,39 @@ std::string toUtf8(const std::string& s) {
     return utf8(w);
 }
 
+// Output in the old console code page would break the path comparison later. Line by line, because
+// one test may print such text, or no text at all, and the others UTF-8.
+std::string linesToUtf8(std::string s) {
+    if (s.empty() || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), (int)s.size(), nullptr, 0)) return s;
+    std::string out;
+    for (size_t from = 0, to; from < s.size(); from = to) {
+        to = std::min(s.find('\n', from), s.size() - 1) + 1;
+        out += toUtf8(s.substr(from, to - from));
+    }
+    return out;
+}
+
 }   // namespace
 
 ProcessResult runCommand(const std::vector<wstring>& command, const wstring& folder, const std::vector<std::pair<wstring, wstring>>& variables, int timeoutSeconds) {
     ProcessResult r;
     // "go test && x" is one argument and needs cmd. So do npm, npx and friends, which are .cmd files.
-    const bool whole = command.size() == 1 && command[0].find_first_of(L" \t") != wstring::npos;
-    const wstring first = command.empty() ? L"" : whole ? command[0].substr(0, command[0].find_first_of(L" \t")) : command[0];
+    wstring first = command.empty() ? L"" : command[0], after;   // the program, and what follows it in the same argument
+    bool whole = false, quoted = false;
+    if (command.size() == 1) {
+        const wchar_t* blank = L" \t\r\n";
+        first.erase(0, std::min(first.size(), first.find_first_not_of(blank)));
+        first.resize(first.find_last_not_of(blank) + 1);
+        const size_t close = first.starts_with(L"\"") ? first.find(L'"', 1) : wstring::npos;
+        size_t end = close != wstring::npos ? close + 1 : first.find_first_of(L" \t\r\n&|<>");
+        whole = first.find_first_of(blank) != wstring::npos || close != wstring::npos || (end != wstring::npos && bareName(first.substr(0, end)));
+        if (whole) {
+            after = first.substr(std::min(end, first.size()));
+            first.resize(std::min(end, first.size()));
+            quoted = close != wstring::npos && bareName(first.substr(1, close - 1));
+            if (quoted) first = first.substr(1, close - 1);
+        }
+    }
     wstring program;
     if (bareName(first)) {
         program = onPath(first);
@@ -129,8 +159,10 @@ ProcessResult runCommand(const std::vector<wstring>& command, const wstring& fol
                     return r;
                 }
     } else if (!whole && !command.empty()) {
+        // The command runs in "folder", and Windows would start from the folder that this tool runs in.
         std::vector<wchar_t> found(32768);
-        DWORD n = SearchPathW(nullptr, first.c_str(), L".exe", (DWORD)found.size(), found.data(), nullptr);
+        const wstring path = relativePath(first) ? fullPath(folder + L"\\" + first) : first;
+        DWORD n = SearchPathW(nullptr, path.c_str(), L".exe", (DWORD)found.size(), found.data(), nullptr);
         if (n && n < found.size()) program.assign(found.data(), n);
     }
     wstring line, rest;
@@ -138,9 +170,14 @@ ProcessResult runCommand(const std::vector<wstring>& command, const wstring& fol
     const bool direct = !whole && (endsWith(program, L".exe") || endsWith(program, L".com"));
     if (direct) line = quote(first) + rest;
     else {
-        const wstring start = program.empty() || !bareName(first) ? (whole || command.size() == 1 ? first : quote(first)) : L"\"" + program + L"\"";
+        const wstring start = !program.empty() && bareName(first) ? L"\"" + program + L"\"" : quoted ? L"\"" + first + L"\"" : command.size() == 1 ? first : quote(first);
         program = shell();
-        line = quote(program) + L" /d /s /c \"" + start + (whole ? command[0].substr(first.size()) : rest) + L"\"";
+        const wstring all = start + after + rest;
+        if (all.find_first_of(L"\r\n") != wstring::npos) {   // cmd would leave out everything after the first line
+            r.error = "the test command has more than one line. Join the lines with &&, or put them in a script";
+            return r;
+        }
+        line = quote(program) + L" /d /s /c \"" + all + L"\"";
     }
 
     SECURITY_ATTRIBUTES inherit{sizeof inherit, nullptr, TRUE};
@@ -177,12 +214,18 @@ ProcessResult runCommand(const std::vector<wstring>& command, const wstring& fol
     ResumeThread(pi.hThread);
 
     HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    std::atomic<bool> enough = false;
     std::thread reader([&] {
         char buf[65536];
         DWORD n;
-        while (ReadFile(read, buf, sizeof buf, &n, nullptr) && n)
-            if (r.output.size() + n <= maxOutput) r.output.append(buf, n);
-            else r.tooLong = true;   // read on, or the program would wait for us
+        while (!enough && ReadFile(read, buf, sizeof buf, &n, nullptr) && n) {
+            try {
+                if (r.output.size() + n <= maxOutput) r.output.append(buf, n);
+                else r.tooLong = true;   // read on, or the program would wait for us
+            } catch (const std::exception&) {   // out of memory
+                r.tooLong = true;
+            }
+        }
         SetEvent(done);
     });
     if (WaitForSingleObject(pi.hProcess, timeoutSeconds * 1000) == WAIT_TIMEOUT) r.timedOut = true;
@@ -192,13 +235,17 @@ ProcessResult runCommand(const std::vector<wstring>& command, const wstring& fol
     r.exitCode = r.timedOut ? 1 : code;
     TerminateJobObject(job, 1);   // ends leftovers, which also closes the pipe
     WaitForSingleObject(pi.hProcess, 5000);
-    if (WaitForSingleObject(done, 5000) == WAIT_TIMEOUT) CancelIoEx(read, nullptr);   // something left the job and kept the pipe
+    if (WaitForSingleObject(done, 5000) == WAIT_TIMEOUT) {   // something left the job and kept the pipe, and it may go on printing
+        enough = true;
+        do CancelIoEx(read, nullptr);
+        while (WaitForSingleObject(done, 20) == WAIT_TIMEOUT);
+    }
     reader.join();
     CloseHandle(done);
     CloseHandle(read);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     CloseHandle(job);
-    r.output = toUtf8(r.output);
+    r.output = linesToUtf8(std::move(r.output));
     return r;
 }

@@ -95,7 +95,15 @@ size_t pythonRandom(const string& s) {
 }   // namespace
 
 string nameShape(string_view name) {
-    if (size_t cut = name.rfind('\\'); cut != string_view::npos) return nameShape(name.substr(0, cut)) + '\\' + nameShape(name.substr(cut + 1));
+    if (contains(name, "\\")) {   // each folder by itself, without recursion: there may be thousands
+        string path;
+        for (size_t from = 0, to; from <= name.size(); from = to + 1) {
+            to = std::min(name.find('\\', from), name.size());
+            if (from) path += '\\';
+            path += nameShape(name.substr(from, to - from));
+        }
+        return path;
+    }
     string s = lower(name), out;
     const size_t random = pythonRandom(s);
     for (size_t i = 0; i < s.size();) {
@@ -189,6 +197,16 @@ std::vector<BlockedRename> blockedRenames(const std::vector<const Record*>& plai
     for (const FileEvent& e : plain[0]->events)
         if (e.kind == FileEvent::Renamed) turns.try_emplace((e.folder ? "folder " : "") + nameShape(normalPath(e.path)), (int)turns.size());
 
+    // The holds by path and by folder, so that thousands of them are not all compared with every file
+    std::vector<std::pair<string, size_t>> holds;
+    std::unordered_map<string, std::vector<size_t>> holdsIn;
+    for (size_t i = 0; i < held.holds.size(); i++) {
+        holds.emplace_back(normalPath(held.holds[i].path), i);
+        holdsIn[folderOf(holds.back().first)].push_back(i);
+    }
+    std::vector<std::pair<string, size_t>> sorted = holds;
+    std::sort(sorted.begin(), sorted.end());
+
     std::set<string> seen;
     for (size_t i = 0; i < held.events.size(); i++) {
         const FileEvent& e = held.events[i];
@@ -223,8 +241,15 @@ std::vector<BlockedRename> blockedRenames(const std::vector<const Record*>& plai
         if (auto it = turns.find(place); it != turns.end()) b.turn = it->second;
 
         // Which held file was in the way?
-        for (const Hold& h : held.holds) {
-            string p = normalPath(h.path);
+        std::vector<size_t> near;
+        if (auto it = holdsIn.find(folderOf(path)); it != holdsIn.end()) near = it->second;
+        if (e.folder) {
+            for (auto it = std::lower_bound(sorted.begin(), sorted.end(), std::pair(path + '\\', size_t(0))); it != sorted.end() && it->first.starts_with(path + '\\'); ++it) near.push_back(it->second);
+            std::sort(near.begin(), near.end());
+        }
+        for (size_t n : near) {
+            const Hold& h = held.holds[n];
+            const string& p = holds[n].first;
             bool itself = p == path && !held.allowDelete;
             bool inside = e.folder && p.size() > path.size() + 1 && p.starts_with(path) && p[path.size()] == '\\';
             bool target = p != path && folderOf(p) == folderOf(path) && h.to >= e.ms && shapes.contains(nameShape(baseName(p)));
