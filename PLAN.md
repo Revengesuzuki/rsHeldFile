@@ -1086,7 +1086,7 @@ The first was shown by a test on Windows, the others by unit tests, all of which
 | What | State |
 |---|---|
 | The feature, tried on real programs | done, by scripts. Nobody used it by hand |
-| Tests on Windows | green after the seventh review |
+| Tests on Windows | green after the seventh review, in pull request 24 |
 | A clean review from start to end | open, the seventh review found four faults |
 | No harm, with the new code | done after the sixth review: 87 entries, no difference, nothing left running, no connection. To be done again with the code of the seventh. Except for what is waiting |
 | Package on a clean machine, every command of the README | done |
@@ -1143,13 +1143,21 @@ Python's `mmap` keeps the file open by itself, so it is the first table that cou
 
 Lock files were wrong at first, because programs have other code for them on Windows. A file with a lock is only a hint now, 16 in this measurement. Python, Node and Rust projects were not measured, nor was a real Windows machine: its log would show findings of other projects.
 
+**The 12 wrong findings** came from a module whose own code for Windows has `FILE_SHARE_DELETE`. The tool now looks for that word in the repository, not in `vendor`, where a library only names the constant. If it is there, deletes and renames of open files are a hint and do not count. A replaced file and a renamed folder still count, because sharing does not help there. In a module of that kind 12 findings became hints. The price: in such a project a real finding is only a hint too.
+
+**Signals again.** The 10 of 3,000 were measured with one process. With four that delete at the same time, 1,600 to 1,900 of 3,000 deletes in each ended with `EINTR`, because the helper looked at the files of one call while the others waited unseen. Now one thread does nothing but receive the calls. With four processes 94 to 111 of 12,000 deletes were interrupted, with twelve 264 to 350 of 33,000 to 36,000, with one 19 to 46 of 3,000. All that with 5,000 signals a second and a handler that does not restart calls. Zero is not possible in this way: the kernel lets a signal through until the call was received. Two other ways were tried and were worse: several threads that take turns, and a thread that stays awake for 50 to 500 microseconds.
+
+**Python, Node and Rust, 31 December 2026.** 19 projects, most of which work with files, not picked for their result: 9 in Python, 5 in Rust and 5 in Node. Five more in Rust did not build here. In 7 of them many tests failed or did not run here, also because something was missing, so they say little. One finding, a Rust test that deletes the folder it stands in. The source agrees. One hint, a lock file in Python. No false alarm was found, but these projects also show little that could be one. Whether something was missed is not known. Three modules of Go were run too: 12 hints in one, nothing in the others.
+
+**The same machine before and after, on Linux.** 11 calls of the tool, with wrong arguments, a program that does not exist, a command that fails and one that leaves something behind. The files, rights, times and links in the project, home and temp folder were the same, except for the time of the temp folder, in which the test had made a file. No socket was opened, and the tool wrote no file. The thread sanitizer reported nothing. That was in a container, not on a runner.
+
 **Which test it was** is told if Go or pytest named the temp folder after the test. For others nothing shows it.
 
 **False alarms looked for:** SQLite, `tempfile`, `multiprocessing`, Git, `sed`, `sort` and GCC delete or rename open files only in `/dev/shm` and, with SQLite, a `-shm` file. Both are left out.
 
 **Traps found.** A process keeps the filter for its whole life, and if nobody listens, its deletes fail. So a helper process listens until the last one has ended. A delete that a program made three seconds after the command had ended still worked. What happens if somebody kills the helper itself was not tried. `sudo` does not work in the watched command.
 
-**Open:** projects in Python, Node and Rust. One of two names of a running program, on Windows. The action on Linux, which needs a change in `action.yml`. A clean review. The same machine before and after, on Linux.
+**Open:** the tests for Windows on this branch with the newest code. One of two names of a running program, on Windows. The action on Linux, which needs a change in `action.yml`. A clean review.
 
 ## 3.0.0: how long a program endures, chosen on 31 December 2026
 
@@ -1160,3 +1168,13 @@ Lock files were wrong at first, because programs have other code for them on Win
 **Left out:** names that Windows does not allow, such as `CON` or two that differ in the case only. That is useful too, but has nothing to do with held files, and other tools check names in a repository.
 
 **The riskiest part**, to be tried before any code: is the limit the same in each run? A loop with random waits has no sharp limit, and tests that run at the same time shift it. If two searches for the same test differ by more than one step, only a range can be told, and if the range is wide, the feature is worth nothing. Then another one is chosen.
+
+**The trial, 31 December 2026.** A small program saves a file, renames it and tries again in different ways. It ran 6 times for each hold time from 100 to 400 ms, in steps of 20, one save after the other, under Wine:
+
+| It tries again | Always worked up to | Failed always from |
+|---|---|---|
+| 10 times, 20 ms apart | 200 ms | 220 ms |
+| 8 times, 1 to 128 ms, doubled each time | 240 ms | 260 ms |
+| with growing random waits, for 250 ms | 260 ms | not up to 400 ms, where 1 of 6 worked |
+
+A loop with fixed waits has the same limit in each run. One with random waits has none, and the report has to give both ends: "always worked up to 260 ms, failed at times from 280 ms". That is still an answer to whether the loop is long enough, so the feature stays. Not tried: Windows itself, tests that run at the same time, and a real project. A fourth way of trying again was in the program too, but the tool let its file through as the fourth with a similar name, so it says nothing. `limit` has to deal with that. Each hold time costs a whole run, so the search should halve the range and take only tests that rename or delete.
