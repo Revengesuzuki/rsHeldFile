@@ -300,7 +300,8 @@ static void runnerFiles() {
         CHECK(runnerFile(path));
     for (const wchar_t* path : {L"D:\\p\\go-builder\\x", L"D:\\p\\data\\.tmp-1798294818384-to23vi3u5w", L"C:\\T\\r1\\MC2oVyYUqfYr2geQm5mJv\\ssr\\data.json", L"C:\\T\\MC2oVyYUqfYr2geQm5mJv\\.tmp-1798294818384-to23vi3u5w",
                                 L"C:\\T\\pytest-of-runneradmin1\\pytest-0\\a.tmp", L"D:\\p\\node_modules\\conf\\a.tmp", L"D:\\p\\haste-map-new\\a.tmp", L"D:\\p\\jest-transform-cache-x\\a.tmp", L"C:\\T\\MC2oVyYUqfYr2geQm5mJ\\ssr\\.tmp-1798294818384-to23vi3u5w",
-                                L"D:\\p\\.coveragerc", L"D:\\p\\coverage\\a.json"})
+                                L"D:\\p\\.coveragerc", L"D:\\p\\coverage\\a.json",
+                                L"C:\\T\\MC2oVyYUqfYr2geQm5mJv\\ssr\\.tmp-12", L"C:\\T\\MC2oVyYUqfYr2geQm5mJv\\ssr\\.tmp-1798294818384"})
         CHECK(!runnerFile(path));
 }
 

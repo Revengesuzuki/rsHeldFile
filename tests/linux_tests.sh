@@ -108,6 +108,16 @@ import fcntl, os
 f = open('flock', 'w'); fcntl.flock(f, fcntl.LOCK_EX); os.unlink('flock')
 g = open('lockf', 'w'); fcntl.lockf(g, fcntl.LOCK_EX); os.rename('lockf', 'lockf2')"
 expect "a locked file is only a hint" 0 'depends on .* \(2\)' 'WINDOWS WOULD'
+rm -r shares
+cat >names.py <<'P'
+# Measured on Windows: a file is only in the way under the name that it was opened with
+import os
+f = open('one', 'w'); os.link('one', 'two'); os.link('one', 'three'); os.link('one', 'four')
+os.unlink('two'); os.rename('three', 'three2'); open('new', 'w').close(); os.replace('new', 'four')
+P
+open -- python3 names.py; expect "another name of an open file" 0 'Nothing in use was'
+open -- python3 -c "import os; f = open('five', 'w'); os.link('five', 'six'); os.unlink('five')"
+expect "the name that it was opened with" 1 'STILL IN USE \(1\)'
 open -- python3 good.py;  expect "files that were closed first" 0 'Nothing in use was'
 open -- sh -c 'exit 3';   expect "exit code of the command" 2 'exit code 3'
 open -- no-such-program;  expect "no such program" 2 'cannot start no-such-program'
