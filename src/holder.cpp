@@ -50,6 +50,11 @@ Holder::Holder(bool allowDelete, int holdMs, std::vector<std::wstring> names, bo
     if (tell) port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1);
 }
 
+Holder::Moment Holder::moment() {
+    std::lock_guard g(clock);
+    return {(long long)GetTickCount64(), ++moments};
+}
+
 int Holder::skippedBy(const std::wstring& path) const {
     if (skip.empty()) return -1;
     std::wstring p = path;   // every part of the path is compared, so a folder name covers all in it
@@ -100,7 +105,7 @@ void Holder::stop() {
     for (std::thread& t : threads) t.join();
     threads.clear();
     // Each folder has a thread and a list of its own. What happened first has to stand first.
-    std::stable_sort(events.begin(), events.end(), [](const FileEvent& a, const FileEvent& b) { return a.ms < b.ms; });
+    std::stable_sort(events.begin(), events.end(), [](const FileEvent& a, const FileEvent& b) { return a.order < b.order; });
     for (Open& o : open) release(o);
     open.clear();
     if (listener.joinable()) {
@@ -128,6 +133,7 @@ void Holder::watch(HANDLE folder, std::wstring root, bool folderNames, HANDLE re
     bool first = true;
     std::wstring oldName;
     std::vector<FileEvent> seen;
+    ULONGLONG end = 0;   // when to stop at the latest
     auto each = [&](auto&& f) {
         for (char* p = (char*)buffer.data();;) {
             auto* n = (FILE_NOTIFY_INFORMATION*)p;
@@ -146,8 +152,10 @@ void Holder::watch(HANDLE folder, std::wstring root, bool folderNames, HANDLE re
         if (first) SetEvent(ready);
         first = false;
         DWORD bytes = 0;
-        bool last = false;   // after the program has ended, wait until nothing new comes in
-        while (WaitForSingleObject(o.hEvent, 50) == WAIT_TIMEOUT && !(last = stopping)) {}
+        // After the program has ended, wait until nothing new comes in. Another program may never be done.
+        if (stopping && !end) end = GetTickCount64() + 2000;
+        bool last = end && GetTickCount64() > end;
+        for (bool ending = stopping; !last && WaitForSingleObject(o.hEvent, 50) == WAIT_TIMEOUT; ending = stopping) last = ending;   // 50 ms from the end on
         if (last) {
             CancelIoEx(folder, &o);
             GetOverlappedResult(folder, &o, &bytes, TRUE);
@@ -158,17 +166,17 @@ void Holder::watch(HANDLE folder, std::wstring root, bool folderNames, HANDLE re
             lostEvents++;
             continue;
         }
+        const Moment now = moment();   // before the files are held, so that no call to them is older
         if (holdMs && !folderNames && !stopping)
             each([&](DWORD action, const std::wstring& path) {
                 if (action == FILE_ACTION_ADDED || action == FILE_ACTION_RENAMED_NEW_NAME) found(path, action == FILE_ACTION_RENAMED_NEW_NAME);
             });
-        long long now = (long long)GetTickCount64();
         each([&](DWORD action, const std::wstring& path) {
             if (action == FILE_ACTION_RENAMED_OLD_NAME) oldName = path;
             else if (runnerFile(path) || skippedBy(path) >= 0) return;
-            else if (action == FILE_ACTION_ADDED) seen.push_back({FileEvent::Added, now, utf8(path), {}, folderNames});
-            else if (action == FILE_ACTION_REMOVED) seen.push_back({FileEvent::Removed, now, utf8(path), {}, folderNames});
-            else if (action == FILE_ACTION_RENAMED_NEW_NAME) seen.push_back({FileEvent::Renamed, now, utf8(oldName), utf8(path), folderNames});
+            else if (action == FILE_ACTION_ADDED) seen.push_back({FileEvent::Added, now.ms, utf8(path), {}, folderNames, now.order});
+            else if (action == FILE_ACTION_REMOVED) seen.push_back({FileEvent::Removed, now.ms, utf8(path), {}, folderNames, now.order});
+            else if (action == FILE_ACTION_RENAMED_NEW_NAME) seen.push_back({FileEvent::Renamed, now.ms, utf8(oldName), utf8(path), folderNames, now.order});
         });
     }
     {
@@ -225,7 +233,7 @@ void Holder::found(const std::wstring& path, bool renamed) {
 
 void Holder::keep(HANDLE h, const std::wstring& path, bool renamed) {
     Told* t = nullptr;
-    const long long now = (long long)GetTickCount64();
+    const Moment now = moment();
     if (port) {   // first of all, because the program may be about to rename the file
         t = new Told;
         t->handle = h;
@@ -239,8 +247,8 @@ void Holder::keep(HANDLE h, const std::wstring& path, bool renamed) {
     }
     double delay = sinceCreation(h);
     std::lock_guard g(m);
-    files.push_back({utf8(path), delay, renamed, now});
-    open.push_back({h, (ULONGLONG)now + holdMs, t});
+    files.push_back({utf8(path), delay, renamed, now.ms});
+    open.push_back({h, (ULONGLONG)now.ms + holdMs, t});
     active.erase(path);
     wake.notify_all();
 }
@@ -325,7 +333,7 @@ bool Holder::heard(Told& t, bool ok) {
         askLater(t, 5);
         return false;
     }
-    const long long now = (long long)GetTickCount64();
+    const Moment now = moment();
     const REQUEST_OPLOCK_OUTPUT_BUFFER out = t.out;
     // A write takes the right to read ahead as well. If only the right to keep the handle is asked back, the
     // handle is in the way of the call.
@@ -341,10 +349,12 @@ bool Holder::heard(Told& t, bool ok) {
         const StoppedCall::Kind kind = !said ? StoppedCall::Replace
                                        : a & DELETE ? (a & SYNCHRONIZE ? StoppedCall::Rename : StoppedCall::Delete)
                                        : a & (FILE_WRITE_DATA | FILE_APPEND_DATA) ? StoppedCall::Write : StoppedCall::Read;
-        calls.push_back({kind, now, t.from, t.from + holdMs, t.path});
+        BY_HANDLE_FILE_INFORMATION info{};
+        GetFileInformationByHandle(t.handle, &info);
+        calls.push_back({kind, now.ms, t.from.ms, t.from.ms + holdMs, t.path, now.order, t.from.order, (ULONGLONG)info.ftLastWriteTime.dwHighDateTime << 32 | info.ftLastWriteTime.dwLowDateTime});
         // The call looks at the handles once more after our answer. If we asked at once, it could find us in its
         // way again, and so on without an end.
-        t.again = now + 1;
+        t.again = now.ms + 1;
         return false;
     }
     if (!t.pending && !ask(t, false)) askLater(t, 5);

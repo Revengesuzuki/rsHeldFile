@@ -159,17 +159,17 @@ string junitText(const wstring& path, ULONGLONG since, bool& tooLong) {
     return all;
 }
 
-// Does Windows itself or more than one program keep files here, or in a folder in it?
+// Does Windows itself or more than one program keep files here, or in a folder in it? Takes the path from finalPath().
 bool ofManyPrograms(const wstring& folder) {
     std::vector<wchar_t> buf(32768);
     auto variable = [&](const wchar_t* name) {
         const DWORD n = GetEnvironmentVariableW(name, buf.data(), (DWORD)buf.size());
-        return n && n < buf.size() ? fullPath(wstring(buf.data(), n)) : wstring();
+        return n && n < buf.size() ? finalPath(wstring(buf.data(), n)) : wstring();
     };
     if (folder.size() <= 3 || fs::path(folder) == fs::path(folder).root_path()) return true;
     const UINT n = GetSystemWindowsDirectoryW(buf.data(), (UINT)buf.size());
-    if (within(folder, fullPath(wstring(buf.data(), n)))) return true;
-    for (const wchar_t* name : {L"USERPROFILE", L"PUBLIC", L"APPDATA", L"LOCALAPPDATA", L"ProgramData", L"ProgramFiles", L"ProgramFiles(x86)", L"SystemRoot", L"TEMP"})
+    if (within(folder, finalPath(wstring(buf.data(), n)))) return true;
+    for (const wchar_t* name : {L"USERPROFILE", L"PUBLIC", L"APPDATA", L"LOCALAPPDATA", L"ProgramData", L"ProgramFiles", L"ProgramFiles(x86)", L"SystemRoot", L"TEMP", L"TMP"})
         if (const wstring known = variable(name); !known.empty() && within(known, folder)) return true;
     return false;
 }
@@ -227,7 +227,7 @@ string Session::prepare() {
     for (const wstring& w : o.watch) {
         wstring p = fullPath(w);
         if (!fs::is_directory(p)) return "no such folder: " + utf8(p);
-        if (o.command == "use" && ofManyPrograms(p)) return "many programs save in " + utf8(p) + ", and all of them would meet held files. Name the folder of the one program";
+        if (o.command == "use" && ofManyPrograms(finalPath(p))) return "many programs save in " + utf8(p) + ", and all of them would meet held files. Name the folder of the one program";
         if (!covered(p)) watched.push_back(p);
     }
     std::vector<wstring> places = {work};
@@ -433,9 +433,9 @@ int Session::use() {
     FILETIME f;
     GetSystemTimeAsFileTime(&f);
     const ULONGLONG clock = (ULONGLONG)f.dwHighDateTime << 32 | f.dwLowDateTime;
-    u.files = stoppedFiles(calls, holder.events, [&](const string& path) {
+    u.files = stoppedFiles(calls, holder.events, [&](const string& path, const StoppedCall& c) {
         const ULONGLONG at = writeTime(wide(path));
-        return at ? now - ((long long)clock - (long long)at) / 10000 : -1;
+        return at && at != c.written ? now - ((long long)clock - (long long)at) / 10000 : -1;
     });
     for (const StoppedFile& file : u.files) u.times.push_back(timeOfDay(now - file.ms));
     u.held = (int)holder.files.size();

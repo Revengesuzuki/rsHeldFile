@@ -1042,10 +1042,66 @@ Nobody has used a program by hand with it yet, only scripts. Ctrl+C has not been
 
 **The same machine before and after.** 19 calls of the tool, with `run`, `check`, `use`, broken arguments, a test that is stopped by `--timeout`, a folder with 3,000 levels and a link that leads outside. They ran from a folder with a blank in its name, on a project with a Git repository, a read-only and a hidden file, links to files outside and 18 programs and libraries with the names of real ones. All 87 entries in the project, in the home and temp folders and behind the links had the same content, attributes, times and permissions afterwards. No process was left, and every file could be opened alone. The audit log of Windows has two programs that the tool started, the test program and `cmd.exe` from the system folder, none from the project, and no network connection of the tool. A download in the same minute shows up there, so the log worked. The action ran with and without `options`, and none of the 264 files in the workspace changed. Its build folders stay in `RUNNER_TEMP`.
 
+## Fifth review from start to end, 31 December 2026
+
+`holder.cpp`, `stopped.cpp`, `main.cpp`, `process.cpp`, `windows_util.cpp`, `blocked.cpp`, `results.cpp`, the first half of `compare.cpp`, the action, the CI file and the README were read line by line. `evidence.cpp`, `report.cpp` and the rest of `compare.cpp` have not changed since the fourth review and were not read again, so this does not count as a clean round. Each fault below was first shown by a test that failed on Windows:
+
+- The README's own example, `use ... -- "C:\Program Files\MyEditor\editor.exe"`, did not start. One argument with a blank in it was taken for a line for cmd. Now a path that leads to a file is that file. Only for paths that start with a drive, `\\`, `.\` or `..\`, because a project could have a file named like a command.
+- Two saves in one tick of the clock (up to 16 ms) hid a stopped rename: the first save was taken for the second try. 43 of 50 were lost. Calls and events now have a common count beside the time.
+- A write just before a stopped call hid it the same way, 17 of 50. The time of the last write is now taken when the call is stopped, and compared with the one at the end.
+- `use` refuses folders of many programs, but a link to one was accepted. Links are now followed first.
+- The end of a run waited until 50 ms passed without a new file, without a limit. Another program that never pauses kept the tool waiting. Now it waits for two seconds at most. Measured in 24 runs with a thread that made a file every 5 or 15 ms: 2.0 seconds each time, and no gap of more than 19 ms that would have ended it before.
+- Those 50 ms could be over 2 ms after the end, because they were counted from before it. Now they count from the end on. This one was seen in a measurement, there is no test for it.
+
+**Trial of `use` with a second witness**, on a free Windows runner, with the programs of the first trial. 18 runs, 4,659 files held, 226 missed, 433 let through, 29 not told. The change journal of the drive has every file operation. All 93 renames in the watched folder that the report calls done a moment later are in it. In 4 of them the file existed again, and each time another file had got the name. That answers the question about the 3 files of the first trial. Of the 61 calls in that folder that the report calls not done, 55 files were neither renamed nor deleted at any time in the run. The other 6 were renamed or deleted once and made again; whether that came before the stopped call was not looked at.
+
+**The same machine before and after**, with the new code: 87 entries in the project, home and temp folders with no difference, nothing left running, no network connection. With the action, none of 266 files changed.
+
+**The package on another machine.** Built on one runner, unpacked on a second one that had nothing of this project, and used with every command of the README: Go, pytest, `unittest`, Node, Mocha, Jest, Vitest, Cargo, `check`, `--help`, `use` from PowerShell and from cmd. All did what the README says. The program needs two libraries, both part of Windows. The action ran in another public repository, [rsHeldFile-example](https://github.com/Revengesuzuki/rsHeldFile-example), with and without `options` and with `contents: read` only. That was 0.6.11, the released version.
+
+## Gate for 1.0.0, 31 December 2026
+
+| What | State |
+|---|---|
+| The feature, tried on real programs | done, by scripts. Nobody used it by hand |
+| Tests on Windows | green, run 57 |
+| A clean review from start to end | open, the fifth review found six faults |
+| No harm, with the new code | done, except for what is waiting |
+| Package on a clean machine, every command of the README | done |
+| Action in another repository, with and without `options` | done with 0.6.11. The new version needs one more run there |
+| The tool is stopped in the middle, Ctrl+C with `use` | waiting for the owner's approval |
+| Hostile values for `options` of the action, and changes in `action.yml` | waiting for the owner's approval |
+| README, CHANGELOG | written, the notes "not released yet" and the version number change on the day |
+
+1.0.0 is not released as long as a line here is open.
+
 ## Next
 
 Main versions come out in order, 1.0.0, 2.0.0 and 3.0.0, and each brings one large feature that a user notices. Fixes, reviews and documents come out as 0.x. Target for the end of the work is 7 January 2027. No test is loosened for the date.
 
-1. Before 1.0.0: what happens when the tool is stopped in the middle, and Ctrl+C with `use`. Hostile values for the `options` of the action. A review from start to end with the new code. The package on a clean machine, every command in the README, and the action in another public repository, with and without `options`.
+1. Before 1.0.0: the open lines of the table above.
 2. The measurement lacks one project with Go and one with Vitest. It needs a machine whose log is not public, because findings in other projects are not published here.
-3. 2.0.0 and 3.0.0: choose the feature the same way, from reports and with a test of the idea before any code.
+3. 2.0.0: see below. 3.0.0: choose the feature the same way, from reports and with a test of the idea before any code.
+
+## 2.0.0: find on Linux what Windows would refuse, 31 December 2026
+
+**The feature.** `rsheldfile open -- <test command>` runs the tests on Linux and lists each file that is deleted, renamed or replaced, or whose folder is renamed, while a program still has it open. Windows refuses that. It only looks, and every call goes on. It is written on the branch `next-2`.
+
+**Is it needed?** One web search gave reports of tests that pass on Linux and fail on Windows with "being used by another process", in Go, Python, C# and Java projects, most of them in the cleanup of a temp folder. Only the excerpts in the search results were read. No tool was found that shows this on Linux. Two searches are not proof that there is none.
+
+**The riskiest part was tried first:** can a program without rights see these calls in any other program, also in one without a C library? Yes, with the notifications of seccomp (Linux 5.5). On a free Ubuntu runner and in a container it saw a leak in a Go test and in Python. 839 calls of `go test` took 1 ms each.
+
+**What Windows allows** depends on how the file was opened. Measured on a Windows runner, error codes of the call on an open file:
+
+| Opened by | delete | rename it | rename another file onto it | rename its folder |
+|---|---|---|---|---|
+| Python, Go, C and C++, Ruby, Java's `FileInputStream`, `FileOutputStream` and `RandomAccessFile` | 32 | 32 | 5 | 5 |
+| Node, Rust, Java's `Files.newInputStream` and `newOutputStream` | works | works | 5 | 5 |
+
+Rust's own `fs::rename` replaces a file that Rust has open. So a file that Node or Rust has open does not count when it is deleted or renamed, and for Java the report says that it depends.
+
+**False alarms looked for:** SQLite, `tempfile`, `multiprocessing`, Git, `sed`, `sort` and GCC delete or rename open files only in `/dev/shm` and, with SQLite, a `-shm` file. Both are left out.
+
+**Traps found.** A process keeps the filter for its whole life, and if nobody listens, its deletes fail. So a helper process listens until the last one has ended. A delete that a program made three seconds after the command had ended still worked. What happens if somebody kills the helper itself was not tried. `sudo` does not work in the watched command.
+
+**Open:** real projects, with their results on Windows as the answer to compare with. Which test it was. Files that are mapped but closed. A folder that is the current one of a program. The action on Linux, which needs a change in `action.yml`. README and CHANGELOG. CI on Linux.

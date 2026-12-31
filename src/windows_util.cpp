@@ -32,6 +32,21 @@ std::wstring fullPath(const std::wstring& p) {
     return full;
 }
 
+std::wstring finalPath(const std::wstring& p) {
+    const std::wstring full = fullPath(p);
+    HANDLE h = CreateFileW(full.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return full;
+    std::vector<wchar_t> buf(32768);
+    const DWORD n = GetFinalPathNameByHandleW(h, buf.data(), (DWORD)buf.size(), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    CloseHandle(h);
+    if (!n || n >= buf.size()) return full;
+    std::wstring out(buf.data(), n);
+    if (out.starts_with(L"\\\\?\\UNC\\")) out.replace(0, 7, L"\\");
+    else if (out.starts_with(L"\\\\?\\")) out.erase(0, 4);
+    while (out.size() > 3 && out.back() == L'\\') out.pop_back();
+    return out;
+}
+
 static std::wstring volumeOf(const std::wstring& path) {
     std::vector<wchar_t> buf(32768);
     return GetVolumePathNameW(path.c_str(), buf.data(), (DWORD)buf.size()) ? buf.data() : L"";

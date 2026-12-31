@@ -19,6 +19,8 @@ struct StoppedCall {
     long long ms;       // same clock as FileEvent
     long long from, until;   // when the file was held
     std::string path;   // the name under which it was held first
+    unsigned long long order = 0, held = 0;   // see FileEvent: when it was stopped, and when the file was held
+    unsigned long long written = 0;           // the time of the last write before the call, as Windows gives it
 };
 
 struct StoppedFile {
@@ -33,6 +35,7 @@ struct StoppedFile {
 // A program that tries again does so soon. What happens later than this after the holder let go may be the next save.
 const long long soon = 5000;
 
-// "changed" tells when a file was last written, on the clock of the events, or -1 if it is not there.
+// "changed" tells when a file was last written, on the clock of the events, or -1 if that was before the call or
+// the file is not there.
 // Calls that went through although the file was held are left out. A file comes once for each kind of call.
-std::vector<StoppedFile> stoppedFiles(const std::vector<StoppedCall>& calls, const std::vector<FileEvent>& events, const std::function<long long(const std::string&)>& changed);
+std::vector<StoppedFile> stoppedFiles(const std::vector<StoppedCall>& calls, const std::vector<FileEvent>& events, const std::function<long long(const std::string&, const StoppedCall&)>& changed);

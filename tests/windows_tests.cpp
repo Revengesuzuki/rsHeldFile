@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <tuple>
 #include <vector>
 
 #include "check.hpp"
@@ -115,10 +116,68 @@ static void byHand() {
     // hardly a notice gets lost if the rename follows the last write at once
     dir = fresh(L"app writes");
     a = call(L"use --all --watch \"" + dir + L"\"", sample + L" writes \"" + dir + L"\"");
-    int stopped = 0, told = count(section(a.text, lost), "a call to");
-    if (const size_t n = a.text.find(" of 200\n"); n != std::string::npos) stopped = atoi(a.text.c_str() + a.text.rfind(' ', n - 1));
-    printf("%d renames stopped, %d told\n", stopped, told);
+    auto counts = [&](int of) {   // how many calls failed, and how many of them the report calls not done
+        const size_t n = a.text.find(" of " + std::to_string(of) + "\n");
+        std::pair<int, int> r = {n == std::string::npos ? 0 : atoi(a.text.c_str() + a.text.rfind(' ', n - 1)), count(section(a.text, lost), "a call to")};
+        printf("%d calls stopped, %d told\n", r.first, r.second);
+        return r;
+    };
+    auto [stopped, told] = counts(200);
     CHECK(stopped >= 100 && told <= stopped && told >= stopped * 97 / 100);
+
+    // what happened to the file just before the call is no answer to what came of the call
+    dir = fresh(L"app twice");
+    a = call(L"use --all --skip *.new --watch \"" + dir + L"\"", sample + L" twice \"" + dir + L"\"");
+    std::tie(stopped, told) = counts(50);
+    CHECK(stopped >= 40 && told == stopped);
+    dir = fresh(L"app append");
+    a = call(L"use --all --watch \"" + dir + L"\"", sample + L" append \"" + dir + L"\"");
+    std::tie(stopped, told) = counts(50);
+    CHECK(stopped >= 40 && told == stopped);
+
+    // a program that is one argument with a blank in it, as in the README
+    dir = fresh(L"app path");
+    fs::copy_file(sample.substr(1, sample.size() - 2), fs::path(dir) / L"my editor.exe");
+    a = call(L"use --watch \"" + dir + L"\"", L"\"" + dir + L"\\my editor.exe\"");
+    CHECK(a.code == 1 && a.has("not ok 1 - rename without retry"));
+    a = call(L"run --runs 1 --dir \"" + dir + L"\"", L"\".\\my editor.exe\"");
+    CHECK(a.code == 1 && a.has("rename without retry"));
+    write(fs::path(dir) / "do it.cmd", "@echo the script ran\r\n");
+    CHECK(call(L"use --watch \"" + dir + L"\"", L"\"" + dir + L"\\do it.cmd\"").has("the script ran"));
+
+    // the end does not wait for other programs that go on in the folder
+    dir = fresh(L"app noisy");
+    {
+        std::wstring line = sample + L" noisy \"" + dir + L"\"";
+        STARTUPINFOW si{};
+        si.cb = sizeof si;
+        PROCESS_INFORMATION pi{};
+        const bool started = CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi);
+        CHECK(started);
+        Sleep(500);
+        auto files = [&] { return (int)std::distance(fs::directory_iterator(dir), fs::directory_iterator()); };
+        const int already = files();
+        const ULONGLONG from = GetTickCount64();
+        call(L"use --watch \"" + dir + L"\"", sample + L" quiet");
+        const ULONGLONG took = GetTickCount64() - from;
+        const int made = files() - already;
+        printf("ended after %llu ms, %d files made meanwhile\n", took, made);
+        CHECK(made > 100);
+        CHECK(took < 10000);
+        if (started) {
+            CHECK(WaitForSingleObject(pi.hProcess, 0) == WAIT_TIMEOUT);
+            WaitForSingleObject(pi.hProcess, 60000);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+    }
+
+    // a link to a folder of many programs is that folder
+    const std::wstring link = (work / L"app link").wstring();
+    _wsystem((L"mklink /J \"" + link + L"\" \"" + _wgetenv(L"APPDATA") + L"\" >nul").c_str());
+    a = call(L"use --watch \"" + link + L"\"", sample + L" quiet");
+    CHECK(a.code == 2 && a.has("many programs save in"));
+    RemoveDirectoryW(link.c_str());
 
     dir = fresh(L"app quiet");
     a = call(L"use --watch \"" + dir + L"\"", sample + L" quiet");

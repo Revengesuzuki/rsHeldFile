@@ -2056,7 +2056,7 @@ static void tooMuch() {
 static void stopped() {
     using E = FileEvent;
     using C = StoppedCall;
-    auto of = [](std::vector<C> calls, std::vector<E> events, long long written = -1) { return stoppedFiles(calls, events, [&](const std::string&) { return written; }); };
+    auto of = [](std::vector<C> calls, std::vector<E> events, long long written = -1) { return stoppedFiles(calls, events, [&](const std::string&, const C&) { return written; }); };
     const std::string t = "C:\\app\\settings.json.tmp", s = "C:\\app\\settings.json";
     const E made{E::Added, 100, t, {}};
 
@@ -2097,9 +2097,14 @@ static void stopped() {
     r = of({{C::Replace, 150, 110, 310, t}}, {made, {E::Renamed, 120, t, s}, {E::Added, 130, t, {}}, {E::Renamed, 400, t, s}});
     CHECK(r.size() == 1 && r[0].outcome == StoppedFile::Later && r[0].how == "replaced");
     // writing: only the time of the last write tells
-    CHECK(of({{C::Write, 120, 110, 310, s}}, {}, 90)[0].outcome == StoppedFile::Never);
+    CHECK(of({{C::Write, 120, 110, 310, s}}, {}, -1)[0].outcome == StoppedFile::Never);
     CHECK(of({{C::Write, 120, 110, 310, s}}, {}, 340)[0].outcome == StoppedFile::Later);
     CHECK(of({{C::Read, 120, 110, 310, s}}, {}, 340)[0].outcome == StoppedFile::Unclear);
+    // All of this in one tick of the clock: the file got its name just before the call, or an older one was deleted.
+    CHECK(of({{C::Replace, 110, 110, 310, s, 3, 2}}, {{E::Renamed, 110, t, s, false, 1}})[0].outcome == StoppedFile::Never);
+    CHECK(of({{C::Replace, 110, 110, 310, s, 3, 2}}, {{E::Renamed, 110, "C:\\app\\x", s, false, 1}, {E::Renamed, 110, t, s, false, 4}}).empty());
+    CHECK(of({{C::Delete, 110, 110, 310, t, 3, 2}}, {{E::Removed, 110, t, {}, false, 1}, {E::Added, 110, t, {}, false, 1}})[0].outcome == StoppedFile::Never);
+    CHECK(of({{C::Rename, 110, 110, 310, t, 4, 2}}, {{E::Renamed, 110, t, "C:\\app\\old", false, 1}, {E::Renamed, 110, t, s, false, 3}, {E::Renamed, 330, s, t, false, 5}})[0].how == "renamed");
     // the worse of two saves counts
     r = of({{C::Rename, 120, 110, 310, t}, {C::Rename, 9000, 8990, 9190, t}}, {made, {E::Renamed, 320, t, s}, {E::Added, 8990, t, {}}});
     CHECK(r.size() == 1 && r[0].outcome == StoppedFile::Never);

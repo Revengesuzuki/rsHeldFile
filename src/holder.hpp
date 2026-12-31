@@ -49,6 +49,7 @@ public:
     std::vector<std::unordered_set<std::wstring>> skipped;   // for each name in "skip", the new files it left out
 
 private:
+    struct Moment { long long ms; unsigned long long order; };   // see FileEvent
     struct Told {   // a held file that Windows tells us about. In use as long as a request is pending or the handle is open.
         OVERLAPPED o{};
         HANDLE handle = nullptr;
@@ -56,7 +57,7 @@ private:
         REQUEST_OPLOCK_INPUT_BUFFER in{};
         REQUEST_OPLOCK_OUTPUT_BUFFER out{};
         std::string path;
-        long long from = 0;
+        Moment from{};
         ULONGLONG again = 0;   // when to ask again, 0 if not
         DWORD error = 0;       // why Windows does not tell us at the moment
     };
@@ -64,6 +65,7 @@ private:
     struct Waiting { std::wstring path; bool renamed; ULONGLONG until; };
     struct Shape { int count = 0; ULONGLONG last = 0; };
 
+    Moment moment();
     bool watchFolder(const std::wstring& root, bool folderNames, std::string& error);
     void watch(HANDLE folder, std::wstring root, bool folderNames, HANDLE ready);
     int skippedBy(const std::wstring& path) const;   // index into skip, or -1
@@ -88,6 +90,9 @@ private:
     std::deque<Waiting> waiting;
     std::unordered_map<std::wstring, bool> active;   // paths held or waited for right now
     std::unordered_map<std::wstring, Shape> shapes;
+
+    std::mutex clock;        // only for moment()
+    unsigned long long moments = 0;
 
     HANDLE port = nullptr;   // only with "tell"
     std::thread listener;

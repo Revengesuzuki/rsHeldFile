@@ -8,6 +8,11 @@ Dates are the release dates. Every version runs on 64-bit Windows only.
 
 - `rsheldfile use --watch <folder> -- <program>` starts a program, holds its new files while somebody uses it, and lists the calls that a held file stopped: which file, when, and whether the program got it done later. It needs no tests and no run to compare with, because Windows tells the holder of a file about such calls.
 
+### Fixed
+
+- A program whose path has a blank in it, such as `"C:\Program Files\x\y.exe"`, could not be started if nothing followed it. Windows was asked for `C:\Program`.
+- The tool waited without a limit at the end of a run if another program kept making files in a watched folder. Now it waits for two seconds at most.
+
 ## 0.6.11 (31 December 2026)
 
 ### Changed

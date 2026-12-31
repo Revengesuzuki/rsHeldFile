@@ -138,12 +138,25 @@ struct Start {
     std::string error;
 };
 
+// The file that a path means, with .exe behind it if that is missing. The command runs in "folder", and Windows
+// would start from the folder that this tool runs in.
+wstring existing(const wstring& folder, const wstring& name) {
+    std::vector<wchar_t> found(32768);
+    const wstring path = relativePath(name) ? fullPath(folder + L"\\" + name) : name;
+    const DWORD n = SearchPathW(nullptr, path.c_str(), L".exe", (DWORD)found.size(), found.data(), nullptr);
+    return n && n < found.size() ? wstring(found.data(), n) : wstring();
+}
+
 Start findProgram(const std::vector<wstring>& command, const wstring& folder) {
     Start r;
     // "go test && x" is one argument and needs cmd. So do npm, npx and friends, which are .cmd files.
     wstring first = command.empty() ? L"" : command[0], after;   // the program, and what follows it in the same argument
     bool whole = false, quoted = false;
-    if (command.size() == 1) {
+    // "C:\\Program Files\\x.exe" is one argument too, and a program. A name without such a start is not looked up here:
+    // a project could have a file with the name of a command.
+    auto isPath = [](const wstring& s) { return (s.size() > 2 && s[1] == L':' && (s[2] == L'\\' || s[2] == L'/')) || s.starts_with(L"\\\\") || s.starts_with(L".\\") || s.starts_with(L"./") || s.starts_with(L"..\\") || s.starts_with(L"../"); };
+    const bool file = command.size() == 1 && isPath(first) && !existing(folder, first).empty();
+    if (command.size() == 1 && !file) {
         const wchar_t* blank = L" \t\r\n";
         first.erase(0, std::min(first.size(), first.find_first_not_of(blank)));
         first.resize(first.find_last_not_of(blank) + 1);
@@ -167,11 +180,7 @@ Start findProgram(const std::vector<wstring>& command, const wstring& folder) {
                     return r;
                 }
     } else if (!whole && !command.empty()) {
-        // The command runs in "folder", and Windows would start from the folder that this tool runs in.
-        std::vector<wchar_t> found(32768);
-        const wstring path = relativePath(first) ? fullPath(folder + L"\\" + first) : first;
-        DWORD n = SearchPathW(nullptr, path.c_str(), L".exe", (DWORD)found.size(), found.data(), nullptr);
-        if (n && n < found.size()) program.assign(found.data(), n);
+        program = existing(folder, first);
     }
     wstring rest;
     wstring& line = r.line;
@@ -179,7 +188,7 @@ Start findProgram(const std::vector<wstring>& command, const wstring& folder) {
     const bool direct = !whole && (endsWith(program, L".exe") || endsWith(program, L".com"));
     if (direct) line = quote(first) + rest;
     else {
-        const wstring start = !program.empty() && bareName(first) ? L"\"" + program + L"\"" : quoted ? L"\"" + first + L"\"" : command.size() == 1 ? first : quote(first);
+        const wstring start = !program.empty() && bareName(first) ? L"\"" + program + L"\"" : quoted ? L"\"" + first + L"\"" : command.size() == 1 && !file ? first : quote(first);
         program = shell();
         const wstring all = start + after + rest;
         if (all.find_first_of(L"\r\n") != wstring::npos) {   // cmd would leave out everything after the first line
