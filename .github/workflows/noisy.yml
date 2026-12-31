@@ -17,18 +17,15 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      - run: Add-Content CMakeLists.txt "`nadd_executable(noisy_probe tests/noisy_probe.cpp)"
       - run: cmake -S . -B build
-      - run: cmake --build build --config Release --target rsheldfile sample
-      - shell: cmd
-        run: |
-          for /f "usebackq delims=" %%i in (`"%ProgramFiles%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
-          cl /nologo /std:c++20 /O2 /EHsc /DUNICODE /D_UNICODE tests\noisy_probe.cpp
+      - run: cmake --build build --config Release --target rsheldfile sample noisy_probe
       - run: |
           (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
           $env:NUMBER_OF_PROCESSORS
           try { Get-MpComputerStatus | Format-List RealTimeProtectionEnabled, AntivirusEnabled, OnAccessProtectionEnabled } catch { 'no answer about the virus scanner' }
           $before = @{}; Get-Process | ForEach-Object { $before[$_.Id] = $_.CPU }
           mkdir "$env:TEMP\probe" | Out-Null
-          .\noisy_probe.exe "$PWD\build\Release\rsheldfile.exe" "$PWD\build\Release\sample.exe" "$env:TEMP\probe"
+          .\build\Release\noisy_probe.exe "$PWD\build\Release\rsheldfile.exe" "$PWD\build\Release\sample.exe" "$env:TEMP\probe"
           'processor time of the other programs meanwhile, in seconds'
           Get-Process | ForEach-Object { [pscustomobject]@{ Name = $_.ProcessName; Seconds = [math]::Round($_.CPU - [double]$before[$_.Id], 1) } } | Sort-Object Seconds -Descending | Select-Object -First 8 | Format-Table
