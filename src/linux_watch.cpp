@@ -25,11 +25,15 @@
 #include <algorithm>
 #include <cerrno>
 #include <climits>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <map>
+#include <mutex>
 #include <sstream>
+#include <thread>
 
 #include "text.hpp"
 
@@ -125,38 +129,78 @@ public:
     void run() {
         seccomp_notif_sizes sizes{};
         syscall(SYS_seccomp, SECCOMP_GET_NOTIF_SIZES, 0, &sizes);
-        std::vector<long long> in(std::max<size_t>(sizes.seccomp_notif, sizeof(seccomp_notif)) / 8 + 1), answer(std::max<size_t>(sizes.seccomp_notif_resp, sizeof(seccomp_notif_resp)) / 8 + 1);
+        std::vector<long long> in(std::max<size_t>(sizes.seccomp_notif, sizeof(seccomp_notif)) / 8 + 1);
+        answerSize = std::max<size_t>(sizes.seccomp_notif_resp, sizeof(seccomp_notif_resp)) / 8 + 1;
         auto* n = (seccomp_notif*)in.data();
-        auto* a = (seccomp_notif_resp*)answer.data();
         ioctl(listener, SECCOMP_IOCTL_NOTIF_SET_FLAGS, 1ULL);   // Linux 6.6: hand over to this process at once
+        // A signal can end a call until it was received here, and no longer after that. So this thread does nothing
+        // else, and another one looks at the files.
+        std::thread looking(&Helper::answerAll, this);
         sigset_t none;
         sigemptyset(&none);
-        for (;;) {
+        for (bool more = true; more;) {
             reap(WNOHANG);
             pollfd p{listener, POLLIN, 0};
             if (ppoll(&p, 1, nullptr, &none) < 0) {   // SIGCHLD can only come in here
                 if (errno == EINTR) continue;
-                return;
+                break;
             }
-            if (!(p.revents & POLLIN)) return reap(0);   // nobody has the filter any more
+            more = p.revents & POLLIN;   // if not, nobody has the filter any more
             std::fill(in.begin(), in.end(), 0);
-            if (ioctl(listener, SECCOMP_IOCTL_NOTIF_RECV, n)) continue;   // the process was killed meanwhile
-            const unsigned long long id = n->id;
+            if (!more || ioctl(listener, SECCOMP_IOCTL_NOTIF_RECV, n)) continue;   // the process was killed meanwhile
+            bool kept = false;
             try {
-                look(*n);
+                std::lock_guard g(m);
+                received.push_back(*n);
+                kept = true;
             } catch (const std::exception&) {   // out of memory: the call still has to go on
             }
-            *a = {id, 0, 0, SECCOMP_USER_NOTIF_FLAG_CONTINUE};
-            ioctl(listener, SECCOMP_IOCTL_NOTIF_SEND, a);
+            if (kept) wake.notify_one();
+            else goOn(n->id);
         }
+        reap(0);
+        {
+            std::lock_guard g(m);
+            over = true;
+        }
+        wake.notify_one();
+        looking.join();
     }
 
 private:
+    void answerAll() {
+        for (std::unique_lock lock(m);;) {
+            wake.wait(lock, [this] { return over || !received.empty(); });
+            if (received.empty()) return;
+            const seccomp_notif n = received.front();
+            received.pop_front();
+            lock.unlock();
+            try {
+                look(n);
+            } catch (const std::exception&) {
+            }
+            goOn(n.id);
+            lock.lock();
+        }
+    }
+
+    void goOn(unsigned long long id) {
+        alignas(8) char space[256] = {};   // the kernel may know a longer answer than we do
+        if (answerSize * 8 > sizeof space) return;
+        auto* a = (seccomp_notif_resp*)space;
+        *a = {id, 0, 0, SECCOMP_USER_NOTIF_FLAG_CONTINUE};
+        ioctl(listener, SECCOMP_IOCTL_NOTIF_SEND, a);
+    }
+
     // What the command leaves behind belongs to us
     void reap(int how) {
         int status;
         for (pid_t p; (p = waitpid(-1, &status, how)) > 0;)
-            if (p == command) tell("end", std::to_string(WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status))), close(out), out = -1;
+            if (p == command) {
+                tell("end", std::to_string(WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status)));
+                std::lock_guard g(writing);
+                close(out), out = -1;
+            }
     }
 
     struct Process { string program, kind; };
@@ -322,10 +366,11 @@ private:
     // One record: its fields end with a zero byte, and the record with another one
     template <class... S>
     void tell(const S&... fields) {
-        if (out < 0) return;
         string s;
         ((s += string(fields) + '\0'), ...);
         s += '\0';
+        std::lock_guard g(writing);
+        if (out < 0) return;
         for (size_t done = 0; done < s.size();) {
             const ssize_t w = write(out, s.data() + done, s.size() - done);
             if (w <= 0) return;   // the tool has its answer already
@@ -335,7 +380,12 @@ private:
 
     int listener, out, calls = 0;
     pid_t command;
-    std::map<string, Process> programs;
+    size_t answerSize = 0;
+    std::map<string, Process> programs;   // only for look()
+    std::mutex m, writing;                // for the next three, and for "out"
+    std::condition_variable wake;
+    std::deque<seccomp_notif> received;
+    bool over = false;
 };
 
 }   // namespace

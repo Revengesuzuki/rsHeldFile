@@ -11,6 +11,7 @@
 #endif
 
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,8 @@ int main(int argc, char** argv) {
         const std::vector<std::string> command(argv + (i < argc ? i + 1 : argc), argv + argc);
         if (command.empty()) return fprintf(stderr, "rsheldfile: no test command given (it goes after --)\n\n%s", usage), 2;
         if (const std::string problem = watchCommand(command, w); !problem.empty()) return fprintf(stderr, "NOT TESTED: %s\n", problem.c_str()), 2;
+        std::error_code ec;
+        w.shares = sharesDeletes(std::filesystem::current_path(ec).string());
         fputs(openedReport(RSHELDFILE_VERSION, w).c_str(), stdout);
         return w.code();
     }
@@ -475,7 +478,7 @@ int Session::use() {
     u.files = stoppedFiles(calls, holder.events, [&](const string& path, const StoppedCall& c) {
         const ULONGLONG at = writeTime(wide(path));
         return at && at != c.written ? now - ((long long)clock - (long long)at) / 10000 : -1;
-    });
+    }, holder.lostEvents > 0);
     for (const StoppedFile& file : u.files) u.times.push_back(timeOfDay(now - file.ms));
     u.held = (int)holder.files.size();
     u.missed = holder.missed;

@@ -1,6 +1,8 @@
 #include "opened.hpp"
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <map>
 
 #include "blocked.hpp"
@@ -8,6 +10,9 @@
 #include "text.hpp"
 
 using std::string;
+namespace fs = std::filesystem;
+
+static const char* sources[] = {".go", ".rs", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".py", ".rb", ".cs", ".java"};
 
 string programKind(const string& program, bool goBuild, bool rustBuild) {
     string name = lower(baseName(program));
@@ -23,7 +28,7 @@ string programKind(const string& program, bool goBuild, bool rustBuild) {
     return goBuild ? "go" : rustBuild ? "rust" : "c";
 }
 
-Judged onWindows(const OpenedFile& f) {
+Judged onWindows(const OpenedFile& f, bool project) {
     const bool rust = f.openerKind == "rust", shares = rust || f.openerKind == "node";   // lets others delete and rename
     const bool unknown = f.openerKind == "java" || f.openerKind == "other";              // Java has ways of both kinds
     if (f.use == OpenedFile::Current) return {OnWindows::Fails, f.call == OpenedFile::Folder ? 5 : 32};
@@ -39,8 +44,27 @@ Judged onWindows(const OpenedFile& f) {
         return {OnWindows::Fails, 5};
     default:
         if (shares) return {OnWindows::Works, 0};
-        return {unknown ? OnWindows::Unknown : OnWindows::Fails, 32};
+        return {unknown || project ? OnWindows::Unknown : OnWindows::Fails, 32};
     }
+}
+
+bool sharesDeletes(const string& folder) {
+    std::error_code ec;
+    fs::path root = folder;
+    for (fs::path at = root;; at = at.parent_path()) {
+        if (fs::exists(at / ".git", ec)) root = at;
+        if (fs::exists(at / ".git", ec) || at == at.parent_path()) break;
+    }
+    // The libraries in "vendor" only name it: x/sys has every constant of Windows.
+    auto skip = [](const fs::path& p) { const string n = p.filename().string(); return n == ".git" || n == "node_modules" || n == "vendor" || n == "third_party"; };
+    bool found = false;
+    walk(root, skip, [&](const fs::path& p) {
+        const string end = lower(p.extension().string());
+        if (found || std::none_of(std::begin(sources), std::end(sources), [&](const char* s) { return end == s; }) || !fs::is_regular_file(p, ec) || fs::file_size(p, ec) > 16u << 20 || ec) return;
+        std::ifstream in(p, std::ios::binary);
+        for (string line; !found && std::getline(in, line);) found = contains(line, "FILE_SHARE_DELETE");
+    });
+    return found;
 }
 
 bool leaveOut(const string& path) {
@@ -64,7 +88,7 @@ string testIn(const string& path) {
 }
 
 int Watched::code() const {
-    if (std::any_of(files.begin(), files.end(), [](const OpenedFile& f) { return onWindows(f).result == OnWindows::Fails; })) return 1;
+    if (std::any_of(files.begin(), files.end(), [&](const OpenedFile& f) { return onWindows(f, shares).result == OnWindows::Fails; })) return 1;
     return calls == 0 || exitCode != 0 ? 2 : 0;
 }
 
@@ -78,7 +102,7 @@ string openedReport(const string& version, const Watched& w) {
         std::map<string, size_t> known;   // the same place in the program makes one name after the other
         std::vector<Group> groups;
         for (const OpenedFile& f : w.files) {
-            const Judged j = onWindows(f);
+            const Judged j = onWindows(f, w.shares);
             if (j.result != result) continue;
             string shape = f.path;
             std::replace(shape.begin(), shape.end(), '/', '\\');
@@ -102,7 +126,7 @@ string openedReport(const string& version, const Watched& w) {
         if (shown < groups.size()) out += "\n  and " + std::to_string(groups.size() - shown) + " more, shown with --all\n";
     };
     part(OnWindows::Fails, "WINDOWS WOULD REFUSE THIS, IT IS STILL IN USE", "Close the file first, or leave the folder.");
-    part(OnWindows::Unknown, "Still in use, and it depends on how the program opens files on Windows or on the version of Windows", "Not counted.");
+    part(OnWindows::Unknown, "Still in use, and it depends on how the program opens files on Windows or on the version of Windows", w.shares ? "Not counted. The project has code for Windows with FILE_SHARE_DELETE, which lets others delete and rename a file\n  that is open. Look whether these files are opened like that." : "Not counted.");
     out += "\n";
     if (w.exitCode) out += "The command itself failed with exit code " + std::to_string(w.exitCode) + ", so there may be more.\n";
     if (w.calls == 0) out += "NOT TESTED: the command deleted and renamed nothing.\n";

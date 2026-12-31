@@ -26,7 +26,12 @@ struct Judged {
     OnWindows result;
     int error = 0;   // that Windows would give
 };
-Judged onWindows(const OpenedFile& f);
+// "shares": from sharesDeletes()
+Judged onWindows(const OpenedFile& f, bool shares = false);
+
+// Does the project itself have code that opens files on Windows in a way that lets others delete them? Then nothing
+// that is seen here tells which files are opened like that. Looks through the repository around this folder.
+bool sharesDeletes(const std::string& folder);
 
 // Files that a library treats in another way on Windows, and the caches and temp files of test runners
 bool leaveOut(const std::string& path);
@@ -39,6 +44,7 @@ struct Watched {
     int calls = 0;         // deletes and renames that were seen
     int exitCode = 0;      // of the command
     bool showAll = false;
+    bool shares = false;   // from sharesDeletes()
 
     int code() const;
 };
