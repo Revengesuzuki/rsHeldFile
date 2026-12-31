@@ -59,10 +59,13 @@ for i in range(3000):
     except InterruptedError: stopped += 1
 signal.setitimer(signal.ITIMER_REAL, 0)
 print('interrupted', 'few' if stopped < int(os.environ.get('FEW', 100)) else stopped)
+print('count', stopped)
 P
 open -- python3 fails.py; expect "calls that fail or do nothing" 0 'Nothing in use was'
 open -- python3 once.py;  expect "a move to another drive, and a deleted file in a renamed folder" 1 'STILL IN USE \(2\)'
 open -- python3 signals.py; expect "signals do not stop deletes, but for the few that come before the helper has looked" 0 '^interrupted few$'
+counts=$(awk '/^count/ {print $2}' out.txt); for i in 1 2 3 4; do open -- python3 signals.py; counts="$counts $(awk '/^count/ {print $2}' out.txt)"; done
+echo "interrupted of 3000, one process, five runs: $counts"
 cat >many.py <<'P'
 import os, runpy
 kids = 4
@@ -71,8 +74,15 @@ for k in range(kids):
         os.mkdir(f'kid{k}'); os.chdir(f'kid{k}'); runpy.run_path('../signals.py'); os.sys.stdout.flush(); os._exit(0)
 for k in range(kids): os.wait()
 P
-# 170 of 3000 on a runner. When one thread did all the work, it was more than 1600.
+# When one thread did all the work, more than 1600 of 3000 were interrupted in each
 FEW=500 open -- python3 many.py; expect "nor if four processes delete at the same time" 0 '^interrupted few$' '^interrupted [0-9]'
+echo "interrupted of 3000 in each of four processes:" $(awk '/^count/ {print $2}' out.txt)
+# If the helper cannot start its second thread, it does the work with one. Before, it ended, and every delete failed.
+if command -v cc >/dev/null; then
+    echo 'int pthread_create(void) { return 11; }' >nothread.c; cc -w -shared -fPIC -fno-builtin -o nothread.so nothread.c
+    LD_PRELOAD=$PWD/nothread.so "$tool" open -- env -u LD_PRELOAD sh -c 'touch q w && rm q && rm w' >out.txt 2>&1 </dev/null; last=$?
+    expect "no second thread" 0 '^2 deletes'
+fi
 mkdir -p shares/.git shares/sub shares/vendor
 echo 'const x = FILE_SHARE_DELETE' >shares/vendor/types_windows.go
 (cd shares/sub && "$tool" open -- python3 ../../a.py) >out.txt 2>&1 </dev/null; last=$?; expect "a library with the constant says nothing" 1 'STILL IN USE \([1-9]'
