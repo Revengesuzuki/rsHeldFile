@@ -21,8 +21,24 @@ struct Answer {
 
 static Answer call(const std::wstring& options, const std::wstring& test) {
     fs::path out = work / L"out.txt";
-    std::wstring line = L"\"\"" + tool + L"\" " + options + (test.empty() ? L"" : L" -- " + test) + L" > \"" + out.wstring() + L"\" 2>&1\"";
-    int code = _wsystem(line.c_str());
+    // Without cmd, which would cut the command off at the end of its first line.
+    std::wstring line = L"\"" + tool + L"\" " + options + (test.empty() ? L"" : L" -- " + test);
+    SECURITY_ATTRIBUTES inherit{sizeof inherit, nullptr, TRUE};
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = si.hStdError = CreateFileW(out.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &inherit, CREATE_ALWAYS, 0, nullptr);
+    PROCESS_INFORMATION pi{};
+    DWORD exit = 99;
+    if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        GetExitCodeProcess(pi.hProcess, &exit);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    CloseHandle(si.hStdOutput);
+    const int code = (int)exit;
     std::ifstream in(out, std::ios::binary);
     std::stringstream s;
     s << in.rdbuf();
@@ -424,6 +440,22 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(GetTickCount64() - begin < 40000);
     a = call(L"run --runs 1 --holder shared " + in, sample + L" deep");
     CHECK(a.code == 2 && a.has("no file was held") && !a.has("Could not remove"));
+    // Every file is noticed once, also if one watched folder is in another, and in the order of time.
+    for (const std::wstring& more : {std::wstring(), L"--watch \"" + work.wstring() + L"\" "}) {
+        fs::path logs = work / (more.empty() ? L"logs-places" : L"logs-places-twice");
+        call(L"run --runs 1 --holder shared --keep \"" + logs.wstring() + L"\" " + more + in, sample + L" places");
+        std::ifstream events(logs / L"1-plain-events.txt", std::ios::binary);
+        long long before = 0, ms = 0;
+        int made = 0;
+        bool sorted = true;
+        for (std::string line; std::getline(events, line); before = ms) {
+            ms = atoll(line.c_str());
+            sorted = sorted && ms >= before;
+            made += count(line, "added") == 1 && count(line, "place") == 1;
+        }
+        printf("%d files added\n", made);
+        CHECK(sorted && made == 6);
+    }
     // a folder of the project that leads back to the project
     fs::path loop = work / L"loop";
     fs::create_directories(loop);

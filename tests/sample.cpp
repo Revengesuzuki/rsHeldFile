@@ -60,6 +60,12 @@ int wmain(int argc, wchar_t** argv) {
         for (const ULONGLONG end = GetTickCount64() + 60000; GetTickCount64() < end && WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), "x\n", 2, &n, nullptr);) {}
         return 0;
     }
+    if (mode == L"places") {   // files in the temp folder and in the project, by turns
+        for (int i = 0; i < 6; i++) put((i % 2 ? L"" : temp) + L"place" + std::to_wstring(i) + L".txt"), Sleep(60);
+        for (int i = 0; i < 6; i++) DeleteFileW(((i % 2 ? L"" : temp) + L"place" + std::to_wstring(i) + L".txt").c_str());
+        result("places", 0, "", L"", L"", "");
+        return 0;
+    }
     if (mode == L"deep") {   // folders in folders, far beyond the usual length of a path
         wstring inner = L"\\\\?\\" + temp + L"deep";
         for (int i = 0; i < 3000 && CreateDirectoryW(inner.c_str(), nullptr); i++) inner += L"\\d";
