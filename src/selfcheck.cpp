@@ -12,8 +12,8 @@ static bool writeFile(const std::wstring& path) {
     return true;
 }
 
-static std::string checkIn(const std::wstring& dir, bool allowDelete) {
-    Holder holder(allowDelete, 5000);
+static std::string checkIn(const std::wstring& dir, bool allowDelete, bool tell) {
+    Holder holder(allowDelete, 5000, {}, tell);
     std::string error;
     if (!holder.start({dir}, error)) return error;
     if (!writeFile(dir + L"\\held.txt")) return "cannot write there: " + systemText(GetLastError());
@@ -35,10 +35,10 @@ static std::string checkIn(const std::wstring& dir, bool allowDelete) {
     return {};
 }
 
-std::string selfCheck(const std::wstring& parent, bool allowDelete) {
+std::string selfCheck(const std::wstring& parent, bool allowDelete, bool tell) {
     std::wstring dir = parent + L"\\rsheldfile-check-" + std::to_wstring(GetCurrentProcessId());
     if (!makeNewFolder(dir)) return "cannot create " + utf8(dir) + ": " + systemText(GetLastError());
-    std::string problem = checkIn(dir, allowDelete);
+    std::string problem = checkIn(dir, allowDelete, tell);
     removeTree(dir);
     return problem;
 }

@@ -21,3 +21,17 @@ const size_t maxOutput = 256u << 20;   // bytes that we keep of the output, or r
 // folder first, and that is the project under test.
 ProcessResult runCommand(const std::vector<std::wstring>& command, const std::wstring& folder,
                          const std::vector<std::pair<std::wstring, std::wstring>>& variables, int timeoutSeconds);
+
+// A program that somebody uses by hand, in our console if it wants one. It is never ended by us.
+class UserProgram {
+public:
+    ~UserProgram();
+    // Returns a message if it cannot be started. The command is looked up as above.
+    std::string start(const std::vector<std::wstring>& command, const std::wstring& folder, const std::vector<std::pair<std::wstring, std::wstring>>& variables);
+    bool running() const;   // it, or a program that it started
+
+private:
+    void* process = nullptr;
+    void* job = nullptr;
+    bool inJob = false;
+};

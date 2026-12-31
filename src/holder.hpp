@@ -2,7 +2,10 @@
 // the way another program on the machine might.
 #pragma once
 #include "blocked.hpp"
+#include "stopped.hpp"
 #include "windows_util.hpp"
+
+#include <winioctl.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -25,12 +28,14 @@ class Holder {
 public:
     // allowDelete decides whether others may rename and delete the file while it is held.
     // With a hold time of 0 files are only watched. "skip" has names with * and ?.
-    Holder(bool allowDelete, int holdMs, std::vector<std::wstring> skip = {});
+    // With "tell" it also learns which calls of other programs its handles stop, see listen().
+    Holder(bool allowDelete, int holdMs, std::vector<std::wstring> skip = {}, bool tell = false);
     ~Holder() { stop(); }
 
     bool start(const std::vector<std::wstring>& folders, std::string& error);
     void stop();   // closes every handle
     size_t heldSoFar();
+    std::vector<StoppedCall> newCalls();   // since the last time; stop() must be called to get all of them
 
     // Valid after stop().
     std::vector<HeldFile> files;
@@ -38,10 +43,21 @@ public:
     int missed = 0;       // gone, or shut to us, before we could open it
     int letThrough = 0;   // similar names in quick succession, see tooMany()
     int lostEvents = 0;   // Windows dropped change notices
+    int unheard = 0;      // files about which Windows would not tell us anything
     std::vector<std::unordered_set<std::wstring>> skipped;   // for each name in "skip", the new files it left out
 
 private:
-    struct Open { HANDLE handle; ULONGLONG until; };
+    struct Told {   // a held file that Windows tells us about. In use as long as a request is pending or the handle is open.
+        OVERLAPPED o{};
+        HANDLE handle = nullptr;
+        bool pending = false;
+        REQUEST_OPLOCK_INPUT_BUFFER in{};
+        REQUEST_OPLOCK_OUTPUT_BUFFER out{};
+        std::string path;
+        long long from = 0;
+        ULONGLONG again = 0;   // when to ask again, 0 if not
+    };
+    struct Open { HANDLE handle; ULONGLONG until; Told* told; };
     struct Waiting { std::wstring path; bool renamed; ULONGLONG until; };
     struct Shape { int count = 0; ULONGLONG last = 0; };
 
@@ -52,6 +68,10 @@ private:
     void found(const std::wstring& path, bool renamed);
     void keep(HANDLE h, const std::wstring& path, bool renamed);
     bool tooMany(const std::wstring& path);
+    void release(const Open& o);
+    bool ask(Told& t, bool answer);
+    void listen();
+    void heard(Told& t, bool ok);
 
     DWORD share;
     int holdMs;
@@ -64,4 +84,10 @@ private:
     std::deque<Waiting> waiting;
     std::unordered_map<std::wstring, bool> active;   // paths held or waited for right now
     std::unordered_map<std::wstring, Shape> shapes;
+
+    HANDLE port = nullptr;   // only with "tell"
+    std::thread listener;
+    std::mutex mt;           // for all below; never taken before m
+    std::unordered_set<Told*> told;
+    std::vector<StoppedCall> calls;
 };

@@ -47,6 +47,11 @@ std::string driveInfo(const std::wstring& path) {
 
 bool sameDrive(const std::wstring& a, const std::wstring& b) { return _wcsicmp(volumeOf(a).c_str(), volumeOf(b).c_str()) == 0; }
 
+bool within(const std::wstring& folder, const std::wstring& other) {
+    const std::wstring start = other.ends_with(L"\\") ? other : other + L"\\";   // "C:\\" has one already
+    return _wcsnicmp((folder + L"\\").c_str(), start.c_str(), start.size()) == 0;
+}
+
 std::string windowsVersion() {
     // GetVersionEx lies to programs without a manifest, ntdll does not
     using Fn = LONG(WINAPI*)(OSVERSIONINFOW*);

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <map>
 #include <thread>
 
@@ -130,8 +131,15 @@ std::string linesToUtf8(std::string s) {
 
 }   // namespace
 
-ProcessResult runCommand(const std::vector<wstring>& command, const wstring& folder, const std::vector<std::pair<wstring, wstring>>& variables, int timeoutSeconds) {
-    ProcessResult r;
+namespace {
+
+struct Start {
+    wstring program, line;
+    std::string error;
+};
+
+Start findProgram(const std::vector<wstring>& command, const wstring& folder) {
+    Start r;
     // "go test && x" is one argument and needs cmd. So do npm, npx and friends, which are .cmd files.
     wstring first = command.empty() ? L"" : command[0], after;   // the program, and what follows it in the same argument
     bool whole = false, quoted = false;
@@ -165,7 +173,8 @@ ProcessResult runCommand(const std::vector<wstring>& command, const wstring& fol
         DWORD n = SearchPathW(nullptr, path.c_str(), L".exe", (DWORD)found.size(), found.data(), nullptr);
         if (n && n < found.size()) program.assign(found.data(), n);
     }
-    wstring line, rest;
+    wstring rest;
+    wstring& line = r.line;
     for (size_t i = 1; i < command.size(); i++) rest += L" " + quote(command[i]);
     const bool direct = !whole && (endsWith(program, L".exe") || endsWith(program, L".com"));
     if (direct) line = quote(first) + rest;
@@ -178,6 +187,19 @@ ProcessResult runCommand(const std::vector<wstring>& command, const wstring& fol
             return r;
         }
         line = quote(program) + L" /d /s /c \"" + all + L"\"";
+    }
+    r.program = program;
+    return r;
+}
+
+}   // namespace
+
+ProcessResult runCommand(const std::vector<wstring>& command, const wstring& folder, const std::vector<std::pair<wstring, wstring>>& variables, int timeoutSeconds) {
+    ProcessResult r;
+    Start start = findProgram(command, folder);
+    if (!start.error.empty()) {
+        r.error = start.error;
+        return r;
     }
 
     SECURITY_ATTRIBUTES inherit{sizeof inherit, nullptr, TRUE};
@@ -199,12 +221,12 @@ ProcessResult runCommand(const std::vector<wstring>& command, const wstring& fol
     PROCESS_INFORMATION pi{};
     wstring env = environment(variables);
     ULONGLONG begin = GetTickCount64();
-    BOOL ok = CreateProcessW(program.c_str(), line.data(), nullptr, nullptr, TRUE, CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, env.data(), folder.c_str(), &si, &pi);
+    BOOL ok = CreateProcessW(start.program.c_str(), start.line.data(), nullptr, nullptr, TRUE, CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, env.data(), folder.c_str(), &si, &pi);
     DWORD error = GetLastError();
     CloseHandle(write);
     CloseHandle(null);
     if (!ok) {
-        r.error = "cannot start " + utf8(line) + ": " + systemText(error);
+        r.error = "cannot start " + utf8(start.line) + ": " + systemText(error);
         CloseHandle(read);
         CloseHandle(job);
         return r;
@@ -248,4 +270,35 @@ ProcessResult runCommand(const std::vector<wstring>& command, const wstring& fol
     CloseHandle(job);
     r.output = linesToUtf8(std::move(r.output));
     return r;
+}
+
+UserProgram::~UserProgram() {
+    if (process) CloseHandle(process);
+    if (job) CloseHandle(job);   // without a limit, so whatever still runs goes on
+}
+
+std::string UserProgram::start(const std::vector<wstring>& command, const wstring& folder, const std::vector<std::pair<wstring, wstring>>& variables) {
+    Start start = findProgram(command, folder);
+    if (!start.error.empty()) return start.error;
+    job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+    SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits);
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    wstring env = environment(variables);
+    fflush(stdout);
+    if (!CreateProcessW(start.program.c_str(), start.line.data(), nullptr, nullptr, TRUE, CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, env.data(), folder.c_str(), &si, &pi)) return "cannot start " + utf8(start.line) + ": " + systemText(GetLastError());
+    inJob = AssignProcessToJobObject(job, pi.hProcess);
+    ResumeThread(pi.hThread);
+    CloseHandle(pi.hThread);
+    process = pi.hProcess;
+    return {};
+}
+
+bool UserProgram::running() const {
+    if (WaitForSingleObject(process, 0) == WAIT_TIMEOUT) return true;
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
+    return inJob && QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &info, sizeof info, nullptr) && info.ActiveProcesses > 0;
 }

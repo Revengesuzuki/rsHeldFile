@@ -35,8 +35,10 @@ namespace {
 
 const char* usage =
     "Runs your tests, then runs them again while every new file is held open for a moment.\n"
+    "Or starts a program, and holds its new files while you use it.\n"
     "\n"
     "  rsheldfile run [options] -- <test command>\n"
+    "  rsheldfile use --watch <folder> [options] -- <program>\n"
     "  rsheldfile check [--dir <folder>]     only test whether holding works on this drive\n"
     "\n"
     "Options\n"
@@ -55,11 +57,14 @@ const char* usage =
     "  --keep <folder>               save the output, the JUnit XML and the held files of every run there\n"
     "  --all                         list every test instead of the first 20 per group\n"
     "\n"
+    "\"use\" takes --watch (the folder where the program saves), --holder shared or strict (default: strict),\n"
+    "--hold, --skip, --dir and --all. It ends when the program does, or with Ctrl+C.\n"
+    "\n"
     "Exit codes: 0 no failure was tied to a held file, 1 at least one was, 2 no full answer\n";
 
 struct Options {
-    string command;   // "run" or "check"
-    std::vector<bool> holders = {true, false};   // allow delete?
+    string command;   // "run", "use" or "check"
+    std::vector<bool> holders;   // allow delete?
     int holdMs = 200, runs = 2, timeout = 1800;
     wstring dir = L".", junit, keep;
     string format = "auto";
@@ -79,7 +84,10 @@ int number(const wstring& s, int min, int max) {
 string parse(int argc, wchar_t** argv, Options& o) {
     if (argc < 2) return "no command given";
     o.command = utf8(argv[1]);
-    if (o.command != "run" && o.command != "check") return "unknown command " + o.command;
+    if (o.command != "run" && o.command != "use" && o.command != "check") return "unknown command " + o.command;
+    const bool use = o.command == "use";
+    if (use) o.holders = {false};
+    else o.holders = {true, false};
     for (int i = 2; i < argc; i++) {
         wstring a = argv[i];
         if (a == L"--") {
@@ -89,9 +97,11 @@ string parse(int argc, wchar_t** argv, Options& o) {
         if (a == L"--all") { o.showAll = true; continue; }
         if (i + 1 >= argc) return a.starts_with(L"--") ? "missing value after " + utf8(a) : "unexpected argument " + utf8(a) + " (the test command goes after --)";
         wstring v = argv[++i];
+        if (use && (a == L"--runs" || a == L"--timeout" || a == L"--junit" || a == L"--format" || a == L"--keep")) return utf8(a) + " is for tests, it does nothing with use";
         if (a == L"--holder") {
             if (v == L"shared") o.holders = {true};
             else if (v == L"strict") o.holders = {false};
+            else if (use) return "--holder is shared or strict";
             else if (v != L"both") return "--holder is shared, strict or both";
         } else if (a == L"--hold") {
             if ((o.holdMs = number(v, 1, 60000)) < 0) return "--hold is a number of milliseconds from 1 to 60000";
@@ -113,6 +123,8 @@ string parse(int argc, wchar_t** argv, Options& o) {
         } else return "unknown option " + utf8(a);
     }
     if (o.command == "run" && o.test.empty()) return "no test command given (it goes after --)";
+    if (use && o.test.empty()) return "no program given (it goes after --)";
+    if (use && o.watch.empty()) return "use needs --watch and the folder where the program saves its files";
     return {};
 }
 
@@ -147,6 +159,28 @@ string junitText(const wstring& path, ULONGLONG since, bool& tooLong) {
     return all;
 }
 
+// Does Windows itself or more than one program keep files here, or in a folder in it?
+bool ofManyPrograms(const wstring& folder) {
+    std::vector<wchar_t> buf(32768);
+    auto variable = [&](const wchar_t* name) {
+        const DWORD n = GetEnvironmentVariableW(name, buf.data(), (DWORD)buf.size());
+        return n && n < buf.size() ? fullPath(wstring(buf.data(), n)) : wstring();
+    };
+    if (folder.size() <= 3 || fs::path(folder) == fs::path(folder).root_path()) return true;
+    const UINT n = GetSystemWindowsDirectoryW(buf.data(), (UINT)buf.size());
+    if (within(folder, fullPath(wstring(buf.data(), n)))) return true;
+    for (const wchar_t* name : {L"USERPROFILE", L"PUBLIC", L"APPDATA", L"LOCALAPPDATA", L"ProgramData", L"ProgramFiles", L"ProgramFiles(x86)", L"SystemRoot", L"TEMP"})
+        if (const wstring known = variable(name); !known.empty() && within(known, folder)) return true;
+    return false;
+}
+
+HANDLE enough = nullptr;   // set by Ctrl+C
+BOOL WINAPI onControl(DWORD what) {
+    if (what != CTRL_C_EVENT && what != CTRL_BREAK_EVENT) return FALSE;
+    SetEvent(enough);
+    return TRUE;
+}
+
 class Session {
 public:
     explicit Session(const Options& o) : o(o), project(fullPath(o.dir)) {
@@ -164,10 +198,7 @@ public:
 
 private:
     string prepare();
-    static bool within(const wstring& folder, const wstring& other) {   // or the same
-        const wstring start = other.ends_with(L"\\") ? other : other + L"\\";   // "C:\\" has one already
-        return _wcsnicmp((folder + L"\\").c_str(), start.c_str(), start.size()) == 0;
-    }
+    int use();
     bool covered(const wstring& folder) const {
         return std::any_of(watched.begin(), watched.end(), [&](const wstring& w) { return within(folder, w); });
     }
@@ -192,10 +223,11 @@ string Session::prepare() {
         fs::create_directories(keep, ec);
         if (ec) return "cannot create " + utf8(keep);
     }
-    watched = {project};
+    if (o.command != "use") watched = {project};   // a program that is used by hand may run in any folder
     for (const wstring& w : o.watch) {
         wstring p = fullPath(w);
         if (!fs::is_directory(p)) return "no such folder: " + utf8(p);
+        if (o.command == "use" && ofManyPrograms(p)) return "many programs save in " + utf8(p) + ", and all of them would meet held files. Name the folder of the one program";
         if (!covered(p)) watched.push_back(p);
     }
     std::vector<wstring> places = {work};
@@ -203,7 +235,7 @@ string Session::prepare() {
         if (std::none_of(places.begin(), places.end(), [&](const wstring& p) { return sameDrive(p, w); })) places.push_back(w);
     for (const wstring& p : places)
         for (bool allowDelete : o.holders)
-            if (string problem = selfCheck(p, allowDelete); !problem.empty())
+            if (string problem = selfCheck(p, allowDelete, o.command == "use"); !problem.empty())
                 return string("holding files does not work on ") + driveInfo(p) + " (" + holderName(allowDelete) + " holder): " + problem;
     return {};
 }
@@ -338,6 +370,87 @@ bool Session::runAlone(Verdict& v, const Run& after, double limit, Sources& sour
     return true;
 }
 
+string timeOfDay(long long msAgo) {
+    FILETIME f, local;
+    GetSystemTimeAsFileTime(&f);
+    ULARGE_INTEGER t{{f.dwLowDateTime, f.dwHighDateTime}};
+    t.QuadPart -= msAgo * 10000;
+    f = {t.LowPart, t.HighPart};
+    SYSTEMTIME s{};
+    if (!FileTimeToLocalFileTime(&f, &local) || !FileTimeToSystemTime(&local, &s)) return "?";
+    char out[16];
+    snprintf(out, sizeof out, "%02d:%02d:%02d", s.wHour, s.wMinute, s.wSecond);
+    return out;
+}
+
+int Session::use() {
+    const wstring temp = work + L"\\1";
+    CreateDirectoryW(temp.c_str(), nullptr);
+    std::vector<wstring> outer;
+    for (const wstring& f : watched)
+        if (std::none_of(watched.begin(), watched.end(), [&](const wstring& o) { return &o != &f && within(f, o); })) outer.push_back(f);
+    Use u;
+    u.holder = holderName(o.holders[0]);
+    for (const wstring& f : outer) u.folders.push_back(utf8(f));
+    if (!covered(temp)) outer.push_back(temp);
+
+    Holder holder(o.holders[0], o.holdMs, o.skip, true);
+    string error;
+    UserProgram program;
+    enough = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    SetConsoleCtrlHandler(onControl, TRUE);
+    const bool started = holder.start(outer, error);
+    if (started) {
+        puts("New files are held in");
+        for (const string& f : u.folders) printf("  %s\n", printableLine(f).c_str());
+        puts("and in the temp folder of the program. Use it: save, change settings, close it. Ctrl+C here ends this earlier.");
+        error = program.start(o.test, project, {{L"TEMP", temp}, {L"TMP", temp}, {L"TMPDIR", temp}});
+    }
+    if (!error.empty()) {
+        fprintf(stderr, "NOT TESTED: %s\n", printableLine(error).c_str());
+        return 2;
+    }
+    const ULONGLONG begin = GetTickCount64();
+    std::vector<StoppedCall> calls;
+    std::map<string, long long> told;
+    auto hear = [&] {
+        for (const StoppedCall& c : holder.newCalls()) {
+            calls.push_back(c);
+            // The shared holder lets some of these calls through, which only shows later.
+            if (o.holders[0] && c.kind == StoppedCall::Replace) continue;
+            long long& last = told[c.path];
+            if (!last || c.ms - last > 2000) printf("%s  stopped a call to %s: %s\n", timeOfDay((long long)GetTickCount64() - c.ms).c_str(), callName(c.kind), printableLine(c.path).c_str());
+            last = c.ms;
+        }
+        fflush(stdout);
+    };
+    while (program.running() && WaitForSingleObject(enough, 100) == WAIT_TIMEOUT) hear();
+    u.running = program.running();
+    u.seconds = (GetTickCount64() - begin) / 1000.0;
+    holder.stop();
+    hear();
+    const long long now = (long long)GetTickCount64();
+    FILETIME f;
+    GetSystemTimeAsFileTime(&f);
+    const ULONGLONG clock = (ULONGLONG)f.dwHighDateTime << 32 | f.dwLowDateTime;
+    u.files = stoppedFiles(calls, holder.events, [&](const string& path) {
+        const ULONGLONG at = writeTime(wide(path));
+        return at ? now - ((long long)clock - (long long)at) / 10000 : -1;
+    });
+    for (const StoppedFile& file : u.files) u.times.push_back(timeOfDay(now - file.ms));
+    u.held = (int)holder.files.size();
+    u.missed = holder.missed;
+    u.letThrough = holder.letThrough;
+    u.lostEvents = holder.lostEvents;
+    u.unheard = holder.unheard;
+    for (auto& files : holder.skipped) u.skipped.push_back((int)files.size());
+    Setup setup{RSHELDFILE_VERSION, windowsVersion(), {}, {}, o.holdMs, 1, o.showAll, utf8(work), {}, {}};
+    for (const wstring& s : o.skip) setup.skip.push_back(utf8(s));
+    fputs(useReport(setup, u).c_str(), stdout);
+    if (u.running) made = false;   // its temp folder is still in use
+    return u.exitCode();
+}
+
 int Session::go() {
     if (string problem = prepare(); !problem.empty()) {
         fprintf(stderr, "NOT TESTED: %s\n", printableLine(problem).c_str());
@@ -347,6 +460,7 @@ int Session::go() {
         printf("Holding files works on %s.\n", driveInfo(project).c_str());
         return 0;
     }
+    if (o.command == "use") return use();
     Setup setup{RSHELDFILE_VERSION, windowsVersion(), driveInfo(project), driveInfo(work), o.holdMs, o.runs, o.showAll, utf8(work), utf8(project), {}};
     for (const wstring& s : o.skip) setup.skip.push_back(utf8(s));
     std::vector<Run> plain, held;
