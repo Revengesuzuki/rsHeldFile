@@ -414,6 +414,13 @@ static void evidence() {
     e = ends(summary, "src/cli/save.ts");
     CHECK(e.countsAsFinding() && e.operation == "delete" && e.where == "src/cli/save.ts:40" && e.heldPath == held[0]);
     CHECK(!ends(summary, "src/cli/other.ts") && !ends("", "src/cli/save.ts"));
+    // Both files of a rename are held. Error 32 is about the one that should move, error 5 about the one in its place.
+    auto both = [&](const char* code, const char* first, const char* second) {
+        return findEvidence("Traceback (most recent call last):\n  File \"C:\\w\\save.py\", line 3, in save\n    os.replace(a, b)\nPermissionError: [WinError " + string(code) + "] in use: 'C:\\\\t\\\\one\\\\.conf-d6kf2az_' -> 'C:\\\\t\\\\one\\\\conf.toml'\n", {first, second}, src).heldPath;
+    };
+    const char *moves = "C:\\t\\one\\.conf-d6kf2az_", *place = "C:\\t\\one\\conf.toml";
+    CHECK(both("32", place, moves) == moves && both("32", moves, place) == moves && both("32", place, "C:\\t\\x") == place);
+    CHECK(both("5", place, moves) == place && both("5", moves, place) == place && both("5", moves, "C:\\t\\x") == moves);
     // Nobody caught an error, so Node ended the process and Jest wrote no results.
     auto uncaught = [&](const string& frames, const char* end) {
         return findCrash("C:\\w\\node_modules\\check\\check.js:2512\n\tthrow new Failed(text, { cause });\n\t^\n\nError: Property failed after 1 tests\n    at build (C:\\w\\node_modules\\check\\check.js:2512:16) {\n  [cause]: StoreError: Replace failed: Error: EPERM: operation not permitted, rename 'C:\\Temp\\r1\\TestSave1\\001\\data.db.tmp' -> 'C:\\Temp\\r1\\TestSave1\\001\\data.db'\n" + frames + "}\n\n" + end, held, src);

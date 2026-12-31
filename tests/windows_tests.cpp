@@ -366,6 +366,41 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(fs::exists(outside / L"keep.txt"));
     CHECK(fs::exists(work / L"logs" / L"1-plain-output.txt"));
 
+    // A program in the project with the name of a real one must not run in its place.
+    fs::path fake = work / L"fake";
+    fs::create_directories(fake);
+    fs::copy_file(sample.substr(1, sample.size() - 2), fake / L"hostname.exe");   // without the quotes
+    write(fake / "onlyhere.cmd", "@echo ran it\r\n");
+    fs::path before = fs::current_path();
+    fs::current_path(fake);
+    for (const wchar_t* line : {L"hostname", L"\"hostname && cd .\""}) {
+        a = call(L"run --runs 1 --dir \"" + fake.wstring() + L"\"", line);
+        CHECK(a.has("Results read as: command"));   // the sample prints TAP
+    }
+    a = call(L"run --runs 1", L"onlyhere");
+    CHECK(a.code == 2 && a.has("not in PATH"));
+    a = call(L"run --runs 1 --keep \"" + (work / L"logs-here").wstring() + L"\"", L".\\onlyhere.cmd");
+    std::stringstream ran;
+    ran << std::ifstream(work / L"logs-here" / L"1-plain-output.txt").rdbuf();
+    CHECK(ran.str().find("ran it") != std::string::npos);
+    // The tests leave a hard link to a read-only file of the user. That file stays as it is.
+    write(outside / "mine.txt", "mine");
+    write(fake / "link.cmd", ("@mklink /H \"%TEMP%\\linked.txt\" \"" + (outside / "mine.txt").string() + "\"\r\n").c_str());
+    SetFileAttributesW((outside / L"mine.txt").c_str(), FILE_ATTRIBUTE_READONLY);
+    a = call(L"run --runs 1", L".\\link.cmd");
+    CHECK(count(a.text, "  plain 1             1       0") == 1 && !a.has("Could not remove"));
+    CHECK(GetFileAttributesW((outside / L"mine.txt").c_str()) & FILE_ATTRIBUTE_READONLY);
+    SetFileAttributesW((outside / L"mine.txt").c_str(), FILE_ATTRIBUTE_NORMAL);
+    fs::current_path(before);
+
+    // thousands of nested folders, far beyond the usual length of a path
+    std::wstring deep = L"\\\\?\\" + (work / L"deep").wstring();
+    CreateDirectoryW(deep.c_str(), nullptr);
+    std::wstring inner = deep;
+    for (int i = 0; i < 4000 && CreateDirectoryW((inner + L"\\d").c_str(), nullptr); i++) inner += L"\\d";
+    printf("nested path of %zu characters\n", inner.size());
+    CHECK(removeTree((work / L"deep").wstring()) && !fs::exists(work / L"deep"));
+
     // files in folders that are a moment old are seen in the plain runs too
     auto notices = [&](const std::wstring& mode, int expected) {
         fs::path logs = work / (L"logs-" + mode);
