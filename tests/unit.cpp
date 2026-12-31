@@ -1320,6 +1320,24 @@ static void hidden() {
         return w.findings.size() == 1 ? w.findings[0].evidence.operation + "|" + w.findings[0].evidence.code + "|" + w.findings[0].moved.substr(0, 1) + "|" + baseName(w.findings[0].evidence.heldPath) : string("none");
     };
     CHECK(staging("Error: cannot remove C:\\t\\3\\.tmpA1b2C3\\.stage\n\nCaused by:\n    Directory is not empty. (os error 145)\n") == "delete|145||old");
+    // If the test deletes the folder itself, the failed delete is not the program's. The name in unittest has a class in front.
+    {
+        std::ofstream(dir / "test_stage.py") << "class TestStage:\n    def test_publish(self):\n        shutil.rmtree(self.stage)\n        publish(self.stage)\n";
+        std::vector<Run> runs;
+        for (int i = 1; i < 4; i++) {
+            Run r = run(i == 3 ? "strict" : "", {{"tests.test_stage.TestStage.test_publish", i == 3 ? F : P, i == 3 ? "cannot remove C:\\t\\3\\tmpA1b2C3d4\\.stage\nOSError: [WinError 145] The directory is not empty\n" : "", "test_publish"}}, {});
+            r.results.format = "unittest";
+            const string at = "C:\\t\\" + std::to_string(i) + "\\tmpA1b2C3d" + std::to_string(i + 1) + "\\";
+            r.record.events = {{E::Added, 30, at + ".stage", {}, true}, {E::Added, 30, at + ".stage\\old", {}}};
+            if (i < 3) r.record.events.push_back({E::Renamed, 33, at + ".stage", at + "data", true});
+            else r.record.holds = {{at + ".stage\\old", 30, 230}}, r.heldPaths = {at + ".stage\\old"}, r.held = 1;
+            runs.push_back(r);
+        }
+        Sources fresh(dir.string());
+        Verdict w = compare({runs[0], runs[1]}, {runs[2], runs[2]}, fresh);
+        CHECK(w.findings.empty() && w.unclear.size() == 1 && w.blocked.size() == 1);
+        std::filesystem::remove(dir / "test_stage.py");
+    }
     // The same if nothing but the run of this test alone shows its files
     {
         Run runs[3];
@@ -1475,6 +1493,7 @@ static void hidden() {
     CHECK(keeps(plainTest, "@pytest.fixture\ndef store(tmp_path):\n    yield open_store(tmp_path)\n\n@pytest.fixture\ndef unused():\n    os.remove(p)\n") == 1);
     CHECK(keeps(plainTest, "@pytest.fixture\ndef store(tmp_path):\n    clear(tmp_path)\n    return open_store(tmp_path)\n\ndef clear(p):\n    (p / 'a.lock').unlink()\n") == 0);   // a fixture deletes
     CHECK(keeps(plainTest, "@pytest.fixture(autouse=True)\ndef wipe(tmp_path):\n    shutil.rmtree(tmp_path)\n") == 0);
+    CHECK(keeps(plainTest, "@pytest.fixture(\n    autouse=True,\n)\ndef wipe(tmp_path):\n    shutil.rmtree(tmp_path)\n") == 0);
     CHECK(keeps("def test_the_lock_file_is_deleted_after_use(tmp_path):\n    (tmp_path / 'a.lock').unlink()\n", "") == 0);
     CHECK(keeps("def test_the_lock_file_is_deleted_after_use(request, tmp_path):\n    request.addfinalizer(partial(os.remove, tmp_path / 'a.lock'))\n    use(tmp_path)\n", "") == 0);   // passed on, not called
     CHECK(keeps("def test_the_lock_file_is_deleted_after_use(tmp_path):\n    with tempfile.NamedTemporaryFile(dir=tmp_path) as f:\n        use(f)\n", "") == 0);
@@ -2054,6 +2073,39 @@ static void tooMuch() {
     std::filesystem::remove_all(folder);
 }
 
+// Faults of the sixth review
+static void namesAround() {
+    namespace fs = std::filesystem;
+    const fs::path top = fs::temp_directory_path() / "rsheldfile-unit-names";
+    fs::remove_all(top);
+    // The project itself, or a folder around it, may have a name like that of a folder with tests.
+    const std::vector<string> held = {"C:\\Temp\\r1\\k\\data.db"};
+    const string saved = "[WinError 5] Access is denied: 'C:\\\\Temp\\\\r1\\\\k\\\\data.tmp' -> 'C:\\\\Temp\\\\r1\\\\k\\\\data.db'\n";
+    auto python = [&](const fs::path& root, const string& file) {
+        Sources src(root.string());
+        return findEvidence("Traceback (most recent call last):\n  File \"" + (root / "tests" / "test_a.py").string() + "\", line 3, in test_save\n    save()\n  File \"" + (root / file).string() + "\", line 2, in save\n    os.replace(tmp, p)\nPermissionError: " + saved, held, src, "test_save").origin;
+    };
+    auto node = [&](const fs::path& root, const string& file) {
+        Sources src(root.string());
+        return findEvidence("Error: EPERM: operation not permitted, rename 'C:\\Temp\\r1\\k\\data.tmp' -> 'C:\\Temp\\r1\\k\\data.db'\n    at save (" + (root / file).string() + ":3:5)\n    at " + (root / "test" / "a.test.js").string() + ":9:3\n", held, src).origin;
+    };
+    fs::create_directories(top / "test" / "store");
+    CHECK(python(top / "test" / "store", "store.py") == Origin::Project && node(top / "test" / "store", "src/store.js") == Origin::Project);
+    CHECK(python(top / "test" / "store", "tests/helper.py") == Origin::Test && node(top / "test" / "store", "test/helper.js") == Origin::Test);
+    fs::create_directories(top / "test-utils" / ".git");
+    fs::create_directories(top / "test-utils" / "tests");
+    CHECK(python(top / "test-utils", "store.py") == Origin::Project && node(top / "test-utils", "src/store.js") == Origin::Project);
+    // --dir names the folder with the tests
+    CHECK(python(top / "test-utils" / "tests", "helper.py") == Origin::Test);
+    fs::remove_all(top);
+
+    // Go's encoder, which gotestsum uses, writes tabs, quotes and returns as numbers.
+    Results r = readJunit("<testcase classname=\"m/a\" name=\"TestSave\"><failure message=\"Failed\">&#x9;a_test.go:8: open &#34;x&#34; &#233; &#x1F600;&#xD;&#xA;</failure></testcase>");
+    CHECK(r.tests.size() == 1 && r.tests[0].detail == "Failed\n\ta_test.go:8: open \"x\" \xC3\xA9 \xF0\x9F\x98\x80\r\n");
+    r = readJunit("<testcase name=\"a\"><failure>&#; &#x; &#xZ; &#0; &#x110000; &#99999999999; &# &</failure></testcase>");
+    CHECK(r.tests[0].detail == "\n&#; &#x; &#xZ; &#0; &#x110000; &#99999999999; &# &");
+}
+
 static void stopped() {
     using E = FileEvent;
     using C = StoppedCall;
@@ -2130,6 +2182,12 @@ static void openedOnLinux() {
     for (const char* k : {"node", "rust"}) CHECK(of(O::Delete, k, "c").result == OnWindows::Works && of(O::Rename, k, "c").result == OnWindows::Works && of(O::Replace, k, "go").error == 5 && of(O::Replace, k, "rust").result == OnWindows::Works && of(O::Folder, k, k).error == 5);
     CHECK(of(O::Delete, "java", "java").result == OnWindows::Unknown && of(O::Folder, "java", "java").result == OnWindows::Fails);
     CHECK(leaveOut("/dev/shm/sem.x") && leaveOut("/tmp/a.db-shm") && leaveOut("/p/.git/index.lock") && !leaveOut("/tmp/a.db"));
+    // Measured on Windows Server 2022 and 2025
+    auto used = [](OpenedFile::Call call, OpenedFile::Use use) { return onWindows({call, "/a", {}, "x", "node", "y", "node", false, use}); };
+    CHECK(used(O::Delete, O::Current).error == 32 && used(O::Rename, O::Current).error == 32 && used(O::Folder, O::Current).error == 5);
+    CHECK(used(O::Delete, O::Runs).error == 5 && used(O::Replace, O::Runs).error == 5 && used(O::Rename, O::Runs).result == OnWindows::Works && used(O::Delete, O::Runs).result == OnWindows::Fails);
+    CHECK(used(O::Delete, O::Mapped).result == OnWindows::Unknown && used(O::Replace, O::Mapped).result == OnWindows::Works);
+    CHECK(testIn("/tmp/TestSave2345/001/a") == "TestSave" && testIn("/tmp/pytest-of-me/pytest-3/test_save_a_0/x/b") == "test_save_a_" && testIn("/tmp/TestSave/001/a").empty() && testIn("/w/Test1/a").empty() && testIn("/tmp/pytest-of-me/pytest-3").empty() && testIn("").empty());
     Watched w;
     CHECK(w.code() == 2 && contains(openedReport("9", w), "NOT TESTED"));
     w.calls = 5;
@@ -2138,7 +2196,7 @@ static void openedOnLinux() {
     w.files.push_back({O::Delete, "/tmp/n", {}, "/usr/bin/node", "node", "/usr/bin/node", "node", true});
     w.files.push_back({O::Rename, "/tmp/a\n::error::x", "/tmp/b", "/usr/bin/php", "other", "/usr/bin/rm", "c", false});
     const std::string r = openedReport("9", w);
-    CHECK(w.code() == 1 && contains(r, "STILL OPEN (1)") && contains(r, "2 more with a similar name") && !contains(r, "/tmp/n\n") && contains(r, "depends on how") && !contains(r, "\n::error::"));
+    CHECK(w.code() == 1 && contains(r, "STILL IN USE (1)") && contains(r, "2 more with a similar name") && !contains(r, "/tmp/n\n") && contains(r, "depends on how") && !contains(r, "\n::error::"));
 }
 
 static void usedByHand() {
@@ -2162,6 +2220,7 @@ static void usedByHand() {
 }
 
 int main() {
+    namesAround();
     stopped();
     usedByHand();
     openedOnLinux();
