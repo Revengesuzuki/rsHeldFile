@@ -32,6 +32,7 @@ Dates are the release dates. The versions before 2.0.0 run on 64-bit Windows onl
 - Go: the temp folder of a subtest was not recognised if its name has a sign that Go leaves out there, such as `:` or a quote, or more than 64 letters. With `::` in the name, as in `TestDial/::1`, the tool also took a part of it for the test's function, so a rename that the test made itself could be listed as a failure of the project.
 - Go and pytest: if one test has the name of another and a number, such as `test_load` and `test_load2`, or `TestDial/1` next to `TestDial/a`, the report could give one of them the file of the other. Where the name of the folder fits both, the test is now listed without a file.
 - Go with JUnit XML, as `gotestsum` writes it: a delete of a file with an ordinary name that the program could not do and did not report was never tied to a test. With the output of `go test` it was.
+- If one test makes a file with a random name and deletes it, and another gives a file such a name with a rename and keeps it, the kept file could be shown as one that the program failed to delete.
 - A word that `cmd` handles itself, such as `echo` or `call`, started a program of that name if the current folder or `PATH` had one.
 - pytest: the temp folder of a test was not recognised if its function has letters outside of ASCII in its name. If the name ends in such a letter and a parameter with `::` follows, the text of the failure was not read either.
 
