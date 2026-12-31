@@ -157,6 +157,48 @@ int wmain(int argc, wchar_t** argv) {
         result("save elsewhere", move(a, b), "rename", a, b, "save (lib/save.js:10:3)");
         return bad;
     }
+    if (mode == L"by-hand") {   // sample by-hand <folder>: what a program with a window might do when somebody saves
+        const wstring dir = argv[2] + wstring(L"\\");
+        put(dir + L"once.json.tmp");
+        move(dir + L"once.json.tmp", dir + L"once.json");
+        put(dir + L"patient.json.tmp");
+        for (int i = 0; i < 100 && move(dir + L"patient.json.tmp", dir + L"patient.json"); i++) Sleep(30);
+        put(dir + L"source.new");
+        Sleep(600);
+        put(dir + L"target.dat");
+        move(dir + L"source.new", dir + L"target.dat");
+        put(dir + L"scratch.bin");
+        DeleteFileW((dir + L"scratch.bin").c_str());
+        CreateDirectoryW((dir + L"pack").c_str(), nullptr);
+        put(dir + L"pack\\inner.txt");
+        move(dir + L"pack", dir + L"packed");
+        put(dir + L"sorry.cfg");
+        move(dir + L"sorry.cfg", dir + L"sorry.old");
+        Sleep(600);
+        DeleteFileW((dir + L"sorry.cfg").c_str());
+        put(dir + L"alone.log");
+        HANDLE h = CreateFileW((dir + L"alone.log").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        put(temp + L"mine.part");
+        move(temp + L"mine.part", temp + L"mine.done");
+        put(dir + L"fine.txt");
+        puts("the program ran");
+        return 7;
+    }
+    if (mode == L"writes") {   // sample writes <folder>: writes in small pieces, closes the file and renames it at once
+        int stopped = 0;
+        for (int i = 0; i < 200; i++) {
+            const wstring dir = argv[2] + wstring(L"\\w") + std::to_wstring(i) + L"\\";
+            CreateDirectoryW(dir.c_str(), nullptr);
+            HANDLE h = CreateFileW((dir + L"a.tmp").c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, CREATE_ALWAYS, 0, nullptr);
+            DWORD n;
+            for (const ULONGLONG end = GetTickCount64() + 32; GetTickCount64() < end;) WriteFile(h, "data", 4, &n, nullptr);
+            CloseHandle(h);
+            stopped += move(dir + L"a.tmp", dir + L"a.txt") != 0;
+        }
+        printf("stopped %d of 200\n", stopped);
+        return 0;
+    }
     if (mode == L"junit") {   // sample junit <file>
         put(temp + L"j.txt");
         DWORD e = move(temp + L"j.txt", temp + L"k.txt");

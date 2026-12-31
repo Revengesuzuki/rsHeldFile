@@ -7,6 +7,7 @@
 
 #include "../src/compare.hpp"
 #include "../src/report.hpp"
+#include "../src/stopped.hpp"
 #include "../src/text.hpp"
 #include "check.hpp"
 
@@ -2052,7 +2053,90 @@ static void tooMuch() {
     std::filesystem::remove_all(folder);
 }
 
+static void stopped() {
+    using E = FileEvent;
+    using C = StoppedCall;
+    auto of = [](std::vector<C> calls, std::vector<E> events, long long written = -1) { return stoppedFiles(calls, events, [&](const std::string&) { return written; }); };
+    const std::string t = "C:\\app\\settings.json.tmp", s = "C:\\app\\settings.json";
+    const E made{E::Added, 100, t, {}};
+
+    auto r = of({{C::Rename, 120, 110, 310, t}}, {made});
+    CHECK(r.size() == 1 && r[0].outcome == StoppedFile::Never && r[0].path == t && r[0].ms == 120);
+    // tried again until it worked, 4 calls stopped
+    r = of({{C::Rename, 120, 110, 310, t}, {C::Rename, 170, 110, 310, t}, {C::Rename, 220, 110, 310, t}, {C::Rename, 270, 110, 310, t}}, {made, {E::Renamed, 320, t, s}});
+    CHECK(r.size() == 1 && r[0].outcome == StoppedFile::Later && r[0].after == 200 && r[0].how == "renamed");
+    // half a minute later: may be the next save
+    r = of({{C::Rename, 120, 110, 310, t}}, {made, {E::Renamed, 30000, t, s}});
+    CHECK(r.size() == 1 && r[0].outcome == StoppedFile::Unclear);
+    // gave up and cleaned up
+    r = of({{C::Rename, 120, 110, 310, t}}, {made, {E::Removed, 400, t, {}}});
+    CHECK(r.size() == 1 && r[0].outcome == StoppedFile::Unclear && r[0].how == "deleted");
+    // tried again with a new random name
+    r = of({{C::Rename, 120, 110, 310, "C:\\app\\a.json.8812"}}, {{E::Added, 100, "C:\\app\\a.json.8812", {}}, {E::Added, 130, "C:\\app\\a.json.7731", {}}, {E::Renamed, 140, "C:\\app\\a.json.7731", "C:\\app\\a.json"}});
+    CHECK(r.size() == 1 && r[0].outcome == StoppedFile::Unclear && r[0].after == 20);
+    // a rename of another file of that kind before the call says nothing, nor does one in another folder
+    r = of({{C::Rename, 120, 110, 310, "C:\\app\\a.json.8812"}}, {{E::Renamed, 90, "C:\\app\\a.json.7731", "C:\\app\\a.json"}, {E::Added, 100, "C:\\app\\a.json.8812", {}}, {E::Renamed, 200, "C:\\app\\b\\a.json.7731", "C:\\app\\b\\a.json"}});
+    CHECK(r.size() == 1 && r[0].outcome == StoppedFile::Never);
+    // a delete
+    r = of({{C::Delete, 120, 110, 310, t}}, {made});
+    CHECK(r.size() == 1 && r[0].outcome == StoppedFile::Never);
+    r = of({{C::Delete, 120, 110, 310, t}}, {made, {E::Removed, 330, t, {}}});
+    CHECK(r.size() == 1 && r[0].outcome == StoppedFile::Later);
+    // onto the held file, with and without success; and with POSIX semantics, which goes through at once
+    r = of({{C::Replace, 120, 110, 310, s}}, {made});
+    CHECK(r.size() == 1 && r[0].outcome == StoppedFile::Never);
+    r = of({{C::Replace, 120, 110, 310, s}}, {made, {E::Renamed, 500, t, s}});
+    CHECK(r.size() == 1 && r[0].outcome == StoppedFile::Later && r[0].how == "replaced");
+    CHECK(of({{C::Replace, 120, 110, 310, s}}, {made, {E::Renamed, 121, t, s}}).empty());
+    // the folder of the held file, here two folders up
+    r = of({{C::Replace, 120, 110, 310, "C:\\app\\new\\in\\x.txt"}}, {{E::Renamed, 400, "C:\\app\\new", "C:\\app\\old", true}});
+    CHECK(r.size() == 1 && r[0].outcome == StoppedFile::Later);
+    r = of({{C::Replace, 120, 110, 310, "C:\\app\\newer\\x.txt"}}, {{E::Renamed, 400, "C:\\app\\new", "C:\\app\\old", true}});
+    CHECK(r.size() == 1 && r[0].outcome == StoppedFile::Never);
+    // with the shared holder a held file may have another name by then
+    r = of({{C::Replace, 150, 110, 310, t}}, {made, {E::Renamed, 120, t, s}, {E::Added, 130, t, {}}, {E::Renamed, 400, t, s}});
+    CHECK(r.size() == 1 && r[0].outcome == StoppedFile::Later && r[0].how == "replaced");
+    // writing: only the time of the last write tells
+    CHECK(of({{C::Write, 120, 110, 310, s}}, {}, 90)[0].outcome == StoppedFile::Never);
+    CHECK(of({{C::Write, 120, 110, 310, s}}, {}, 340)[0].outcome == StoppedFile::Later);
+    CHECK(of({{C::Read, 120, 110, 310, s}}, {}, 340)[0].outcome == StoppedFile::Unclear);
+    // the worse of two saves counts
+    r = of({{C::Rename, 120, 110, 310, t}, {C::Rename, 9000, 8990, 9190, t}}, {made, {E::Renamed, 320, t, s}, {E::Added, 8990, t, {}}});
+    CHECK(r.size() == 1 && r[0].outcome == StoppedFile::Never);
+    // many files, many calls
+    std::vector<C> calls;
+    std::vector<E> events;
+    for (int i = 0; i < 100000; i++) {
+        const std::string f = "C:\\app\\f" + std::string(1, char('a' + i % 26)) + std::to_string(i) + ".tmp";
+        events.push_back({E::Added, i, f, {}});
+        calls.push_back({C::Rename, i + 1, i, i + 200, f});
+    }
+    CHECK(of(calls, events).size() == 100000);
+}
+
+static void usedByHand() {
+    Setup setup{"9", "Windows", {}, {}, 200, 1, false, "C:\\T\\rsheldfile-1", {}, {"*.log"}};
+    Use u;
+    u.holder = "strict";
+    u.folders = {"C:\\app"};
+    u.skipped = {2};
+    CHECK(u.exitCode() == 2 && contains(useReport(setup, u), "NOT TESTED"));
+    u.held = 3;
+    CHECK(u.exitCode() == 0 && contains(useReport(setup, u), "No call was stopped for good") && contains(useReport(setup, u), "left out 2 files"));
+    u.files.push_back({StoppedCall::Rename, StoppedFile::Later, 5, "C:\\app\\a.tmp", "renamed", 40});
+    u.files.push_back({StoppedCall::Read, StoppedFile::Unclear, 5, "C:\\app\\b.tmp", {}});
+    u.times = {"12:00:00", "12:00:01"};
+    std::string r = useReport(setup, u);
+    CHECK(u.exitCode() == 0 && contains(r, "less than 0.1 s after the call") && contains(r, "nothing that shows"));
+    for (int i = 0; i < 25; i++) u.files.push_back({StoppedCall::Delete, StoppedFile::Never, 5, "C:\\T\\rsheldfile-1\\1\\x\n::error::y" + std::to_string(i), {}}), u.times.push_back("12:00:02");
+    r = useReport(setup, u);
+    CHECK(u.exitCode() == 1 && contains(r, "NOT DONE LATER (25)") && contains(r, "and 5 more, shown with --all") && contains(r, "25 files were in the way"));
+    CHECK(contains(r, "%TEMP%\\x") && !contains(r, "\n::error"));
+}
+
 int main() {
+    stopped();
+    usedByHand();
     commands();
     tooMuch();
     largeInput();

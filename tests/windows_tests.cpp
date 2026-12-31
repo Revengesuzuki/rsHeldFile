@@ -74,6 +74,68 @@ static void write(const fs::path& p, const char* text) {
     std::ofstream(p, std::ios::binary) << text;
 }
 
+// Is this file in this part of the report, with this call?
+static bool listed(const std::string& part, const std::string& file, const char* what) {
+    const size_t at = part.find("\\" + file + "\n");
+    return at != std::string::npos && part.substr(at, part.find("\n\n", at) - at).find(what) != std::string::npos;
+}
+
+// A program is used by hand, and nothing runs without a holder.
+static void byHand() {
+    const char *lost = "STOPPED BY A HELD FILE AND NOT DONE LATER", *unclear = "Stopped by a held file, and not clear", *later = "Stopped at first, and done a moment later";
+    auto fresh = [](const wchar_t* name) {
+        fs::path p = work / name;
+        fs::create_directories(p);
+        return p.wstring();
+    };
+    std::wstring dir = fresh(L"app strict");
+    Answer a = call(L"use --watch \"" + dir + L"\"", sample + L" by-hand \"" + dir + L"\"");
+    CHECK(a.code == 1 && a.has("the program ran"));
+    std::string part = section(a.text, lost);
+    CHECK(count(part, "a call to") == 6);
+    CHECK(listed(part, "once.json.tmp", "rename the file (or delete it)"));
+    CHECK(listed(part, "target.dat", "onto it"));
+    CHECK(listed(part, "scratch.bin", "delete the file"));
+    CHECK(listed(part, "inner.txt", "its folder"));
+    CHECK(listed(part, "alone.log", "for writing"));
+    CHECK(count(part, "%TEMP%\\mine.part\n") == 1);
+    part = section(a.text, unclear);
+    CHECK(count(part, "a call to") == 1 && listed(part, "sorry.cfg", "deleted"));
+    part = section(a.text, later);
+    CHECK(count(part, "a call to") == 1 && listed(part, "patient.json.tmp", "renamed"));
+    CHECK(count(a.text, "stopped a call to") >= 8 && !a.has("fine.txt") && !a.has("did not tell"));
+
+    dir = fresh(L"app shared");
+    a = call(L"use --holder shared --watch \"" + dir + L"\"", sample + L" by-hand \"" + dir + L"\"");
+    CHECK(a.code == 1);
+    part = section(a.text, lost);
+    CHECK(count(part, "a call to") == 3 && listed(part, "target.dat", "onto it") && listed(part, "inner.txt", "its folder") && listed(part, "alone.log", "for writing"));
+    CHECK(section(a.text, unclear).empty() && section(a.text, later).empty());
+
+    // no notice gets lost while the program still writes
+    dir = fresh(L"app writes");
+    a = call(L"use --all --watch \"" + dir + L"\"", sample + L" writes \"" + dir + L"\"");
+    const size_t at = a.text.find("stopped ", a.text.find("Use it"));
+    int stopped = 0, told = count(section(a.text, lost), "a call to");
+    if (const size_t n = a.text.find(" of 200\n"); n != std::string::npos) stopped = atoi(a.text.c_str() + a.text.rfind(' ', n - 1));
+    printf("%d renames stopped, %d told\n", stopped, told);
+    CHECK(at != std::string::npos && stopped >= 100 && told == stopped);
+
+    dir = fresh(L"app quiet");
+    a = call(L"use --watch \"" + dir + L"\"", sample + L" quiet");
+    CHECK(a.code == 2 && a.has("NOT TESTED: no new file could be held in"));
+    CHECK(call(L"use", sample + L" quiet").code == 2);
+    CHECK(call(L"use --runs 1 --watch \"" + dir + L"\"", sample + L" quiet").code == 2);
+    CHECK(call(L"use --watch \"" + dir + L"\"", L"").code == 2);
+    CHECK(call(L"use --watch \"" + dir + L"\"", L"no-such-program-here").code == 2);
+    for (const wchar_t* name : {L"SystemDrive", L"SystemRoot", L"USERPROFILE", L"APPDATA", L"LOCALAPPDATA"}) {
+        a = call(std::wstring(L"use --watch \"") + _wgetenv(name) + L"\"", sample + L" quiet");
+        CHECK(a.code == 2 && (a.has("many programs save in") || !wcscmp(name, L"SystemDrive")));
+    }
+    a = call(L"use --watch C:\\", sample + L" quiet");
+    CHECK(a.code == 2 && a.has("many programs save in"));
+}
+
 // Nested folders, too long for a path without "\\\\?\\" in front
 static void nest(const fs::path& in) {
     fs::create_directories(in);
@@ -517,6 +579,7 @@ int wmain(int argc, wchar_t** argv) {
     notices(L"folders", 50);
     notices(L"swapped", 20);   // not under Wine, which loses new folders once a renamed one is deleted
 
+    byHand();
     languages();
 
     // nothing of ours stays behind
