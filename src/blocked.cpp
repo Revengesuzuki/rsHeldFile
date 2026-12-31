@@ -141,6 +141,7 @@ std::set<string> shortLived(const std::vector<const Record*>& plain, bool folder
         for (const FileEvent& e : plain[n]->events) {
             if (e.folder != folders) continue;
             there[normalPath(e.path)] = e.kind == FileEvent::Added;
+            if (e.kind == FileEvent::Renamed) there[normalPath(e.to)] = true;
         }
         std::map<string, bool> gone;    // shape
         for (auto& [path, stays] : there) {

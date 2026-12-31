@@ -1131,14 +1131,22 @@ All of `src`, `windows_tests.cpp`, the README, `ci.yml` and `action.yml` were re
 
 The Windows tests ran under Wine too, where three checks fail that never worked there. A project or a watched folder on a network drive was not tried. Windows may refuse to report changes there, because the tool asks with a buffer of more than 64 KB, and then it says so and ends.
 
+## Thirteenth review from start to end, 31 December 2026
+
+First the places that the twelfth review changed, then the rest of `src`, all of `unit.cpp`, `matrix.cpp`, `sample.cpp`, `check.hpp`, the README, `ci.yml` and `action.yml`. `windows_tests.cpp` did not change since the twelfth review and was not read again. One fault, shown by a test that failed before the change:
+
+- The tool says that a delete did not happen if a held temp file stays that the plain runs always delete or rename. It looked only at files that were made under their name. If one test makes `91bd07f3a2.json` and deletes it, and another writes `91bd07f3a2.json.tmp` and renames it, the second file stays in every plain run, but it was not counted. A test whose output named such a file could then be listed with a delete that nobody had tried. No project is known where that happened.
+
+One fault, so this is no clean round. The readers, the comparison and the report were also fed 80,000 random pieces of runner output, with the address and undefined behaviour sanitizers of GCC. Nothing was reported. That was on Linux, and does not cover the parts that need Windows.
+
 ## Gate for 1.0.0, 31 December 2026
 
 | What | State |
 |---|---|
 | The feature, tried on real programs | done, by scripts. Nobody used it by hand |
-| Tests on Windows | done with the code of the twelfth review, in pull request 29 |
-| A clean review from start to end | open, the twelfth review found four faults |
-| No harm, with the new code | done with the code of the twelfth review (`f97c835`): 19 calls, no difference in 87 entries. `use` left 6 entries in the two temp folders that it names. Nothing left running, no connection. Except for what is waiting |
+| Tests on Windows | done with the code of the thirteenth review, in its pull request |
+| A clean review from start to end | open, the thirteenth review found one fault |
+| No harm, with the new code | done with the code of the thirteenth review (`952abf6`): 19 calls, no difference in 87 entries. `use` left 6 entries in the two temp folders that it names. Nothing left running, no connection. Except for what is waiting |
 | Package on a clean machine, every command of the README | done |
 | Action in another repository, with and without `options` | done, with 0.6.11 and with `main` at `8cb7adb` |
 | The tool is stopped in the middle, Ctrl+C with `use` | waiting for the owner's approval |
