@@ -1,4 +1,4 @@
-name: trial   # what is different on the machine after the tool has run (second run for review 11)
+name: trial   # what is different on the machine after the tool has run (review 12)
 on:
   push:
     branches: [trial]
@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-          ref: review-11
+          ref: review-12
           path: code
       - run: git -C code rev-parse HEAD
       - run: cmake -S code -B build
