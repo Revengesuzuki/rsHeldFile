@@ -294,9 +294,9 @@ bool standardLibrary(string_view path) {
     return (contains(p, "\\lib\\") && !contains(p, "site-packages")) || p.starts_with("<frozen ");
 }
 
-bool ofTest(const Place& p) {
+bool ofTest(const Place& p, const Sources& sources) {
     string path = normalPath(p.path);
-    return path.starts_with("<") || contains(path, "\\_pytest\\") || contains(path, "\\pluggy\\") || isTestFile(path);
+    return path.starts_with("<") || contains(path, "\\_pytest\\") || contains(path, "\\pluggy\\") || sources.isTest(path);
 }
 
 // Whose call failed? Mostly that of the deepest frame outside the standard library. A test may put
@@ -306,7 +306,7 @@ std::optional<Place> ownFrame(std::vector<Place> frames, Sources& sources) {
     std::erase_if(frames, [](const Place& p) { return standardLibrary(p.path); });
     if (frames.empty()) return {};
     Place last = frames.back();
-    if (frames.size() < 2 || !ofTest(last)) return last;
+    if (frames.size() < 2 || !ofTest(last, sources)) return last;
     Place caller = frames[frames.size() - 2];
     auto calls = [&](const Place& p, const std::vector<string_view>& methods) {
         for (auto& lines : sources.files(p.path))
@@ -314,13 +314,13 @@ std::optional<Place> ownFrame(std::vector<Place> frames, Sources& sources) {
                 if (string l = lower(lines[p.line - 1]); containsAny(l, renames) || containsAny(l, deletes) || containsAny(l, methods)) return true;
         return false;
     };
-    return !ofTest(caller) && calls(caller, {".rename(", ".replace(", ".unlink(", ".rmdir("}) && !calls(last, {".rename(", ".unlink(", ".rmdir("}) ? caller : last;
+    return !ofTest(caller, sources) && calls(caller, {".rename(", ".replace(", ".unlink(", ".rmdir("}) && !calls(last, {".rename(", ".unlink(", ".rmdir("}) ? caller : last;
 }
 
 // Does a function of the test raise the error itself, to see what the project makes of it?
 bool madeUp(const std::vector<Place>& frames, Sources& sources) {
     auto last = std::find_if(frames.rbegin(), frames.rend(), [](const Place& p) { return !standardLibrary(p.path); });
-    if (last == frames.rend() || !ofTest(*last)) return false;
+    if (last == frames.rend() || !ofTest(*last, sources)) return false;
     for (auto& lines : sources.files(last->path))
         if (last->line > 0 && last->line <= (int)lines.size() && trim(lines[last->line - 1]).starts_with("raise ")) return true;
     return false;
@@ -380,7 +380,7 @@ bool originFromChain(Evidence& e, const std::vector<string>& lines, size_t at, S
         if (e.operation == "file access" && errorCode(lines[*cause]) == e.code && contains(normalPath(lines[*cause]), baseName(normalPath(e.heldPath)))) e.operation = operationNear(lines, *cause);
         while (madeUp(frames, sources)) frames.pop_back();
         if (auto own = ownFrame(frames, sources)) {
-            e.origin = ofTest(*own) ? Origin::Test : Origin::Project;
+            e.origin = ofTest(*own, sources) ? Origin::Test : Origin::Project;
             return true;
         }
         cause = causeOf(lines, from - 1);
@@ -400,7 +400,7 @@ bool originFromPython(Evidence& e, const std::vector<string>& lines, size_t at, 
     size_t from = 0;
     auto frames = tracebackAbove(lines, at, from);
     auto whose = [&](const Place& p) {
-        decide(e, ofTest(p) ? Origin::Test : Origin::Project, p);
+        decide(e, ofTest(p, sources) ? Origin::Test : Origin::Project, p);
         return true;
     };
     size_t before = 0;   // "raise ... from error" in the project passes a made up error on
@@ -466,17 +466,17 @@ bool originFromNode(Evidence& e, const std::vector<string>& lines, size_t from, 
             decide(e, own ? Origin::Test : Origin::Project, *p);
             return true;
         }
-        if (!isTestFile(p->path) && e.operation == "delete" && sources.removesFolder(p->path, p->line)) {
+        if (!sources.isTest(p->path) && e.operation == "delete" && sources.removesFolder(p->path, p->line)) {
             // A hook of the test may remove its own folder with a function of the program.
             for (size_t k = i + 1; k < lines.size() && k < from + 30; k++) {
                 if (contains(lines[k], "Error: ")) break;
                 auto caller = placeIn(lines[k], {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"});
                 if (!caller || contains(lines[k], "node:")) continue;
-                if (isTestFile(caller->path) && sources.afterNodeTest(caller->path, caller->line)) p = caller;
+                if (sources.isTest(caller->path) && sources.afterNodeTest(caller->path, caller->line)) p = caller;
                 break;
             }
         }
-        decide(e, isTestFile(p->path) ? Origin::Test : Origin::Project, *p);
+        decide(e, sources.isTest(p->path) ? Origin::Test : Origin::Project, *p);
         return true;
     }
     if (!library || compared || e.operation == "delete") return false;   // a hook of the test may have called it
@@ -607,6 +607,29 @@ string errorCode(string_view line) {
     return {};
 }
 
+// A folder in front of the project may be called "test", and so may the project. That says nothing about its files.
+// But if there is a repository around the project, its folders do: the project may be the folder with the tests.
+Sources::Sources(string folder) : root(std::move(folder)) {
+    const fs::path project(std::u8string(root.begin(), root.end()));
+    fs::path above = project.parent_path();
+    std::error_code ec;
+    for (fs::path at = project; !at.empty(); at = at.parent_path()) {
+        if (fs::exists(at / ".git", ec)) {
+            above = at;
+            break;
+        }
+        if (at == at.parent_path()) break;
+    }
+    const std::u8string text = above.u8string();
+    inFront = normalPath(string(text.begin(), text.end()));
+    if (!inFront.empty() && !inFront.ends_with("\\")) inFront += '\\';
+}
+
+bool Sources::isTest(string_view path) const {
+    const string whole = normalPath(path);
+    return isTestFile(whole.starts_with(inFront) ? string_view(whole).substr(inFront.size()) : whole);
+}
+
 void Sources::index() {
     indexed = true;
     auto text = [](const fs::path& p) {
@@ -620,7 +643,7 @@ void Sources::index() {
             byName.emplace(name, path);
         }
         for (string_view ext : {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"}) {
-            if (name.ends_with(ext) && (contains(name, "setup") || isTestFile(string_view(path).substr(std::min(path.size(), root.size() + 1))))) nodeTests.push_back(path), byName.emplace(name, path);
+            if (name.ends_with(ext) && (contains(name, "setup") || isTest(path))) nodeTests.push_back(path), byName.emplace(name, path);
             else if (name.ends_with(ext)) nodeCode.emplace(name, path);
         }
     });
@@ -719,7 +742,7 @@ bool onlyInTests(string_view cfg) {
 
 bool Sources::hasFileHelper(string_view path, bool renamesOnly) {
     for (const auto& lines : files(path)) {
-        bool tests = isTestFile(path), marked = false, helper = true;
+        bool tests = isTest(path), marked = false, helper = true;
         bool onlyNext = false, onlyThis = false;   // #[cfg(test)] stood before the next item, or before this function
         for (const string& line : lines) {
             string l = lower(trim(line));
@@ -880,15 +903,13 @@ std::vector<Sources::GoPart>& Sources::pyParts(const string& path) {
     auto [it, fresh] = pyFiles.try_emplace(path);
     if (!fresh) return it->second;
     size_t inside = string::npos;   // indent of the function that we are in
-    bool always = false;            // the decorator of a fixture that every test gets
-    string above;                   // decorators, or "pytestmark = ..."
+    string above;                   // decorators, or "pytestmark = ...", in one line
     for (const string& line : readLines(path)) {
         const size_t indent = line.find_first_not_of(" \t");
         if (indent == string::npos) continue;
         const string l = lower(trim(line));
         if (inside != string::npos && indent <= inside && l[0] != ')' && l[0] != '#') inside = string::npos;   // ")" ends a long list of parameters
         if (inside == string::npos) {
-            if (l[0] == '@') always = always || contains(l, "autouse");
             const size_t at = l.starts_with("def ") ? 4 : l.starts_with("async def ") ? 10 : 0;
             const bool uses = contains(above, "usefixtures");
             if ((at || l.starts_with("class ")) && uses && (!at || contains(above, "pytestmark"))) it->second.push_back({"", {above}, false, true});   // for all tests of the class or the file
@@ -896,9 +917,8 @@ std::vector<Sources::GoPart>& Sources::pyParts(const string& path) {
                 const string name = l.substr(at, l.find('(') - at);
                 if (const size_t other = above.find("name="); other != string::npos && contains(above, "fixture(") && other + 6 < above.size())   // tests know it by this name
                     it->second.push_back({above.substr(other + 6, above.find(above[other + 5], other + 6) - other - 6), {name}, false, false});
-                it->second.push_back({name, uses ? std::vector<string>{above} : std::vector<string>{}, false, always || name.starts_with("setup")});
+                it->second.push_back({name, uses ? std::vector<string>{above} : std::vector<string>{}, false, contains(above, "autouse") || name.starts_with("setup")});   // a fixture that every test gets
                 inside = indent;
-                always = false;
             }
             if (at || l.starts_with("class ")) above.clear();
             else if (l[0] == '@' || l.starts_with("pytestmark") || !above.empty()) above += l + ' ';
@@ -913,7 +933,7 @@ bool Sources::pyTestLeavesDeletes(const string& test) {
     auto runsByItself = [](const string& name) { return name.starts_with("test_") || name.ends_with("_test.py"); };
     bool known = false;
     for (auto& [name, path] : byName) {
-        if (!name.ends_with(".py") || !isTestFile(path)) continue;
+        if (!name.ends_with(".py") || !isTest(path)) continue;
         std::vector<GoPart> parts = pyParts(path);
         if (std::none_of(parts.begin(), parts.end(), [&](const GoPart& p) { return p.name == test; })) continue;
         known = true;
@@ -922,7 +942,7 @@ bool Sources::pyTestLeavesDeletes(const string& test) {
             return file != name && std::any_of(source.begin(), source.end(), [&](const string& l) { return contains(l, "import ") && contains(lower(l), file.substr(0, file.size() - 3)); });
         };
         for (auto& [other, helper] : byName)
-            if (other.ends_with(".py") && isTestFile(helper) && (!runsByItself(other) || imports(other))) {
+            if (other.ends_with(".py") && isTest(helper) && (!runsByItself(other) || imports(other))) {
                 const std::vector<GoPart>& more = pyParts(helper);
                 parts.insert(parts.end(), more.begin(), more.end());
             }
@@ -987,11 +1007,11 @@ bool Sources::rustTestLeavesDeletes(const string& test) {
         const std::vector<string> source = readLines(path);
         if (std::none_of(source.begin(), source.end(), [&](const string& l) { return contains(" " + lower(l), " fn " + name + "("); })) continue;
         std::vector<GoPart> parts;
-        addRustParts(parts, path, isTestFile(path));
+        addRustParts(parts, path, isTest(path));
         if (std::none_of(parts.begin(), parts.end(), [&](const GoPart& p) { return p.name == name; })) continue;
         known = true;
         for (auto& [other, helper] : byName)
-            if (other.ends_with(".rs") && helper != path && isTestFile(helper)) addRustParts(parts, helper, true);
+            if (other.ends_with(".rs") && helper != path && isTest(helper)) addRustParts(parts, helper, true);
         markGoTest(parts, name);
         for (const GoPart& p : parts) {
             if (!p.inTest) continue;
@@ -1264,7 +1284,7 @@ bool Sources::testCalls(const string& name, bool deleting) {
     if (!fresh) return known->second;
     bool& found = known->second;
     for (auto& [file, path] : byName) {
-        if (!file.ends_with(".rs") && !isTestFile(path)) continue;
+        if (!file.ends_with(".rs") && !isTest(path)) continue;
         size_t inside = string::npos;   // indent of the function, while we are in it
         const std::vector<string> all = readLines(path);
         for (const string& line : deleting && !file.ends_with(".rs") ? untilTheEnd(all) : all) {
@@ -1451,7 +1471,7 @@ static Evidence exitAfterError(const std::vector<string>& lines, size_t at, cons
         return out;
     };
     const std::vector<Place> exit = frames(at, at + 40);
-    if (exit.empty() || isTestFile(exit[0].path)) return {};
+    if (exit.empty() || sources.isTest(exit[0].path)) return {};
     for (size_t i = at; i-- > 0 && i + 200 > at;) {
         Evidence e = evidenceAt(lines, i, held);
         if (!e || e.heldPath.empty()) continue;
