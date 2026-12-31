@@ -114,6 +114,10 @@ FAILED test_a.py::test_p[c - d] - AssertionError: no
     // a long name leaves one underscore on each side, and "_ _ _" only separates frames
     r = readPytest("_ ERROR at teardown of TestPaths.test_a_very_long_name _\n_ _ _ _ _ _\ntests\\test_x.py:3: PermissionError\n==== short ====\nERROR tests/test_x.py::TestPaths::test_a_very_long_name - x\n");
     CHECK(r.tests.size() == 1 && contains(r.tests[0].detail, "test_x.py:3"));
+
+    // a parameter with "::" in it, such as an address: the heading has it as it is
+    r = readPytest("____ TestNet.test_save[::1] ____\ntests\\test_x.py:4: PermissionError\n==== short ====\nFAILED tests/test_x.py::TestNet::test_save[::1] - x\n");
+    CHECK(r.tests.size() == 1 && contains(r.tests[0].detail, "test_x.py:4"));
 }
 
 static void tap() {
@@ -418,6 +422,8 @@ static void evidence() {
     CHECK(logged(""));
     CHECK(!logged("\tdefer os.RemoveAll(p)\n"));
     std::filesystem::remove_all(dir / "logs");
+    // "go test -trimpath" prints the files of Go itself without a folder in front. The test made this call.
+    CHECK(findCrash("panic: remove C:\\Temp\\r1\\TestSave1\\001\\data.db: Access is denied. [recovered]\n\ngoroutine 7 [running]:\ntesting.tRunner.func1.2({0x1})\n\ttesting/testing.go:1631 +0x24a\npanic({0x1})\n\truntime/panic.go:770 +0x132\nstore.TestSave(0x1)\n\texample.com/store/gone_test.go:9 +0x125\n", held, src).origin == Origin::Test);
     std::string panic = "panic: cannot save: unlinkat C:\\Temp\\r1\\TestSave1\\001\\data.db: The process cannot access the file because it is being used by another process.\n\ngoroutine 7 [running]:\nstore.TestSave(0x1)\n\t" + (dir / "store_test.go").generic_string();
     CHECK(findCrash(panic + ":11 +0x125\n", held, src).origin == Origin::Project);
     // Jest: the program prints the error and ends the process
@@ -1073,6 +1079,19 @@ static void hidden() {
     };
     auto P = Status::Pass, F = Status::Fail;
     std::vector<Run> plain = {run("", {{"a", P, ""}, {"b", P, ""}, {"pkg TestSave/web", P, ""}}, {"one"})};
+    // pytest: the folder of a test whose parameter has "::" in it, also with the name that JUnit XML gives
+    for (const char* own : {"", "test_save[::1]", "test_save[a b]"}) {
+        const std::string name = *own ? std::string("tests.test_net.") + own : "tests/test_net.py::test_save[::1]", folder = contains(name, "a b") ? "test_save_a_b_0" : "test_save___1_0";
+        auto one = [&](const char* holder, Status s) { return run(holder, {{name, s, "assert 1 == 2\n", own}}, {folder}); };
+        Verdict v = compare({one("", P)}, {one("shared", F)}, src);
+        CHECK(v.findings.size() == 1 && !v.findings[0].moved.empty());
+        // The test renames a file itself, so the project is not to blame.
+        std::filesystem::create_directories(dir / "tests");
+        std::ofstream(dir / "tests" / "test_net.py") << "def test_save(tmp_path, a):\n    os.replace(tmp_path / 'db.json.tmp-5', tmp_path / 'db.json')\n";
+        Sources fresh(dir.string());
+        CHECK(compare({one("", P)}, {one("shared", F)}, fresh).findings.empty());
+        std::filesystem::remove_all(dir / "tests");
+    }
 
     // error 5 without a file name, and a rename onto a held file that did not happen
     Verdict v = compare(plain, {run("shared", {{"a", F, five}, {"b", P, ""}}, {"one"})}, src);
