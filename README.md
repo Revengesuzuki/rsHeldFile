@@ -65,7 +65,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: Revengesuzuki/rsHeldFile@v0.6.10
+      - uses: Revengesuzuki/rsHeldFile@v0.6.11
         with:
           command: go test -v ./...
 ```
@@ -187,11 +187,11 @@ Only the first row was drawn at random from all projects. The others were picked
 - Failures can come and go between runs. In three projects a longer `--hold` hardly changed that.
 - A held run can leave files in the project that a test could not delete, and they may stop the runner in the next run. The report then lists them. The tool never deletes files in your project.
 - Tests run up to seven times, and those that run again alone up to ten times. Whatever they do outside their temp folder happens as often.
-
+- If you stop the tool before it is done, its temp folder `rsheldfile-<number>` stays in `TEMP`. You can delete it.
 - If thousands of tests fail while files are held, comparing the runs can take minutes.
 - In a command with several parts, such as `"cd app && go test"`, cmd looks for each program in the current folder first, as it always does. Only the first word of the command is safe from a program of that name in the project.
 
-The tool opens files for reading only. It creates one temp folder and removes it at the end. On every other drive that it watches, it makes a small folder for a moment, to see if holding files works there. It runs your tests, and they can do whatever they like, so run a project that you do not trust in a virtual machine.
+The tool opens files for reading only, except for those that it saves with `--keep`. There it replaces files that an earlier run saved. It creates one temp folder and removes it at the end. On every other drive that it watches, it makes a small folder for a moment, to see if holding files works there. It runs your tests, and they can do whatever they like, so run a project that you do not trust in a virtual machine.
 
 ## Related work
 
