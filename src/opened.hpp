@@ -14,7 +14,7 @@ struct OpenedFile {
     std::string openerKind; // from programKind()
     std::string caller, callerKind;
     bool own = false;       // the same process
-    enum Use { Open, Mapped, Runs, Current };   // mapped into memory but closed, a program or library, the current folder
+    enum Use { Open, Mapped, Runs, Current, Locked };   // mapped into memory but closed, a program or library, the current folder, open and locked
     Use use = Open;
 };
 

@@ -269,16 +269,19 @@ private:
                 struct stat s{};
                 if (e->d_name[0] == '.' || stat((fds + e->d_name).c_str(), &s) || !S_ISREG(s.st_mode) || (folder && s.st_nlink == 0)) continue;
                 auto same = [&](const struct stat& x) { return s.st_ino == x.st_ino && s.st_dev == x.st_dev; };
-                if (!folder && same(what)) found(removes ? OpenedFile::Delete : OpenedFile::Rename, OpenedFile::Open, shown);
-                else if (replaces && same(onto)) found(OpenedFile::Replace, OpenedFile::Open, shownTo);
+                if (!folder && same(what)) found(removes ? OpenedFile::Delete : OpenedFile::Rename, locked(proc, e->d_name) ? OpenedFile::Locked : OpenedFile::Open, shown);
+                else if (replaces && same(onto)) found(OpenedFile::Replace, locked(proc, e->d_name) ? OpenedFile::Locked : OpenedFile::Open, shownTo);
                 else if (const string open = folder ? linkTo(fds + e->d_name) : string(); folder && open.starts_with(inside)) found(OpenedFile::Folder, OpenedFile::Open, open);
             }
             closedir(d);
-            // Programs, libraries and views of a file. Windows only minds if they are deleted or replaced.
+            // Programs, libraries and views of a file. Windows only minds if they are deleted or replaced. If a program has
+            // more than one name, nobody has measured what happens to one of them.
             if (folder || (!removes && !replaces)) continue;
-            if (const int use = mapped(proc, removes ? what : onto, removes ? path : to); use >= 0) found(removes ? OpenedFile::Delete : OpenedFile::Replace, (OpenedFile::Use)use, removes ? shown : shownTo);
+            if (const int use = mapped(proc, removes ? what : onto, removes ? path : to); use >= 0 && (use != OpenedFile::Runs || (removes ? what : onto).st_nlink == 1)) found(removes ? OpenedFile::Delete : OpenedFile::Replace, (OpenedFile::Use)use, removes ? shown : shownTo);
         }
     }
+
+    static bool locked(const string& proc, const string& fd) { return contains(readFile(proc + "/fdinfo/" + fd, 1 << 16), "\nlock:"); }
 
     // How is this file in the memory of a process? -1 if it is not. The numbers of drives are not the same there on every file system.
     static int mapped(const string& proc, const struct stat& file, const string& path) {

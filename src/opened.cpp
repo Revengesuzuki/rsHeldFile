@@ -29,6 +29,8 @@ Judged onWindows(const OpenedFile& f) {
     if (f.use == OpenedFile::Current) return {OnWindows::Fails, f.call == OpenedFile::Folder ? 5 : 32};
     if (f.use == OpenedFile::Runs) return f.call == OpenedFile::Delete || f.call == OpenedFile::Replace ? Judged{OnWindows::Fails, 5} : Judged{OnWindows::Works, 0};
     if (f.use == OpenedFile::Mapped) return f.call == OpenedFile::Delete ? Judged{OnWindows::Unknown, 5} : Judged{OnWindows::Works, 0};   // fails on Server 2022, not on 2025
+    // Locks like flock() do not exist on Windows, so the program has other code for this file there. It may share it.
+    if (f.use == OpenedFile::Locked && f.call != OpenedFile::Folder) return {OnWindows::Unknown, f.call == OpenedFile::Replace ? 5 : 32};
     switch (f.call) {
     case OpenedFile::Folder: return {OnWindows::Fails, 5};   // however the file was opened
     case OpenedFile::Replace:
@@ -68,8 +70,8 @@ int Watched::code() const {
 
 string openedReport(const string& version, const Watched& w) {
     static const char* calls[] = {"deleted", "renamed", "replaced by another file", "in a folder that was renamed"};
-    static const char* uses[] = {"while it was open", "while it was closed but mapped into memory", "while it ran or was loaded", "while it was the current folder of a program"};
-    static const char* by[] = {"open in    ", "mapped in  ", "used by    ", "folder of  "};
+    static const char* uses[] = {"while it was open", "while it was closed but mapped into memory", "while it ran or was loaded", "while it was the current folder of a program", "while it was open and locked"};
+    static const char* by[] = {"open in    ", "mapped in  ", "used by    ", "folder of  ", "locked by  "};
     struct Group { const OpenedFile* first; int count = 0; int error = 0; };
     string out = "\nrsheldfile " + version + ", Linux\n" + std::to_string(w.calls) + (w.calls == 1 ? " delete or rename seen\n" : " deletes and renames seen\n");
     auto part = [&](OnWindows result, const string& title, const string& note) {
