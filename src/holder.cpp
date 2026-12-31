@@ -155,7 +155,7 @@ void Holder::watch(HANDLE folder, std::wstring root, bool folderNames, HANDLE re
         // After the program has ended, wait until nothing new comes in. Another program may never be done.
         if (stopping && !end) end = GetTickCount64() + 2000;
         bool last = end && GetTickCount64() > end;
-        while (!last && WaitForSingleObject(o.hEvent, 50) == WAIT_TIMEOUT) last = stopping;
+        for (bool ending = stopping; !last && WaitForSingleObject(o.hEvent, 50) == WAIT_TIMEOUT; ending = stopping) last = ending;   // 50 ms from the end on
         if (last) {
             CancelIoEx(folder, &o);
             GetOverlappedResult(folder, &o, &bytes, TRUE);
