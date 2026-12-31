@@ -322,6 +322,9 @@ static void codes() {
     CHECK(errorCode("rename a b: Access is denied.") == "5");
     CHECK(errorCode("[WinError 3] The system cannot find the path") == "");
     CHECK(errorCode("exit code: 1") == "");
+    // the number that a program ended with is no error of Windows
+    for (const char* line : {"exit code: 5", "app.exe exited with code: 32", "{ exitCode: 5 }", "Exit status code: 5"}) CHECK(errorCode(line) == "");
+    CHECK(errorCode("exit code: 5, Os { code: 32, kind: Uncategorized }") == "32" && errorCode("on exit: Os { code: 5, kind: PermissionDenied }") == "5");
     addErrorText("32", "Dosya ba\xC5\x9Fka bir i\xC5\x9Flem taraf\xC4\xB1ndan kullan\xC4\xB1ld\xC4\xB1\xC4\x9F\xC4\xB1ndan.\r\n");
     CHECK(errorCode("rename a b: Dosya ba\xC5\x9Fka bir i\xC5\x9Flem taraf\xC4\xB1ndan kullan\xC4\xB1ld\xC4\xB1\xC4\x9F\xC4\xB1ndan.") == "32");
 }
@@ -891,6 +894,11 @@ static void comparing() {
     second.output = "Cannot parse package.json\n";
     v = compare({usually}, {first, second}, src);
     CHECK(v.notTested.empty() && v.gaveNothing.size() == 1 && v.exitCode() == 2 && v.behind == std::vector<string>{"C:\\w\\tmp\\package.json"});
+    for (Run* lossy : {&usually, &first}) {   // it may be gone, and nobody was told
+        lossy->lostEvents = 1;
+        CHECK(compare({usually}, {first, second}, src).behind.empty());
+        lossy->lostEvents = 0;
+    }
     CHECK(contains(report({}, {usually, first, second}, v), "Delete them before the next run") && contains(report({}, {usually, first, second}, v), "Cannot parse package.json"));
     // the runner ran tests and did not name them
     auto advice = [&](const char* format, const char* output) {
@@ -1256,7 +1264,7 @@ static void hidden() {
     CHECK(v.findings.size() == 1 && v.findings[0].left && v.findings[0].moved.empty());
     // The program hides the failed rename of a temp file with a random name. Not every such file is renamed in
     // the plain runs, but the output names the file that it would have become.
-    auto missing = [&](const char* text, bool there) {
+    auto missing = [&](const char* text, bool there, int lost = 0) {
         std::vector<Run> was = {run("", {{"a", P, ""}, {"b", P, ""}}, {})};
         was[0].record.events = {{E::Added, 10, "C:\\t\\1\\s-Kd83Qa\\.tmp-179-0a1b2c3", {}}, {E::Renamed, 11, "C:\\t\\1\\s-Kd83Qa\\.tmp-179-0a1b2c3", "C:\\t\\1\\s-Kd83Qa\\day.md"}, {E::Added, 20, "C:\\t\\1\\s-Pw47Zx\\.tmp-180-9z8y7x6", {}}};
         Run r = run("strict", {{"a", F, text}, {"b", P, ""}}, {});
@@ -1265,6 +1273,7 @@ static void hidden() {
         if (there) r.record.events.push_back({E::Added, 30, "C:\\t\\3\\s-Uj52Lm\\day.md", {}});
         for (const E& e : r.record.events) r.record.holds.push_back({e.path, e.ms, e.ms + 200}), r.heldPaths.push_back(e.path);
         r.held = 2;
+        r.lostEvents = lost;
         return compare(was, {r}, src);
     };
     v = missing("Error: ENOENT: no such file or directory, open 'C:\\t\\3\\s-Uj52Lm\\day.md'\n", false);
@@ -1272,6 +1281,7 @@ static void hidden() {
     CHECK(missing("Error: ENOENT: no such file or directory, open 'C:\\t\\3\\s-Uj52Lm\\day.md'\n", true).findings.empty());
     CHECK(missing("Error: ENOENT: no such file or directory, open 'C:\\t\\3\\s-Uj52Lm\\night.md'\n", false).findings.empty());
     CHECK(missing("Error: day.md is missing\n", false).findings.empty());
+    CHECK(missing("Error: ENOENT: no such file or directory, open 'C:\\t\\3\\s-Uj52Lm\\day.md'\n", false, 1).findings.empty());   // it may have been renamed after all
     // Two renames did not happen. The archive is made first and renamed last, after that of the index has failed.
     auto two = [&](const char* text) {
         std::vector<Run> runs = {run("", {{"t.py::test_pack", P, ""}}, {}), run("strict", {{"t.py::test_pack", F, text}}, {})};
@@ -1291,6 +1301,7 @@ static void hidden() {
     CHECK(contains(two("root = WindowsPath('C:/t/3/test_pack0/a.zim')\nRuntimeError: Unknown exception"), "index.tmp"));
     CHECK(contains(two("RuntimeError: Cannot move file C:\\t\\3\\test_pack0\\a.zim.tmp"), "a.zim.tmp"));
     // The program hides that it could not delete its temp file. No output names it, but it lies in the test's folder.
+    int dropped = 0;   // notices that Windows dropped in the held run
     auto retained = [&](const char* folder, const char* own) {
         std::ofstream(dir / "fetch_test.go") << "func TestFetch(t *testing.T) {\n" << own << "\tfetch(d)\n}\n";
         Sources fresh(dir.string());
@@ -1305,10 +1316,14 @@ static void hidden() {
         r.record.holds = {{file, 30, 230}};
         r.heldPaths = {file};
         r.held = 1;
+        r.lostEvents = dropped;
         return compare(was, {r}, fresh);
     };
     v = retained("TestFetch", "");
     CHECK(v.findings.size() == 1 && v.findings[0].left && contains(v.findings[0].clue, ".download-92"));
+    dropped = 1;
+    CHECK(retained("TestFetch", "").findings.empty() && retained("TestFetch", "").unclear.size() == 1);
+    dropped = 0;
     CHECK(retained("TestOther", "").findings.empty());
     CHECK(retained("TestFetch", "\tos.Remove(d)\n").findings.empty());
     // what runs after the test cannot have made it fail
@@ -1429,6 +1444,7 @@ static void hidden() {
     std::filesystem::remove(dir / "test_fetch.py");
     // The program hides that it could not delete a file with a plain name. Nothing in the test's folder is
     // ever renamed, so the held file can only have been in the way of a delete.
+    int lostPlain = 0, lostHeld = 0;   // notices that Windows dropped
     auto locked = [&](const char* helper, const char* text, bool goesOn, std::vector<E> more = {}, bool xml = false) {
         std::ofstream(dir / "lock_test.go") << "func TestLock(t *testing.T) {\n\td := open(t)\n\tlock(d)\n}\n\n" << helper;
         Sources fresh(dir.string());
@@ -1448,11 +1464,19 @@ static void hidden() {
         r.record.holds = {{now, 30, 230}};
         r.heldPaths = {now};
         r.held = 1;
+        before[0].lostEvents = lostPlain;
+        r.lostEvents = lostHeld;
         return compare(before, {r}, fresh);
     };
     const char *running = "    lock_test.go:3: already running\n", *names = "    lock_test.go:3: still there: C:\\t\\3\\TestLock77\\001\\app\n", *open = "func open(t *testing.T) string {\n\treturn t.TempDir()\n}\n";
     v = locked(open, running, true);
     CHECK(v.findings.size() == 1 && v.findings[0].left && contains(v.findings[0].clue, "run.lock"));
+    // the notice about its delete may be the one that was dropped
+    for (int* lost : {&lostPlain, &lostHeld}) {
+        *lost = 1;
+        CHECK(locked(open, running, true).findings.empty() && locked(open, running, true).unclear.size() == 1);
+        *lost = 0;
+    }
     CHECK(locked(open, running, true, {}, true).findings.size() == 1);
     CHECK(locked("func open(t *testing.T) string {\n\tos.Remove(p)\n}\n", running, true, {}, true).findings.empty());
     CHECK(locked(open, running, false).findings.empty());   // it may have gone in the cleanup
@@ -1654,6 +1678,7 @@ static void hidden() {
     }
 
     // the program hides that it could not delete its temp file, and the test finds the file
+    int droppedHere = 0;
     auto left = [&](const char* holder, const char* text, bool stays, const char* body, string was = ".state-3511", string is = ".state-97", size_t listed = 0) {
         std::ofstream(dir / "src" / "left_test.go") << "package a\n\nfunc TestLeft(t *testing.T) {\n" << body << "\tSave(p)\n}\n";
         Run before = run("", {{"pkg TestLeft", P, ""}}, {}), now = run(holder, {{"pkg TestLeft", F, text}}, {});
@@ -1665,6 +1690,7 @@ static void hidden() {
         now.heldPaths = {"C:\\t\\3\\x\\" + is};
         now.held = 1;
         now.record.allowDelete = now.holder == "shared";
+        now.lostEvents = droppedHere;
         Sources fresh(dir.string());
         Verdict r = compare({before}, {now}, fresh);
         CHECK(r.findings.empty() || contains(report({}, {before}, r), "a delete did not happen, strict holder\n    held file  C:\\t\\3\\x\\" + is + "\n"));
