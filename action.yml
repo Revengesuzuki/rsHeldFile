@@ -29,7 +29,7 @@ runs:
         if (-not $IsWindows) { Write-Output '::error::rsHeldFile works on Windows runners only. Nothing was tested.'; exit 2 }
         $source, $command = $env:RSHELDFILE_SOURCE, $env:RSHELDFILE_COMMAND
         $options = @(-split $env:RSHELDFILE_OPTIONS)
-        $build = Join-Path $env:RUNNER_TEMP 'rsheldfile-build'
+        $build = Join-Path $env:RUNNER_TEMP ('rsheldfile-build-' + [guid]::NewGuid())   # a second use may be another version
         $log = (cmake -S $source -B $build 2>&1) + (cmake --build $build --config Release --target rsheldfile 2>&1)
         $exe = Get-ChildItem $build -Recurse -Filter rsheldfile.exe | Select-Object -First 1
         if (-not $exe) { $log; Write-Output '::error::rsHeldFile could not be built. Nothing was tested.'; exit 2 }

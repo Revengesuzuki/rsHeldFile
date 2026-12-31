@@ -89,6 +89,8 @@ Put the test command after `--`. The tool recognises the output of these runners
 | Jest | `jest --reporters=jest-junit`, and `--junit junit.xml` for the tool |
 | anything else that writes JUnit XML | add `--junit results.xml` |
 
+A program given by its name alone, such as `go`, has to be in `PATH`. For one in the project folder, write `.\gradlew`.
+
 For any other command it compares only whether the whole command succeeded, and the report says `Results read as: command`. If one of these runners ran tests and did not name them, the report says which option is missing.
 
 New files are held in the project folder and in a new temp folder that the tests get through `TEMP`. A file that existed before and is only written again is not held. The caches and temp files of the test runners, the data files of coverage.py and `.git` are left alone.
@@ -141,7 +143,7 @@ Tests that changed for another reason, or for one the output does not show, are 
 | 0.6.5 | 16 more projects under Wine, 2 of which only delete files: 7 with Jest, 3 Go, 2 Python, 2 with Vitest, 2 Rust | 278 in 11 projects | 2 in 1 project |
 | 0.6.6 | 20 more projects under Wine, 9 of which only delete files: 6 Go, 5 Python, 4 with Jest, 4 with Vitest, 1 Rust | 228 in 11 projects | 41 in 4 projects |
 | 0.6.7 | 20 more projects under Wine, 10 of which only delete files: 7 Python, 5 Rust, 3 Go, 3 with Jest, 2 with Vitest | 173 in 12 projects | 2 in 2 projects |
-| 0.6.8 | 15 more projects under Wine, 2 of which only delete files: 8 Python with unittest, 7 with Jest | 448 in 11 projects | 18 in 3 projects |
+| 0.6.8 | 15 more projects under Wine, 2 of which only delete files: 8 Python with unittest, 7 with Jest | 448 in 11 projects | 23 in 4 projects |
 
 Every failure in the table was compared with the source. The 148 false alarms had two causes: helpers in Go tests that delete files, and `unittest` cleaning up after a test. 0.6.0 reports none of them any more. In one of the 16 projects 0.5.0 misread the output of `unittest` and found nothing where 0.6.0 finds 44 failures.
 
@@ -161,7 +163,7 @@ In 39 of the 41 false alarms of 0.6.6 the project did fail, but the report named
 
 In the two false alarms of 0.6.7 the project did fail, but the report named the wrong file. From the same runs 0.6.8 reports 178 failures in 13 projects, and all of them fit the source. New runs of three of these projects, also under Wine, found 23 more hidden or lost failures.
 
-Of the 18 false alarms of 0.6.8, 13 are in one project whose tests remove their folders with a function of the program. In the other 5 the project did fail, but the report named the wrong file. 0.6.9 reports 437 failures in 12 of the same projects, and all of them fit the source. One of the projects had to run again for that.
+Of the 23 false alarms of 0.6.8, 13 are in one project whose tests remove their folders with a function of the program. In the other 10 the project did fail, but the report named the wrong file. 0.6.9 reports 437 failures in 12 of the same projects. In 6 of them both files of a rename were held, and the report names the wrong one of the two. 0.6.10 names the right one, from the same runs. One of the projects had to run again for 0.6.9.
 
 In the second and third row and in those of 0.6.2 to 0.6.4 a build close to 0.5.0, 0.6.3, 0.6.4 or 0.6.5 made the runs, and the version in the table computed the result from their saved output. The 20 projects of the first row have not been run again.
 
@@ -183,7 +185,10 @@ Only the first row was drawn at random from all projects. The others were picked
 - A held run can leave files in the project that a test could not delete, and they may stop the runner in the next run. The report then lists them. The tool never deletes files in your project.
 - Tests run up to seven times, and those that run again alone up to ten times. Whatever they do outside their temp folder happens as often.
 
-The tool opens files for reading only. It creates one temp folder and removes it at the end.
+- If thousands of tests fail while files are held, comparing the runs can take minutes.
+- In a command with several parts, such as `"cd app && go test"`, cmd looks for each program in the current folder first, as it always does. Only the first word of the command is safe from a program of that name in the project.
+
+The tool opens files for reading only. It creates one temp folder and removes it at the end. On every other drive that it watches, it makes a small folder for a moment, to see if holding files works there. It runs your tests, and they can do whatever they like, so run a project that you do not trust in a virtual machine.
 
 ## Related work
 
