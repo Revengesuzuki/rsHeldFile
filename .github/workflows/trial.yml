@@ -1,4 +1,4 @@
-name: trial   # what the end of a run waits for
+name: trial   # what is different on the machine after the tool has run
 on:
   push:
     branches: [trial]
@@ -6,16 +6,20 @@ on:
 permissions:
   contents: read
 jobs:
-  noise:
+  harmless:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - run: |
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
-          $all = 'src\holder.cpp src\windows_util.cpp src\text.cpp noise\noise.cpp'
-          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && cl /nologo /EHsc /O2 /std:c++20 /DUNICODE $all /Fe:noise.exe user32.lib"
-          mkdir "$env:RUNNER_TEMP\n" | Out-Null
-          .\noise.exe "$env:RUNNER_TEMP\n"
+          path: trial
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          ref: main
+          path: code
+      - run: git -C code rev-parse HEAD
+      - run: cmake -S code -B build
+      - run: cmake --build build --config Release
+      - run: trial\harmless.ps1 (Resolve-Path build\Release).Path
