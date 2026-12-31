@@ -903,8 +903,9 @@ The rule for a hidden delete when a Jest test runs alone has met its first real 
 
 Still missed: 2 tests with Jest, where the program removes its temp folder with a promise. The error has no stack, so nobody can tell from the output if the program or the test made the call. They are listed under "Changed, cause not shown".
 
+The tests of 0.6.9 passed on Windows Server 2025 on the same day. The fifteen projects ran under Wine only.
+
 ## Next
 
-0. Run the tests of 0.6.9 on Windows, then merge and release it.
 1. Until 20 January: look for tests that 0.6.9 misses or blames wrongly in projects that none of the tests used. Go, Rust, Vitest and pytest were not in the last measurement.
 2. From 21 January: audits and fixes only. If the comparison or the holder changes before 23 January, repeat a short Windows run.
