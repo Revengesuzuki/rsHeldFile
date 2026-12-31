@@ -39,6 +39,8 @@ Dates are the release dates. The versions before 2.0.0 run on 64-bit Windows onl
 - Go and pytest: if one test has the name of another and a number, such as `test_load` and `test_load2`, or `TestDial/1` next to `TestDial/a`, the report could give one of them the file of the other. Where the name of the folder fits both, the test is now listed without a file.
 - Go with JUnit XML, as `gotestsum` writes it: a delete of a file with an ordinary name that the program could not do and did not report was never tied to a test. With the output of `go test` it was.
 - If one test makes a file with a random name and deletes it, and another gives a file such a name with a rename and keeps it, the kept file could be shown as one that the program failed to delete.
+- If Windows dropped file notices, a hidden delete could still be counted as one that did not happen, although the notice about it may have been among them. The same goes for a rename whose new name stands in the output, and for the list of files that a run left in the project. Now such a test is listed as "cause not shown", as with other hidden renames.
+- `exit code: 5` or `exited with code: 32` in the output was taken for Windows' error 5 or 32. A program chooses that number itself.
 - A word that `cmd` handles itself, such as `echo` or `call`, started a program of that name if the current folder or `PATH` had one.
 - pytest: the temp folder of a test was not recognised if its function has letters outside of ASCII in its name. If the name ends in such a letter and a parameter with `::` follows, the text of the failure was not read either.
 

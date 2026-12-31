@@ -1139,13 +1139,22 @@ First the places that the twelfth review changed, then the rest of `src`, all of
 
 One fault, so this is no clean round. The readers, the comparison and the report were also fed 80,000 random pieces of runner output, with the address and undefined behaviour sanitizers of GCC. Nothing was reported. That was on Linux, and does not cover the parts that need Windows.
 
+## Fourteenth review from start to end, 31 December 2026
+
+First the place that the thirteenth review changed, then the rest of `src`, `windows_tests.cpp`, `sample.cpp`, `matrix.cpp`, the README, `ci.yml` and `action.yml`. `unit.cpp` was not read again as a whole, only the parts that the new tests needed. Two faults, each shown by tests that failed before the change:
+
+- If Windows dropped file notices, hidden renames are only a place to look, and this file has said so since 0.2.0. The rules for hidden deletes came later and did not know that: a file whose delete was among the dropped notices counted as one that stayed. The same was true for a rename whose new name the output gives, and for the files that a run left in the project.
+- `exit code: 5` and `exited with code: 32` were read as errors 5 and 32 of Windows, because the reader looked for `code:` and a number. If a held file was named nearby, the report gave that line as the reason.
+
+No project is known where either happened. Two faults, so this is no clean round.
+
 ## Gate for 1.0.0, 31 December 2026
 
 | What | State |
 |---|---|
 | The feature, tried on real programs | done, by scripts. Nobody used it by hand |
-| Tests on Windows | done with the code of the thirteenth review, in its pull request |
-| A clean review from start to end | open, the thirteenth review found one fault |
+| Tests on Windows | done with the code of the fourteenth review, in its pull request |
+| A clean review from start to end | open, the fourteenth review found two faults |
 | No harm, with the new code | done with the code of the thirteenth review (`952abf6`): 19 calls, no difference in 87 entries. `use` left 6 entries in the two temp folders that it names. Nothing left running, no connection. Except for what is waiting |
 | Package on a clean machine, every command of the README | done |
 | Action in another repository, with and without `options` | done, with 0.6.11 and with `main` at `8cb7adb` |
@@ -1249,6 +1258,8 @@ The tests for Windows are green with the newest code of this branch, and so are 
 
 **After the thirteenth review** of `main`, 31 December 2026: `linux_watch.cpp`, `opened.cpp`, the part of `main.cpp` for Linux and the README section were read once more and nothing was found. `linux_tests.sh` and `linux.yml` were not read again, and `main` had a fault in the code that both branches share, so this is no clean round.
 
+**After the fourteenth review** of `main`, 31 December 2026: all of the Linux part was read, this time with `linux_tests.sh`, `linux.yml` and the tests in `unit.cpp`. Nothing was found there. `main` had two faults in code that both branches share, so the count of clean rounds stays at 0.
+
 ## 3.0.0: how long a program endures, chosen on 31 December 2026
 
 **The feature.** `rsheldfile limit -- <test command>` finds for each test the longest time that a file may be held before the test fails: "TestSave gets through 100 ms, not 150". Now there is one hold time for all, and a test passes or not.
@@ -1298,8 +1309,10 @@ In 300 simulated rounds no end was wrong. Under Wine three small programs with f
 
 **At the same time.** A Go test with eight subtests that try for 100, 250, 500 and 1000 ms, two of each, got 120, 260, 450 and 920 ms as the last time that always worked, and 150, 310, 530 (once 640) and 1110 ms as the first that always failed. With `t.Parallel()` in all eight the numbers were the same.
 
-**Under load**, with three loops on two processors, the loop of 2 seconds always failed from 1600 ms instead of 1920 ms in one test, and one test moved to "the test's own cleanup". The file that is shown comes from one run only, so that can change from one call to the next. This is open.
+**Under load**, with three loops on two processors, the loop of 2 seconds always failed from 1600 ms instead of 1920 ms in one test, and one test moved to "the test's own cleanup". The file that is shown came from one run only, so that could change from one call to the next. Now all runs with the same hold time are compared together, and the test counts as the project's if one of them shows that. If chance decided and the first run had passed, the report had no file at all. That is repaired too. Both shown by a test that failed.
+
+**Rust, 31 December 2026**, under Wine. The tests of three crates that replace files by renaming were built for Windows. One held no file. In the other two 25 of 37 and 4 of 5 tests failed, and nothing in their source tries again. The first report was misleading: "failed at times from 20 ms, always failed from 640 ms" looks like a program with some patience. In truth these programs rename right after the last write, and the tool opens the file a moment too late now and then, with any hold time. The search looked for an upper end that does not exist, and used up all 40 runs. Now a test that fails with the shortest time gets no upper end, the report says why, and it counts the files that were missed. The same project needs 8 runs instead of 40. Shown by a test that failed.
 
 **Two faults found on the way**, each now with a test: a Go test with subtests was listed beside them, and a long line of output could be cut inside a letter.
 
-The numbers help, so the feature stays. Not tried: a real project on Windows itself, other runners than Go, and a project whose files are let through because their names are alike. Those are counted and make a limit look longer.
+The numbers help, so the feature stays. Not tried: a real project on Windows itself, other runners than Go and Cargo, and a project whose files are let through because their names are alike. Those are counted and make a limit look longer.
