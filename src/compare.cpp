@@ -97,7 +97,11 @@ public:
     explicit Folders(const Run& r) : run(r) {
         for (const TestResult& t : run.results.tests) {
             texts.emplace_back(t.name, normalPath(t.detail));
-            for (const string& name : folderNames(t)) users[name].insert(family(t));
+            const string whole = lower(t.own.empty() ? t.name : t.own), function = whole.substr(goSubtest(t.own.empty() ? t.name : t.own) ? whole.find(' ') + 1 : 0);
+            for (const string& name : folderNames(t)) {
+                users[name].insert(family(t));
+                if (!function.starts_with(name + '/')) owners[name].push_back(t.name);   // not the folder of the test around a subtest
+            }
         }
     }
 
@@ -226,9 +230,19 @@ private:
             for (size_t at = 0; users[name].size() == 1 && (at = path.find("\\" + name, at)) != string::npos; at++) {
                 size_t digits = at + 1 + name.size(), end = digits;
                 while (end < path.size() && isdigit((unsigned char)path[end])) end++;
-                if (end > digits && end < path.size() && path[end] == '\\') return end + 1;
+                if (end > digits && end < path.size() && path[end] == '\\' && !ofLongerName(path, at + 1, digits, end, test)) return end + 1;
             }
         return string::npos;
+    }
+
+    // "TestSave21907" may belong to TestSave or to TestSave2, and "TestSave/2" has such a folder too. Nobody can tell
+    // then. A test around this one is no other.
+    bool ofLongerName(const string& path, size_t from, size_t digits, size_t end, const TestResult& test) const {
+        for (size_t to = digits + 1; to < end; to++)
+            if (auto it = owners.find(path.substr(from, to - from)); it != owners.end())
+                for (const string& other : it->second)
+                    if (other != test.name && !test.name.starts_with(other + '/')) return true;
+        return false;
     }
 
     // Is it a generated folder that this test's output names, and no other output?
@@ -257,6 +271,7 @@ private:
     const Run& run;
     std::vector<std::pair<string, string>> texts;       // test, output
     std::map<string, std::set<string>> users, mentions;   // folder name or folder, tests
+    std::map<string, std::vector<string>> owners;         // folder name, tests that it is the whole name of
     std::set<string> paths;                               // answers of made
     std::map<string, bool> others;                        // file name, answer of elsewhere
 };
