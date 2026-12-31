@@ -626,8 +626,12 @@ void Sources::index() {
     });
 }
 
+// Nobody writes a source file of more than 16 MB. A file whose size cannot be read may be a device.
 std::vector<string> readLines(const string& path) {
-    std::ifstream in(fs::path(std::u8string(path.begin(), path.end())));
+    const fs::path file(std::u8string(path.begin(), path.end()));
+    std::error_code ec;
+    if (fs::file_size(file, ec) > 16u << 20 || ec) return {};
+    std::ifstream in(file);
     std::vector<string> lines;
     for (string line; std::getline(in, line);) lines.push_back(line);
     return lines;

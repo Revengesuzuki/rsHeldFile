@@ -14,3 +14,7 @@ struct Setup {
 
 std::string runTable(const std::vector<Run>& runs);
 std::string report(const Setup& setup, const std::vector<Run>& runs, const Verdict& v);
+
+// Names and messages may come from the tests. The text as one line that can neither move the cursor nor
+// give GitHub Actions a command. The report has been through the same.
+std::string printableLine(std::string s);

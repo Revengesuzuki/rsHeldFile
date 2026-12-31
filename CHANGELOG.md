@@ -2,10 +2,19 @@
 
 Dates are the release dates. Every version runs on 64-bit Windows only.
 
-## 0.6.11 (not released yet)
+## 0.6.11 (31 December 2026)
+
+### Changed
+
+- Output with more than 10 million lines, or more than a million tests in one run, ends the tool with a message. Before, it could use up the memory.
+- Source files of more than 16 MB are not read.
 
 ### Fixed
 
+- A test name or message with a line break, or with text that GitHub Actions reads as a command, is now shown as plain text.
+- `--keep` wrote through a file in that folder that was a link to another file. Now the link is replaced and the other file stays as it is.
+- `--keep` did not say so when it could not save a file.
+- The saved output of all runs was in memory twice while the tool wrote its report.
 - A folder that the tool could not read, say because its path was longer than 260 characters, hid all files behind it. The report then could lack places and findings, or JUnit XML files.
 - A held file whose name changed in nothing but the case, and then once more, was lost track of.
 - If a message around the error named another held file, the report could name that file and the wrong operation, as in "cannot save a: remove b: Access is denied". Now the file beside the error text counts. In Go this also decides between the two files of a rename.

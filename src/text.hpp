@@ -6,7 +6,7 @@
 #include <string_view>
 #include <vector>
 
-std::vector<std::string> splitLines(std::string_view text);
+std::vector<std::string> splitLines(std::string_view text);   // throws if there are more than 10 million
 std::string lower(std::string_view s);   // ASCII only
 std::string_view trim(std::string_view s);
 bool contains(std::string_view s, std::string_view part);

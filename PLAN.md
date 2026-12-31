@@ -975,9 +975,28 @@ Not tried, as before: a drive other than NTFS on Windows, a network drive, a run
 
 This review found faults, so the count of clean reviews stays at zero.
 
+## Fourth review from start to end, 31 December 2026
+
+All of `src`, the action, `ci.yml` and the README were read again, this time with the question what the tool could do to somebody else's machine. Five faults came out of it. Each was seen to fail in a test before the fix, except for the last.
+
+1. A test name can hold a line break, and GitHub Actions reads some lines of output as commands. The report and the messages now show such text on one line and as plain text.
+2. 10 million blank lines, or a million empty test cases, took many times their size in memory. The tool now stops with a message. It also leaves out source files of more than 16 MB.
+3. `--keep` followed a link in its folder and wrote into the file behind it.
+4. `--keep` was silent when it could not save a file.
+5. The output of all runs was copied before the report.
+
+30,000 random and hostile outputs went through all eight readers and the report with the sanitizers on, and 8,000 sets of made-up runs through the comparison. Nothing came up.
+
+Then the tool ran under Wine, from a folder with a blank in its name, on a small project with a Git repository, a read-only file, links to files outside and 19 programs and libraries with the names of real ones. The names, sizes, permissions and SHA-256 sums of all files in the project, in the home folder with the temp folder in it, and behind the links were the same before and after nine calls, broken ones among them, and one with the whole project marked read-only. None of the 19 was started or loaded. The program is linked to `KERNEL32`, `USER32` and the C runtime only, none of which it needs for a network, and it has no code for one.
+
+Not tried: the same comparison on Windows and with the action, what stays behind when the tool is stopped in the middle, and hostile values for `options`. Also as before: a drive other than NTFS on Windows, a network drive, and a runner without CMake.
+
+This review found faults, so the count of clean reviews stays at zero.
+
 ## Next
 
-0. 0.6.9 was never released by itself. Its changes came out with 0.6.10.
-1. No new features. The measurement lacks one project with Go and one with Vitest.
-2. Review everything from start to end: source, action, workflows and the commands in the README, with broken, empty, very large and hostile input. The tool must not crash, and must not delete or change files of the user.
-3. The final version is due on 7 January 2027 (moved forward from 23 January on 31 December). It needs two reviews in a row without a finding, green tests on `main`, a package tried on a clean machine, and the action tried in another public repository.
+Main versions come out in order, 1.0.0, 2.0.0 and 3.0.0, and each brings one large feature that a user notices. Fixes, reviews and documents come out as 0.x. Target for the end of the work is 7 January 2027. No test is loosened for the date.
+
+1. What the fourth review did not try, see above. The measurement lacks one project with Go and one with Vitest.
+2. 1.0.0, planned: hold files while somebody uses a program by hand. Today the tool needs tests that pass. The bug reports it was made for come from people who used a program, and many programs have no test that saves a file. The tool would start any program, hold its new files, and list the renames and deletes that a held file stopped. Before any code: look for real reports that such a mode would have reproduced, and write down how the result is judged without a plain run to compare with. If that cannot be done without false alarms, choose another feature and write down why.
+3. Before each main version: tests on Windows, two reviews in a row without a finding, a trial on real projects, the comparison of files before and after with the new code, a package tried on a clean machine, and the action tried in another public repository.

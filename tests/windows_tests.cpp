@@ -396,6 +396,16 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(fs::exists(outside / L"keep.txt"));
     CHECK(fs::exists(work / L"logs" / L"1-plain-output.txt"));
 
+    // An earlier file in the --keep folder may be a link to one of the user's. That one stays as it is.
+    write(outside / "report.txt", "mine");
+    fs::create_directories(work / L"logs-linked" / L"1-plain-events.txt" / L"full");   // and this one cannot be written
+    CHECK(CreateHardLinkW((work / L"logs-linked" / L"1-plain-output.txt").c_str(), (outside / L"report.txt").c_str(), nullptr));
+    a = call(L"run --runs 1 --holder shared --keep \"" + (work / L"logs-linked").wstring() + L"\" " + in, sample + L" quiet");
+    CHECK(fs::file_size(outside / L"report.txt") == 4 && fs::file_size(work / L"logs-linked" / L"1-plain-output.txt") > 4);
+    CHECK(a.code == 2 && count(a.text, "Could not save ") == 1 && a.has("1-plain-events.txt"));
+    a = call(L"run --runs 1 --keep \"" + (outside / L"keep.txt").wstring() + L"\" " + in, sample);
+    CHECK(a.code == 2 && a.has("cannot create") && fs::file_size(outside / L"keep.txt") == 4);
+
     // A program in the project with the name of a real one must not run in its place.
     fs::path fake = work / L"fake";
     fs::create_directories(fake);

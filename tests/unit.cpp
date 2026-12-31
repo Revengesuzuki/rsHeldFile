@@ -2004,7 +2004,57 @@ static void largeInput() {
     CHECK(blocked == 20000);
 }
 
+// GitHub Actions carries out what a line of output says if it starts with "::", blanks aside, or has "##[" in it.
+// A test name can hold both, and a line break too.
+static void commands() {
+    Verdict v;
+    v.stable = 4;
+    v.unclear.push_back({"a\n::error::one", "strict", {}, "##[error]two", {}, {}, {}});
+    v.unclear.push_back({"::add-mask::three", "strict", {}, "\xc2\xa0::error::four", {}, {}, {}});
+    v.unclear.push_back({"tests/a.py::test_save", "strict", {}, "x", {}, {}, {}});
+    Run first;
+    first.output = "::stop-commands::five\n";
+    const Setup setup;
+    for (int stable : {4, 0}) {
+        v.stable = stable;   // without a steady test the report shows the end of the output
+        const std::string text = report(setup, {first}, v);
+        CHECK(!contains(text, "##["));
+        CHECK(contains(text, "tests/a.py::test_save"));
+        for (const std::string& line : splitLines(text)) {
+            size_t at = 0;
+            while (at < line.size() && (line[at] == ' ' || (unsigned char)line[at] > 127)) at++;
+            CHECK(!std::string_view(line).substr(at).starts_with("::"));
+        }
+    }
+    CHECK(printableLine("unknown option a\n::error::b\r\n") == "unknown option a ::error::b");
+    CHECK(printableLine("::error::b") == ": :error::b");
+}
+
+// Output of blank lines only, or of nothing but tests, takes many times its size in memory.
+static void tooMuch() {
+    auto refused = [](auto&& work) {
+        try { work(); } catch (const std::exception& e) { return contains(e.what(), "million"); }
+        return false;
+    };
+    CHECK(refused([] { splitLines(std::string(10000001, '\n')); }));
+    std::string xml;
+    for (int i = 0; i < 1000001; i++) xml += "<testcase name='a'/>";
+    CHECK(refused([&] { readJunit(xml); }));
+    // A source file of that size is no source file.
+    const auto folder = std::filesystem::temp_directory_path() / "rsheldfile-unit-large";
+    std::filesystem::create_directories(folder);
+    std::ofstream(folder / "store.py") << "x\n";
+    std::ofstream(folder / "large.py") << "x\n";
+    std::filesystem::resize_file(folder / "large.py", (16 << 20) + 1);
+    Sources sources(folder.string());
+    CHECK(sources.files("store.py").size() == 1 && sources.files("store.py")[0].size() == 1);
+    CHECK(sources.files("large.py").size() == 1 && sources.files("large.py")[0].empty());
+    std::filesystem::remove_all(folder);
+}
+
 int main() {
+    commands();
+    tooMuch();
     largeInput();
     goText();
     goJson();
