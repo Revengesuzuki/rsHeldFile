@@ -431,6 +431,16 @@ bool originFromNode(Evidence& e, const std::vector<string>& lines, size_t from, 
             decide(e, own ? Origin::Test : Origin::Project, *p);
             return true;
         }
+        if (!isTestFile(p->path) && e.operation == "delete" && sources.removesFolder(p->path, p->line)) {
+            // A hook of the test may remove its own folder with a function of the program.
+            for (size_t k = i + 1; k < lines.size() && k < from + 30; k++) {
+                if (contains(lines[k], "Error: ")) break;
+                auto caller = placeIn(lines[k], {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"});
+                if (!caller || contains(lines[k], "node:")) continue;
+                if (isTestFile(caller->path) && sources.afterNodeTest(caller->path, caller->line)) p = caller;
+                break;
+            }
+        }
         decide(e, isTestFile(p->path) ? Origin::Test : Origin::Project, *p);
         return true;
     }
@@ -580,6 +590,7 @@ void Sources::index() {
             auto full = it->path().u8string();
             string path(full.begin(), full.end());
             if (name.ends_with(ext) && (contains(name, "setup") || isTestFile(string_view(path).substr(std::min(path.size(), root.size() + 1))))) nodeTests.push_back(path), byName.emplace(name, path);
+            else if (name.ends_with(ext)) nodeCode.emplace(name, path);
         }
     }
 }
@@ -629,6 +640,34 @@ std::vector<std::vector<string>> Sources::around(string_view path, int line) {
         lines.erase(lines.begin(), lines.begin() + from);
     }
     return out;
+}
+
+bool Sources::removesFolder(string_view path, int line) {
+    if (!indexed) index();
+    const string wanted = normalPath(path);
+    for (auto [a, b] = nodeCode.equal_range(baseName(wanted)); a != b; ++a) {
+        if (!normalPath(a->second).ends_with(wanted)) continue;
+        const std::vector<string> code = readLines(a->second);
+        for (size_t i = std::max(line, 1) - 1; i < code.size() && i < (size_t)std::max(line, 1) + 3; i++)
+            if (containsAny(code[i], {"recursive: true", "rimraf", "emptyDir"})) return true;
+    }
+    return false;
+}
+
+bool Sources::afterNodeTest(string_view path, int line) {
+    for (const std::vector<string>& code : files(path)) {
+        if (line < 1 || (size_t)line > code.size()) continue;
+        size_t inside = string::npos;   // indent of the block that we are in
+        for (size_t i = line; i-- > 0;) {
+            const size_t indent = code[i].find_first_not_of(" \t");
+            if (indent == string::npos || indent >= inside) continue;
+            const string_view l = string_view(code[i]).substr(indent);
+            if (l.starts_with("after") || (inside != string::npos && contains(l, "finally"))) return true;
+            if (l.starts_with("it(") || l.starts_with("it.") || l.starts_with("test(") || l.starts_with("test.")) break;
+            inside = indent;
+        }
+    }
+    return false;
 }
 
 // Rust: is the item after "#[cfg(test)]" only there in tests? After "#[cfg(any(windows, test))]" the program has it too.
@@ -1394,6 +1433,10 @@ Evidence findCrash(string_view output, const std::vector<string>& held, Sources&
     for (size_t i = 0; i < lines.size(); i++) {
         if (contains(lines[i], "process.exit called with \""))
             if (Evidence e = exitAfterError(lines, i, held, sources)) return e;
+        // Node prints an error that nobody caught, then its version, and ends the process.
+        if (lines[i].starts_with("Node.js v"))
+            for (size_t j = i; j-- > 0 && j + 80 > i;)
+                if (Evidence e = evidenceAt(lines, j, held); e && !e.heldPath.empty() && originFromNode(e, lines, j, sources)) return e;
         if (!lines[i].starts_with("panic:") && !contains(lines[i], "terminate called") && !contains(lines[i], "what():") && !contains(lines[i], "Unhandled")) continue;
         Evidence e = evidenceAt(lines, i, held);
         if (!e) continue;
