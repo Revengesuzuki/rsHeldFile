@@ -1148,31 +1148,39 @@ First the place that the thirteenth review changed, then the rest of `src`, `win
 
 No project is known where either happened. Two faults, so this is no clean round.
 
-One of the three runs on Windows after that failed in a test, not in the tool. Another program makes a file every few milliseconds, and the tool has to come to an end all the same. The test wanted more than 100 files in that time. The runner put that program to sleep for a moment, so the tool saw 50 ms without a new file and ended at once, with 58 files made, which is right. The test now tries up to three times until the other program was awake. The time that the tool may take is checked each time.
+The runs on Windows after that failed three times in a test and not in the tool, once here and twice for 3.0.0. Another program makes a file every few milliseconds, and the tool has to come to an end all the same. The test wanted more than 100 files in that time and got 39 to 99. This file said at first that the runner had put the other program to sleep. That was a guess, and it was wrong, see the next section.
 
-## Gate for 1.0.0, 31 December 2026
+## Fifteenth review, 1 January 2027
+
+Why the test with the noisy program failed: a probe ran the same loop on eight Windows runners, with and without this tool (branch `noisy-probe`). On seven of them making a file took 50 to 500 ms at least once. On two it happened again and again, 21 and 17 times while this tool did not run at all. The time went by inside `CreateFile`, with next to no processor time, and the virus scanner was off. So those machines are slow at making files, and the tool was right to end after 50 ms without a new one. In the failed runs themselves that time was not measured. The code of 3.0.0 has no part in it: the probe used that code, and most machines reached the limit of two seconds with it. The test now measures the silence. The tool may end before its limit only if there was one. On a machine that never lets it reach the limit the test says so.
+
+Read: all of `src`, the test above, `action.yml`. Not read again: `unit.cpp` as a whole, the rest of `windows_tests.cpp`, `matrix.cpp`, the README and `ci.yml`. So this is no full review. Two faults, each shown by tests that failed before the change:
+
+- pytest 9 has subtests of its own, and gives a failed one a line `SUBFAILED`, which the tool did not know. With `self.subTest` of `unittest` pytest lists the test around it as passed, and so did the tool: a program that broke on a held file could get "No failure was tied to a held file". With the `subtests` fixture the test counted as failed, but without its error text. The plugin `pytest-subtests` for older versions had both problems. The new reader was tried with the output of pytest 9.1.1, 9.0.0, and 8.4.2 with the plugin.
+- `return code: 5` was read as error 5 of Windows, like `exit code: 5` before the fourteenth review.
+
+## Gate for 1.0.0, 1 January 2027
+
+The owner changed the rule on 1 January 2027. 1.0.0, 2.0.0 and 3.0.0 come out one after the other, each as soon as its feature is written and tried on real projects, the tests are green, the package works on a clean machine and the test for harm has passed. Clean reviews in a row are no longer a condition. Only harm to files or computers, a security hole or a wrong answer of the main feature stops a release. Other faults go into the list for 3.1 below. He also approved the changes in `action.yml` and the tests that stop the tool in the middle.
 
 | What | State |
 |---|---|
 | The feature, tried on real programs | done, by scripts. Nobody used it by hand |
-| Tests on Windows | done with the code of the fourteenth review, in its pull request |
-| A clean review from start to end | open, the fourteenth review found two faults |
-| No harm, with the new code | done with the code of the fourteenth review (`325f00c`): 19 calls, no difference in 87 entries. `use` left 6 entries in the two temp folders that it names. Nothing left running, no connection. Except for what is waiting |
-| Package on a clean machine, every command of the README | done |
-| Action in another repository, with and without `options` | done, with 0.6.11 and with `main` at `8cb7adb` |
-| The tool is stopped in the middle, Ctrl+C with `use` | waiting for the owner's approval |
-| Hostile values for `options` of the action, and changes in `action.yml` | waiting for the owner's approval |
-| README, CHANGELOG | written, the notes "not released yet" and the version number change on the day |
+| Tests on Windows | the pull request of the fifteenth review |
+| No harm | done with the code of the fourteenth review (`325f00c`): 19 calls, no difference in 87 entries. `use` left 6 entries in the two temp folders that it names. Nothing left running, no connection. After that only two readers of output and `action.yml` changed |
+| The tool is ended by force, and Ctrl+Break with `use` | in `windows_tests.cpp`. Ctrl+C goes through the same function and was not sent |
+| Hostile values for `options` of the action | in `ci.yml` |
+| Package, README, CHANGELOG | with the release |
 
-1.0.0 is not released as long as a line here is open.
+## For 3.1
+
+- Read `unit.cpp`, `matrix.cpp`, `windows_tests.cpp` and the README from start to end again.
+- The measurement lacks one project with Go and one with Vitest. It needs a machine whose log is not public, because findings in other projects are not published here.
+- A test that passes in the plain runs and is skipped while files are held is not mentioned in the report.
 
 ## Next
 
-Main versions come out in order, 1.0.0, 2.0.0 and 3.0.0, and each brings one large feature that a user notices. Fixes, reviews and documents come out as 0.x. Target for the end of the work is 7 January 2027. No test is loosened for the date.
-
-1. Before 1.0.0: the open lines of the table above.
-2. The measurement lacks one project with Go and one with Vitest. It needs a machine whose log is not public, because findings in other projects are not published here.
-3. 2.0.0 and 3.0.0: see below.
+2.0.0 and then 3.0.0, see below.
 
 ## 2.0.0: find on Linux what Windows would refuse, 31 December 2026
 

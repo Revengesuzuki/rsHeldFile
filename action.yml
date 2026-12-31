@@ -31,17 +31,22 @@ runs:
         if (-not (Get-Command cmake -ErrorAction Ignore)) { Write-Output '::error::rsHeldFile needs CMake on this runner. Nothing was tested.'; exit 2 }
         $source, $command = $env:RSHELDFILE_SOURCE, $env:RSHELDFILE_COMMAND
         $options = @($env:RSHELDFILE_OPTIONS -split '\s+' -ne '')   # none at all if there are no options
+        if ($options -contains '--') { Write-Output '::error::The options of rsHeldFile cannot have -- in them. The test command goes into "command". Nothing was tested.'; exit 2 }
         $build = Join-Path $env:RUNNER_TEMP ('rsheldfile-build-' + [guid]::NewGuid())   # a second use may be another version
         New-Item $build -ItemType Directory | Out-Null
+        $env:MSBUILDDISABLENODEREUSE = '1'   # or its helpers would go on running for a quarter of an hour
         Push-Location $build
         $log = @(cmake -S $source -B $build 2>&1) + @(cmake --build $build --config Release --target rsheldfile 2>&1)
         Pop-Location
         $exe = Get-ChildItem $build -Recurse -Filter rsheldfile.exe -ErrorAction Ignore | Select-Object -First 1
         if (-not $exe) { $log; Write-Output '::error::rsHeldFile could not be built. Nothing was tested.'; exit 2 }
-        Remove-Item Env:RSHELDFILE_*
+        Remove-Item Env:RSHELDFILE_*, Env:MSBUILDDISABLENODEREUSE
         [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
         & $exe.FullName run @options -- $command | Tee-Object -Variable report
         $code = $LASTEXITCODE
         "exit-code=$code" >> $env:GITHUB_OUTPUT
-        @('~~~~~~text') + $report + '~~~~~~' >> $env:GITHUB_STEP_SUMMARY
+        $longest = ([regex]::Matches(($report -join "`n"), '~+') | Measure-Object Length -Maximum).Maximum
+        $fence = '~' * ([math]::Max(5, [int]$longest) + 1)   # longer than any in the report, which has names and output of the tests
+        @($fence + 'text') + $report + $fence >> $env:GITHUB_STEP_SUMMARY
+        Remove-Item $build -Recurse -Force -ErrorAction Ignore
         exit $code
