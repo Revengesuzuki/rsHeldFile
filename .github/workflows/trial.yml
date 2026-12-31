@@ -1,0 +1,82 @@
+name: trial
+on:
+  push:
+    branches: [trial]
+    paths: ['.github/workflows/trial.yml']
+permissions:
+  contents: read
+jobs:
+  harmless:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: cmake -S . -B build
+      - run: cmake --build build --config Release --target rsheldfile sample
+      - run: .\harmless.ps1 (Resolve-Path build\Release).Path
+      - name: snapshot of the workspace
+        run: Get-ChildItem . -Recurse -Force -File | Sort-Object FullName | ForEach-Object { "$($_.FullName)|$($_.Attributes)|$((Get-FileHash -LiteralPath $_.FullName).Hash)" } | Set-Content "$env:RUNNER_TEMP\before.txt"
+      - id: plain
+        continue-on-error: true
+        uses: ./
+        with:
+          command: build\Release\sample.exe
+      - id: options
+        continue-on-error: true
+        uses: ./
+        with:
+          command: build\Release\sample.exe
+          options: --runs 1 --holder strict
+      - run: |
+          "exit codes: ${{ steps.plain.outputs.exit-code }} ${{ steps.options.outputs.exit-code }}"
+          $after = Get-ChildItem . -Recurse -Force -File | Sort-Object FullName | ForEach-Object { "$($_.FullName)|$($_.Attributes)|$((Get-FileHash -LiteralPath $_.FullName).Hash)" }
+          $diff = Compare-Object (Get-Content "$env:RUNNER_TEMP\before.txt") $after
+          "WORKSPACE DIFFERENCES AFTER THE ACTION: $(@($diff).Count) of $($after.Count)"; $diff
+          "LEFT RUNNING: $((Get-Process rsheldfile, sample -ErrorAction SilentlyContinue).Name)"
+          "IN RUNNER_TEMP:"; (Get-ChildItem $env:RUNNER_TEMP).Name
+          "IN TEMP:"; (Get-ChildItem $env:TEMP -Filter rsheldfile*).Name
+          exit 0
+  programs:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: cmake -S . -B build
+      - run: cmake --build build --config Release --target rsheldfile
+      - run: .\programs.ps1 (Resolve-Path build\Release).Path
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      # as in the README
+      - run: cmake -S . -B build
+      - run: cmake --build build --config Release
+      - run: |
+          mkdir pack\tool, pack\sample | Out-Null
+          Copy-Item build\Release\rsheldfile.exe, LICENSE, NOTICE, README.md pack\tool
+          Copy-Item build\Release\sample.exe pack\sample
+          Copy-Item readme.ps1 pack
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          & (Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe")[0].FullName /dependents pack\tool\rsheldfile.exe | Select-String '\.dll'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trial-package
+          path: pack
+          retention-days: 1
+  readme:
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: trial-package
+          path: got
+      - run: got\readme.ps1 (Resolve-Path got\tool).Path
