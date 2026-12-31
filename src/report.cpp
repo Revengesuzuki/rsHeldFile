@@ -79,7 +79,9 @@ void list(string& out, const Setup& s, const std::vector<Change>& items, const s
     size_t max = s.showAll ? items.size() : std::min<size_t>(items.size(), 20);
     for (size_t i = 0; i < max; i++) {
         const Change& c = items[i];
-        out += "\n  " + c.test + "\n";
+        string name = c.test;
+        std::replace(name.begin(), name.end(), '\n', ' ');
+        out += "\n  " + name + "\n";
         if (!c.times.empty()) out += "    failed in  " + c.times + " runs\n";
         if (!c.evidence) {
             if (!c.moved.empty()) {
@@ -145,14 +147,29 @@ string runTable(const std::vector<Run>& runs) {
     return out;
 }
 
-// Names and output come from the tests. Control characters could move the cursor or hide lines.
+// Names and output come from the tests. Control characters could move the cursor or hide lines, and
+// GitHub Actions carries out lines that start with "::" after blanks, or that have "##[" in them.
 static string printable(string s) {
     for (size_t i = 0; i < s.size(); i++) {
         const unsigned char c = s[i];
         if ((c < 32 && c != '\n' && c != '\t') || c == 127) s[i] = '?';
         else if (c == 0xC2 && i + 1 < s.size() && (unsigned char)s[i + 1] < 0xA0) s[i] = s[i + 1] = '?';
     }
-    return s;
+    string out;
+    bool start = true;   // only blanks so far, and letters outside of ASCII, some of which are blanks too
+    for (size_t i = 0; i < s.size(); i++) {
+        out += s[i];
+        if ((start && s.compare(i, 2, "::") == 0) || (i > 0 && s.compare(i - 1, 3, "##[") == 0)) out += ' ';
+        start = s[i] == '\n' || (start && (s[i] == ' ' || s[i] == '\t' || (unsigned char)s[i] > 127));
+    }
+    return out;
+}
+
+string printableLine(string s) {
+    s = trim(s);
+    std::erase(s, '\r');
+    std::replace(s.begin(), s.end(), '\n', ' ');
+    return printable(s);
 }
 
 string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {

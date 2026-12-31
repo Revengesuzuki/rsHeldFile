@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <stdexcept>
 
 std::vector<std::string> splitLines(std::string_view text) {
     std::vector<std::string> out;
@@ -9,6 +10,7 @@ std::vector<std::string> splitLines(std::string_view text) {
         size_t end = text.find('\n');
         std::string_view line = text.substr(0, end);
         while (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (out.size() == 10'000'000) throw std::runtime_error("the tests printed more than 10 million lines");
         out.emplace_back(line);
         if (end == std::string_view::npos) break;
         text.remove_prefix(end + 1);

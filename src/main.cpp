@@ -277,15 +277,23 @@ bool Session::run(int holderIndex, Run& r, string& error, const std::vector<wstr
 
 void Session::save(const Run& r) const {
     if (keep.empty()) return;
-    fs::path base = fs::path(keep) / (std::to_wstring(count) + L"-" + wide((r.holder.empty() ? "plain" : r.holder) + (alone ? "-alone" : "")));
-    std::ofstream(fs::path(base.wstring() + L"-output.txt"), std::ios::binary) << r.output;
-    if (!r.xml.empty()) std::ofstream(fs::path(base.wstring() + L"-results.xml"), std::ios::binary) << r.xml;
-    std::ofstream events(fs::path(base.wstring() + L"-events.txt"), std::ios::binary);
+    const wstring base = (fs::path(keep) / (std::to_wstring(count) + L"-" + wide((r.holder.empty() ? "plain" : r.holder) + (alone ? "-alone" : "")))).wstring();
+    auto write = [&](const wchar_t* end, const string& text) {
+        const fs::path file = base + end;
+        std::error_code ec;
+        fs::remove(file, ec);   // it may be a link to a file elsewhere, which stays as it is
+        std::ofstream out(file, std::ios::binary);
+        if (!(out << text) || !out.flush()) fprintf(stderr, "Could not save %s\n", printableLine(utf8(file.wstring())).c_str());
+    };
+    write(L"-output.txt", r.output);
+    if (!r.xml.empty()) write(L"-results.xml", r.xml);
     static const char* kinds[] = {"added", "removed", "renamed"};
-    for (const FileEvent& e : r.record.events) events << e.ms << '\t' << (e.folder ? "folder " : "") << kinds[e.kind] << '\t' << e.path << (e.to.empty() ? "" : "\t" + e.to) << '\n';
+    string events, held;
+    for (const FileEvent& e : r.record.events) events += std::to_string(e.ms) + '\t' + (e.folder ? "folder " : "") + kinds[e.kind] + '\t' + e.path + (e.to.empty() ? "" : "\t" + e.to) + '\n';
+    write(L"-events.txt", events);
     if (r.holder.empty()) return;
-    std::ofstream held(fs::path(base.wstring() + L"-held.txt"), std::ios::binary);
-    for (const Hold& h : r.record.holds) held << h.from << '\t' << h.path << '\n';
+    for (const Hold& h : r.record.holds) held += std::to_string(h.from) + '\t' + h.path + '\n';
+    write(L"-held.txt", held);
 }
 
 // Some runners do not say which folder a test uses. If only one test runs, every file is its own.
@@ -332,7 +340,7 @@ bool Session::runAlone(Verdict& v, const Run& after, double limit, Sources& sour
 
 int Session::go() {
     if (string problem = prepare(); !problem.empty()) {
-        fprintf(stderr, "NOT TESTED: %s\n", problem.c_str());
+        fprintf(stderr, "NOT TESTED: %s\n", printableLine(problem).c_str());
         return 2;
     }
     if (o.command == "check") {
@@ -351,7 +359,7 @@ int Session::go() {
         return run(holder, into.back(), error, o.test);
     };
     auto broken = [&] {
-        fprintf(stderr, "NOT TESTED: %s\n", error.c_str());
+        fprintf(stderr, "NOT TESTED: %s\n", printableLine(error).c_str());
         return 2;
     };
 
@@ -374,8 +382,8 @@ int Session::go() {
             if (!runAlone(v, plain.back(), std::max(limit, 60.0), sources, error)) return broken();
         }
     }
-    std::vector<Run> all = plain;
-    all.insert(all.end(), held.begin(), held.end());
+    std::vector<Run> all = std::move(plain);
+    std::move(held.begin(), held.end(), std::back_inserter(all));
     fputs(report(setup, all, v).c_str(), stdout);
     return v.exitCode();
 }
@@ -396,13 +404,13 @@ int wmain(int argc, wchar_t** argv) {
     } else {
         Options o;
         if (string problem = parse(argc, argv, o); !problem.empty()) {
-            fprintf(stderr, "rsheldfile: %s\n\n%s", problem.c_str(), usage);
+            fprintf(stderr, "rsheldfile: %s\n\n%s", printableLine(problem).c_str(), usage);
         } else {
             for (DWORD e : {ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION, ERROR_DIR_NOT_EMPTY}) addErrorText(std::to_string(e), systemText(e));
             try {
                 code = Session(o).go();
             } catch (const std::exception& e) {   // out of memory, or a folder that vanished
-                fprintf(stderr, "NOT TESTED: %s\n", e.what());
+                fprintf(stderr, "NOT TESTED: %s\n", printableLine(e.what()).c_str());
             }
         }
     }

@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <map>
 #include <set>
+#include <stdexcept>
 #include <unordered_map>
 
 #include "text.hpp"
@@ -34,7 +35,10 @@ class Builder {
 public:
     TestResult& at(const string& name) {
         auto [it, fresh] = index.emplace(name, out.tests.size());
-        if (fresh) out.tests.push_back({name, Status::Started, {}});
+        if (fresh) {
+            if (out.tests.size() == 1'000'000) throw std::runtime_error("more than a million tests in one run");
+            out.tests.push_back({name, Status::Started, {}});
+        }
         return out.tests[it->second];
     }
     void set(const string& name, Status s) {
