@@ -1131,14 +1131,22 @@ All of `src`, `windows_tests.cpp`, the README, `ci.yml` and `action.yml` were re
 
 The Windows tests ran under Wine too, where three checks fail that never worked there. A project or a watched folder on a network drive was not tried. Windows may refuse to report changes there, because the tool asks with a buffer of more than 64 KB, and then it says so and ends.
 
+## Thirteenth review from start to end, 31 December 2026
+
+First the places that the twelfth review changed, then the rest of `src`, all of `unit.cpp`, `matrix.cpp`, `sample.cpp`, `check.hpp`, the README, `ci.yml` and `action.yml`. `windows_tests.cpp` did not change since the twelfth review and was not read again. One fault, shown by a test that failed before the change:
+
+- The tool says that a delete did not happen if a held temp file stays that the plain runs always delete or rename. It looked only at files that were made under their name. If one test makes `91bd07f3a2.json` and deletes it, and another writes `91bd07f3a2.json.tmp` and renames it, the second file stays in every plain run, but it was not counted. A test whose output named such a file could then be listed with a delete that nobody had tried. No project is known where that happened.
+
+One fault, so this is no clean round. The readers, the comparison and the report were also fed 80,000 random pieces of runner output, with the address and undefined behaviour sanitizers of GCC. Nothing was reported. That was on Linux, and does not cover the parts that need Windows.
+
 ## Gate for 1.0.0, 31 December 2026
 
 | What | State |
 |---|---|
 | The feature, tried on real programs | done, by scripts. Nobody used it by hand |
-| Tests on Windows | done with the code of the twelfth review, in pull request 29 |
-| A clean review from start to end | open, the twelfth review found four faults |
-| No harm, with the new code | done with the code of the twelfth review (`f97c835`): 19 calls, no difference in 87 entries. `use` left 6 entries in the two temp folders that it names. Nothing left running, no connection. Except for what is waiting |
+| Tests on Windows | done with the code of the thirteenth review, in its pull request |
+| A clean review from start to end | open, the thirteenth review found one fault |
+| No harm, with the new code | done with the code of the thirteenth review (`952abf6`): 19 calls, no difference in 87 entries. `use` left 6 entries in the two temp folders that it names. Nothing left running, no connection. Except for what is waiting |
 | Package on a clean machine, every command of the README | done |
 | Action in another repository, with and without `options` | done, with 0.6.11 and with `main` at `8cb7adb` |
 | The tool is stopped in the middle, Ctrl+C with `use` | waiting for the owner's approval |
@@ -1239,6 +1247,8 @@ The tests for Windows are green with the newest code of this branch, and so are 
 
 **Open:** the action on Linux, which needs a change in `action.yml`. A clean review.
 
+**After the thirteenth review** of `main`, 31 December 2026: `linux_watch.cpp`, `opened.cpp`, the part of `main.cpp` for Linux and the README section were read once more and nothing was found. `linux_tests.sh` and `linux.yml` were not read again, and `main` had a fault in the code that both branches share, so this is no clean round.
+
 ## 3.0.0: how long a program endures, chosen on 31 December 2026
 
 **The feature.** `rsheldfile limit -- <test command>` finds for each test the longest time that a file may be held before the test fails: "TestSave gets through 100 ms, not 150". Now there is one hold time for all, and a test passes or not.
@@ -1276,4 +1286,20 @@ What follows for `limit`: it gives both ends for every test, never one number. A
 
 `compare()` says which file it was and whether the cleanup of the test failed. The exit code is 1 if a test gives up before the time given with `--hold`.
 
-In 300 simulated rounds no end was wrong. Under Wine three small programs with fixed waits got the limits that they have, in 23 runs. Not tried yet: a real project, tests that run at the same time, a machine under load. Files that are let through are counted and make a limit look longer. If the first real projects show that the numbers do not help, another feature is chosen, as said above.
+In 300 simulated rounds no end was wrong. Under Wine three small programs with fixed waits got the limits that they have, in 23 runs. On a free Windows runner (Windows Server 2025) the Windows test has three programs that save 26 times: the one that does not try again always worked up to 40 ms and always failed from 50 ms, the one that tries for 120 ms from 120 to 200 ms, the one that tries for a second from 920 to 1110 ms.
+
+**Real projects, 31 December 2026**, under Wine. The tests of four Go packages were built for Windows and run with `limit`, one after the other. They were picked because two of them rename with a loop that tries for 2 seconds, and two do not try again.
+
+- The loop has random waits. Its tests always worked up to 1110 or 1330 ms and always failed from 1920 or 2300 ms. So a file that is held for 1.6 seconds can stop a program that tries for two, because the last wait may be a long one. Nobody sees that in the source at once.
+- Two runs of `run` with `--hold` at the ends of one package agreed: no failure at 1110 ms, one at 2300 ms.
+- In one of these packages three tests failed from 20 ms on, though others got through 1330 ms: one of its two renames has no loop. That is what the feature is for.
+- In the packages without a loop 13 tests failed, 12 of them with 20 ms already, the shortest time that is tried.
+- 8 to 22 runs, in 17 seconds to 3 minutes.
+
+**At the same time.** A Go test with eight subtests that try for 100, 250, 500 and 1000 ms, two of each, got 120, 260, 450 and 920 ms as the last time that always worked, and 150, 310, 530 (once 640) and 1110 ms as the first that always failed. With `t.Parallel()` in all eight the numbers were the same.
+
+**Under load**, with three loops on two processors, the loop of 2 seconds always failed from 1600 ms instead of 1920 ms in one test, and one test moved to "the test's own cleanup". The file that is shown comes from one run only, so that can change from one call to the next. This is open.
+
+**Two faults found on the way**, each now with a test: a Go test with subtests was listed beside them, and a long line of output could be cut inside a letter.
+
+The numbers help, so the feature stays. Not tried: a real project on Windows itself, other runners than Go, and a project whose files are let through because their names are alike. Those are counted and make a limit look longer.

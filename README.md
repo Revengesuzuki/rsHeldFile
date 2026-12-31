@@ -178,6 +178,36 @@ Limits:
 
 To build it: `cmake -S . -B build && cmake --build build`.
 
+## How long a program endures
+
+A program that tries again has a limit too, and most people pick that number by feel. `limit` measures it.
+
+```
+rsheldfile limit -- go test -v ./...
+```
+
+(`limit` comes with version 3.0.0, which is not released yet. Until then [build the tool yourself](#getting-it) from the branch `next-3`.)
+
+After two plain runs the tests run again and again, with files held for a longer or a shorter time. For each test that fails at some point the report gives both ends:
+
+```
+Gets through 200 ms, but not through any time (1)
+
+  TestSave/tries500
+    always worked  up to 450 ms
+    failed at times from 530 ms
+    always failed  from 640 ms
+```
+
+That test tries for 500 ms. Between the two ends chance decides, because Windows wakes a program up late and some programs wait for random times. Each end is told after three runs, and the steps are about a fifth apart, so the numbers are no exact measurement.
+
+- `--hold <ms>` is the time that you want your program to get through (default: 200). A test that gives up sooner comes first in the report, and the exit code is 1.
+- `--most <ms>` is the longest time that is tried (default: 3200).
+- `--tries <n>` limits the runs with held files (default: 40). A project whose tests all have the same limit needs about 20, so use a part of the tests that runs in seconds.
+- `--runs <n>` is how often each end is seen (default: 3), and `--holder shared` tries the holder that lets others delete and rename.
+
+A busy machine moves the ends. In one trial a test that always failed from 1920 ms on failed from 1600 ms on while other programs used the processor.
+
 ## What counts
 
 The tests run twice as usual, then twice with each kind of holder. A test is listed under "FAILS ONLY WHILE A FILE IS HELD" if it passes in every plain run, fails in every run of one holder, and one of these is true:
