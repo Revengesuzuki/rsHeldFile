@@ -753,7 +753,117 @@ Not tested by this: the rule for a hidden delete when a Jest or Vitest test runs
 
 In one Go project two held runs did not end within the time limit, so 931 tests gave no result. The package that took so long ran once more by itself, with 0.6.7, the `strict` holder and a limit of 200 seconds: 5 findings in 677 steady tests, not in the table, and all of them fit the source. 51 results with the `shared` holder are not explained. Most look like deleted files that are still in their folder, or SQLite databases whose journal is. Only Wine does that, see the earlier measurements.
 
+## Twenty projects for unittest, Rust and hidden deletes, 27 December 2026
+
+Written down before the measurement. 0.6.7 under Wine, with the temp folder and the projects on `tmpfs`. If a rule changes on the way, both versions are run over the saved output of the same runs.
+
+| Pool | Kept if, outside its tests, it | Projects | Run with |
+|---|---|---|---|
+| The 15000 most downloaded PyPI packages, source and tests from their GitHub repository, tests with `TestCase` and without `import pytest` | calls `os.rename`, `os.replace` or `shutil.move` | 4 | `unittest -v` |
+| The same list, other tests | deletes a file, hides or logs the error, and renames nothing | 3 | `pytest -rA`, `pytest -v`, JUnit XML from pytest |
+| All GitHub projects in the awesome-go list | prints the error of `os.Remove`, and has no `os.Rename` | 3 | `go test -v` and `go test -json` |
+| npm packages with Jest, from their GitHub repository | hides the error of `unlink` or `rm`, and renames nothing. A test asks whether a file is gone, or that nothing is thrown | 2 | jest-junit |
+| npm packages with Vitest, in the same way | the same | 2 | JUnit XML from Vitest |
+| npm packages with Jest, in the same way | calls `process.exit()` in a file that also deletes or renames | 1 | jest-junit |
+| The crates from the lists used before | calls `fs::rename`, `persist` or `MoveFileEx` | 5 | `cargo test` |
+
+- The last measurement had no project with `unittest` and one in Rust. The other pools are for the newest rules of 0.6.7: a file with an ordinary name that the program could not delete under pytest, deletes that run when the test is over, a delete error that a Go program prints, and `process.exit()` under Jest. The rule for a hidden delete when a Jest or Vitest test runs alone has not met a real project yet.
+- The seed is 20270104. Every name in the notes of the earlier tests is left out.
+- For Python, projects with more than 260 tests are left out, and for npm those with more than 700, because of the time.
+- The other rules stay as they were: at least 20 held files in one run, two steady tests, and for Go and Python at least 10 mentions of temp folders or temp files in the tests. Projects that do not reach this are skipped and not counted. If a list runs out, the results say so.
+- The limits for time and the three counts stay: false alarm, missed, reader error. A line that names the wrong file, operation or place is a false alarm.
+- Every finding is compared with the source, and the held file it names with the path in the output. So is every test under "Changed, cause not shown", "Failed in some held runs only" and "The test's own setup or cleanup".
+
+Before the measurement the code of the newest rules was read for ways to blame the program wrongly. Six were found, and each is a unit test that failed with 0.6.7:
+
+1. Go: `defer os.RemoveAll(dir)` in a function that the test calls on the spot runs before the test is over. It counted as the end of the test.
+2. Python: the same with `finally:` in a loop, or with more of the test below it.
+3. pytest: `@pytest.mark.usefixtures("clean")` and `pytestmark` name a fixture that deletes files. The test seemed to leave them alone.
+4. pytest: a fixture that has another name than its function, as in `@pytest.fixture(name="clean")`.
+5. pytest: the test calls a function from another test file, and that one deletes.
+6. Go: tests run at the same time, and the program's log line about the file of one stands in the output of the other.
+
+### Results, 31 December 2026
+
+Twenty projects were found, but not all in the way of the table above:
+
+- The 15000 packages had seven projects with `unittest` that fit, and none of them could be measured under Wine. The four come from 40000 other packages of PyPI, drawn with the same seed, under the same rules but with up to 700 tests.
+- No project with Jest in the list hides the error of a delete and tests for it. The two Jest projects only delete files.
+- The search left out its own rule for Go, Jest and Vitest at first. One Go, one Vitest and one Jest project had been run before this was noticed. The first two do not fit and are not in the table, and neither version blames anything there. The Jest project is one of the two above.
+
+| Pool | Findings of 0.6.7 | False alarms of 0.6.7 | Findings of 0.6.8 |
+|---|---|---|---|
+| unittest | 59 in 3 of 4 projects | 1 in 1 project | 61 in 3 projects |
+| pytest, hidden deletes | 3 in 2 of 3 projects | none | 3 in 2 projects |
+| Go, printed delete errors | 6 in 2 of 3 projects | none | 7 in 2 projects |
+| Jest, delete only | 0 of 2 projects | none | none |
+| Vitest, hidden deletes | 5 in 1 of 2 projects | none | 5 in 1 project |
+| Jest, `process.exit()` | 0 of 1 project | none | 1 in 1 project |
+| Rust | 100 in 4 of 5 projects | 1 in 1 project | 101 in 4 projects |
+| Together | 173 in 12 of 20 projects | 2 in 2 projects | 178 in 13 projects |
+
+There are 22521 steady tests in these projects. Both columns come from the same runs. All findings of 0.6.8 fit the source. Most of what 0.6.8 adds does not show there, because it needs new runs. Those are listed below.
+
+What it showed. Each point has a test that failed before the change:
+
+1. False alarm, 1 result in Rust: a test fails with error 5, and the report named the file of another test. Only one rename was sure to be missing, but others were missing too. Now the report names a file only if a single rename did not happen.
+2. Missed, 3 results in Rust: the function that renames stands below `#[cfg(any(windows, test))]`. The tool took it for a helper of the tests.
+3. Missed, in Rust: a program hides that it could not delete a file, and the output does not name it. Cargo tests now run alone for that too. In one project a new run found 10 such tests, all with the right file.
+4. Missed, with `unittest`: the program hides a failed delete, and then the cleanup of the test fails on another file. The tool listed the test under the cleanup, although its own assertion had failed as well. Such tests now run alone. A new run found 12 tests in one project where 0.6.7 found 4.
+5. Wrong in the first version of point 4: Python makes a file in the temp folder to see if it can, and deletes it. The report named that file. The names of Python's temp folders also have eight random characters, not six, so that most tests were not found. Both came to light in the new runs.
+6. Wrong in the first version of point 3: a lock file stayed next to the record that the program could not delete, and the report named the lock file. If more than one file stays, none is named now.
+7. No answer, with pytest: the project uses coverage.py, and the tool held its data file. pytest stopped with an internal error, and 43 tests had no details. The tool leaves these files alone now. In a new run the project has 7 findings, up from 2.
+8. No answer, with Jest: the program prints a failed delete and a summary, and calls `process.exit()`. 0.6.7 looks back 40 lines for the error, and it was one line further up. 421 tests were listed as not finished.
+9. Missed, 1 result in Go: the test has a single file, and its output gives the name without the folder.
+10. False alarm, 1 result with `unittest`, found only after the next measurement: a test leaves two temp files, and it makes the rename of the second one fail itself. The report named that one. Python's random names can have no digit or a `_`, and the tool did not see that the first name was of the same kind. This also hid 2 more tests.
+
+The rule for a hidden delete when a Vitest test runs alone has met its first real project. Ten tests there check that the program deleted its temp files, and the program hides that it could not. Five ran alone, and all five findings name the right file. The time was not enough for the other five. 0.6.8 says so in the report. For Jest the rule is still not tried on a real project.
+
+Two more Vitest projects were run with 0.6.8 because their tests clean up quietly. They have 3 findings, all right, and none of them needed this rule.
+
+In these projects 0.6.8 has run under Wine only. There three checks of `tests/windows_tests.cpp` fail, and the same three fail with 0.6.7. On Windows Server 2025 all tests passed on the same day, in one run of the `ci` workflow. The ten and twenty projects were not run there.
+
+Still missed: 1 test in Go where two of five files should go, 3 in Rust that make the temp file themselves, 5 in Rust with two files each, 1 in Rust where a folder should go, and 1 in Rust where a record and a lock file stay.
+
+## Ten projects for the newest rules of 0.6.8, 31 December 2026
+
+Written down before the measurement. 0.6.8 as in the pull request, under Wine, with the temp folder and the projects on `tmpfs`. If a rule changes on the way, both builds are run over the saved output of the same runs.
+
+| Pool | Kept if, outside its tests, it | Projects | Run with |
+|---|---|---|---|
+| Crates from the lists used before, in random order | hides the error of `fs::remove_file` or `fs::remove_dir_all`. A test asks whether a file is gone | 3 | `cargo test` |
+| PyPI packages beyond the most downloaded ones, tests with `TestCase` and without `import pytest` | renames a file, or deletes one and hides or logs the error | 3 | `unittest -v` |
+| npm packages from the lists used before, from their GitHub repository, with Mocha | renames a file, or hides the error of `unlink` or `rm` | 2 | TAP |
+| The same with `node --test` | the same | 2 | TAP |
+
+- The rules for Cargo and `unittest` are new in 0.6.8, and they were written with the projects of the last measurement in view. Node's own runner and Mocha were not in the last five measurements.
+- The seed is 20270105 for the crates, and the PyPI list goes on where the last search stopped. Every name in the notes of the earlier tests is left out.
+- The other rules stay as they were: at least 20 held files in one run and two steady tests. Projects that do not reach this are skipped and not counted. If a list runs out, the results say so.
+- The three counts stay: false alarm, missed, reader error. A line that names the wrong file, operation or place is a false alarm. Every finding is compared with the source.
+
+### Results, 31 December 2026
+
+All ten projects were found, and they have 1310 steady tests.
+
+| Pool | Findings | False alarms | Findings after the changes |
+|---|---|---|---|
+| Rust, hidden deletes | 26 in 3 of 3 projects | 2 in 1 project | 27 in 3 projects |
+| unittest | 6 in 1 of 3 projects | none | 13 in 1 project |
+| Mocha | 1 in 1 of 2 projects | none | 1 in 1 project |
+| `node --test` | 28 in 2 of 2 projects | none | 28 in 2 projects |
+| Together | 61 in 7 of 10 projects | 2 in 1 project | 69 in 7 projects |
+
+One Rust project and one with `unittest` ran again after the changes, because their tests run alone. So for these two the last column is not from the same runs. The other eight ran once. All findings in the last column fit the source.
+
+What it showed. Each point has a test that failed before the change:
+
+1. False alarm, 1 result in Rust: a lock file is opened with `share_mode(0)`, which fails while somebody else has it open. The output shows error 32. The report said that a delete did not happen. If the output shows an error, that rule no longer applies, and the test stays under "Changed, cause not shown".
+2. False alarm, 1 result in Rust: the program removes an old folder and then renames the new one to that name. The delete fails, so nothing is renamed, and the report named the rename. The held file was right. Now the report names the delete.
+3. Missed, 7 results with `unittest`: Python's random names again, see point 10 above. All seven are the same function of the project.
+
+In one project with `unittest` the program builds an SQLite database and renames it. With the `shared` holder SQLite finds its old journal, and the program ends the test process, so 380 results are listed as not finished. Only Wine does that. In one project with `node --test` the runs with the `strict` holder did not end within 90 seconds, and 118 tests gave no result.
+
 ## Next
 
-1. Until 20 January: look for tests that 0.6.7 misses or blames wrongly in projects that none of the tests used. Python packages from their repositories work well for this. unittest and more Rust projects are the gap of the last measurement.
+1. Until 20 January: look for tests that 0.6.8 misses or blames wrongly in projects that none of the tests used. PyPI beyond the most downloaded packages has more projects with `unittest`. No project with Jest has met the rule for a hidden delete when a test runs alone.
 2. From 21 January: audits and fixes only. If the comparison or the holder changes before 23 January, repeat a short Windows run.

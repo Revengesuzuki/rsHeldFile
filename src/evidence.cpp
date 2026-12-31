@@ -631,6 +631,18 @@ std::vector<std::vector<string>> Sources::around(string_view path, int line) {
     return out;
 }
 
+// Rust: is the item after "#[cfg(test)]" only there in tests? After "#[cfg(any(windows, test))]" the program has it too.
+bool onlyInTests(string_view cfg) {
+    if (!contains(cfg, "test") || contains(cfg, "not(test")) return false;
+    const size_t any = cfg.find("any(");
+    if (any == string_view::npos) return true;
+    for (size_t from = any + 4, to = 0; to != string_view::npos; from = to + 1) {
+        to = cfg.find(',', from);
+        if (!contains(cfg.substr(from, to - from), "test")) return false;
+    }
+    return true;
+}
+
 bool Sources::hasFileHelper(string_view path, bool renamesOnly) {
     for (const auto& lines : files(path)) {
         bool tests = isTestFile(path), marked = false, helper = true;
@@ -638,7 +650,7 @@ bool Sources::hasFileHelper(string_view path, bool renamesOnly) {
         for (const string& line : lines) {
             string l = lower(trim(line));
             if (l.empty() || l.starts_with("//")) continue;
-            if (l.starts_with("#[cfg(") && contains(l, "test")) {
+            if (l.starts_with("#[cfg(") && onlyInTests(l)) {
                 onlyNext = true;
             } else if (l.starts_with("#[")) {
                 marked = marked || contains(l, "test");
@@ -758,11 +770,44 @@ bool Sources::goTestLeavesDeletes(const string& test) {
     return known;
 }
 
+// Does "defer", "finally:" or the end of "with" in this line run before the test is over? It does in a function that the test
+// calls on the spot, in a loop, and if more of the test follows a "finally:".
+bool runsEarly(const std::vector<string>& lines, size_t at) {
+    size_t inner = lines[at].find_first_not_of(" \t"), function = 0;
+    const string_view text = string_view(lines[at]).substr(inner);
+    const bool with = text.starts_with("with ") || text.starts_with("async with ");   // a folder that goes with the block
+    const bool python = with || text.starts_with("finally:");
+    if (!python && !text.starts_with("defer ")) return false;
+    const size_t own = inner;
+    int functions = 0;
+    for (size_t i = at; i-- > 0 && inner > 0;) {
+        const size_t indent = lines[i].find_first_not_of(" \t");
+        if (indent == string::npos || indent >= inner) continue;
+        inner = indent;
+        const string_view l = string_view(lines[i]).substr(indent);
+        if (!python) {
+            if (contains(l, "func(") && !contains(l, ".Run(")) return true;
+            continue;
+        }
+        if (functions == 0 && (l.starts_with("for ") || l.starts_with("async for ") || l.starts_with("while "))) return true;
+        if ((l.starts_with("def ") || l.starts_with("async def ")) && functions++ == 0) function = indent;
+    }
+    if (!python) return false;
+    if (functions > 1) return true;
+    for (size_t i = at + 1; i < lines.size(); i++) {
+        const size_t indent = lines[i].find_first_not_of(" \t");
+        if (indent == string::npos || indent > own) continue;
+        return indent > function;
+    }
+    return false;
+}
+
 std::vector<Sources::GoPart>& Sources::pyParts(const string& path) {
     auto [it, fresh] = pyFiles.try_emplace(path);
     if (!fresh) return it->second;
     size_t inside = string::npos;   // indent of the function that we are in
     bool always = false;            // the decorator of a fixture that every test gets
+    string above;                   // decorators, or "pytestmark = ..."
     for (const string& line : readLines(path)) {
         const size_t indent = line.find_first_not_of(" \t");
         if (indent == string::npos) continue;
@@ -771,13 +816,20 @@ std::vector<Sources::GoPart>& Sources::pyParts(const string& path) {
         if (inside == string::npos) {
             if (l[0] == '@') always = always || contains(l, "autouse");
             const size_t at = l.starts_with("def ") ? 4 : l.starts_with("async def ") ? 10 : 0;
+            const bool uses = contains(above, "usefixtures");
+            if ((at || l.starts_with("class ")) && uses && (!at || contains(above, "pytestmark"))) it->second.push_back({"", {above}, false, true});   // for all tests of the class or the file
             if (at) {
-                it->second.push_back({l.substr(at, l.find('(') - at), {}, false, always || l.substr(at).starts_with("setup")});
+                const string name = l.substr(at, l.find('(') - at);
+                if (const size_t other = above.find("name="); other != string::npos && contains(above, "fixture(") && other + 6 < above.size())   // tests know it by this name
+                    it->second.push_back({above.substr(other + 6, above.find(above[other + 5], other + 6) - other - 6), {name}, false, false});
+                it->second.push_back({name, uses ? std::vector<string>{above} : std::vector<string>{}, false, always || name.starts_with("setup")});
                 inside = indent;
                 always = false;
             }
+            if (at || l.starts_with("class ")) above.clear();
+            else if (l[0] == '@' || l.starts_with("pytestmark") || !above.empty()) above += l + ' ';
         }
-        if (inside != string::npos) it->second.back().lines.push_back(l);
+        if (inside != string::npos) it->second.back().lines.push_back(string(indent, ' ') + l);
     }
     return it->second;
 }
@@ -791,8 +843,12 @@ bool Sources::pyTestLeavesDeletes(const string& test) {
         std::vector<GoPart> parts = pyParts(path);
         if (std::none_of(parts.begin(), parts.end(), [&](const GoPart& p) { return p.name == test; })) continue;
         known = true;
+        const std::vector<string> source = readLines(path);
+        auto imports = [&](const string& file) {   // "from .test_base import wipe"
+            return file != name && std::any_of(source.begin(), source.end(), [&](const string& l) { return contains(l, "import ") && contains(lower(l), file.substr(0, file.size() - 3)); });
+        };
         for (auto& [other, helper] : byName)
-            if (other.ends_with(".py") && isTestFile(helper) && !runsByItself(other)) {
+            if (other.ends_with(".py") && isTestFile(helper) && (!runsByItself(other) || imports(other))) {
                 const std::vector<GoPart>& more = pyParts(helper);
                 parts.insert(parts.end(), more.begin(), more.end());
             }
@@ -806,8 +862,9 @@ bool Sources::pyTestLeavesDeletes(const string& test) {
         while (!next.empty()) {
             GoPart* p = next.back();
             next.pop_back();
-            for (const string& line : p->lines) {
-                if (containsAny(line, {"os.remove", ".remove(", "unlink", "rmtree", "rmdir", "namedtemporaryfile", "temporarydirectory"})) return false;
+            for (size_t i = 0; i < p->lines.size(); i++) {
+                const string& line = p->lines[i];
+                if (containsAny(line, {"os.remove", ".remove(", "unlink", "rmtree", "rmdir", "namedtemporaryfile", ".cleanup()"}) || (contains(line, "temporarydirectory") && ((p->name != test && contains(line, "with ")) || runsEarly(p->lines, i)))) return false;
                 for (size_t at = 0, end; at < line.size(); at = end) {
                     end = at + 1;
                     if (!isWord(line[at])) continue;
@@ -816,6 +873,68 @@ bool Sources::pyTestLeavesDeletes(const string& test) {
                     for (; a != b; ++a)
                         if (!a->second->inTest) a->second->inTest = true, next.push_back(a->second);
                 }
+            }
+        }
+    }
+    return known;
+}
+
+// The functions of a Rust file. Without "all" only those below "#[cfg(test)]".
+void Sources::addRustParts(std::vector<GoPart>& parts, const string& path, bool all) {
+    size_t inside = string::npos;   // indent of the function that we are in
+    for (const string& line : readLines(path)) {
+        const size_t indent = line.find_first_not_of(" \t");
+        if (indent == string::npos) continue;
+        const string l = lower(trim(line));
+        all = all || (l.starts_with("#[cfg(") && onlyInTests(l));
+        if (!all || l.starts_with("//")) continue;
+        if (const size_t at = (" " + l).find(" fn "); inside == string::npos && at != string::npos) {
+            size_t end = at + 3;
+            while (end < l.size() && isWord(l[end])) end++;
+            parts.push_back({l.substr(at + 3, end - at - 3), {}, false, false});
+            inside = indent;
+        }
+        if (inside == string::npos) continue;
+        parts.back().lines.push_back(line);
+        if (indent == inside && (l[0] == '}' || l.ends_with("}"))) inside = string::npos;
+    }
+}
+
+bool Sources::rustTestLeavesDeletes(const string& test) {
+    if (!indexed) index();
+    string name = lower(test);
+    if (const size_t as = name.find(" - should panic"); as != string::npos) name.resize(as);
+    if (const size_t as = name.find("::case_"); as != string::npos) name.resize(as);   // rstest
+    if (const size_t cut = name.rfind("::"); cut != string::npos) name.erase(0, cut + 2);
+    if (name.empty() || !std::all_of(name.begin(), name.end(), isWord)) return false;
+    bool known = false;
+    for (auto& [file, path] : byName) {
+        if (!file.ends_with(".rs")) continue;
+        const std::vector<string> source = readLines(path);
+        if (std::none_of(source.begin(), source.end(), [&](const string& l) { return contains(" " + lower(l), " fn " + name + "("); })) continue;
+        std::vector<GoPart> parts;
+        addRustParts(parts, path, isTestFile(path));
+        if (std::none_of(parts.begin(), parts.end(), [&](const GoPart& p) { return p.name == name; })) continue;
+        known = true;
+        for (auto& [other, helper] : byName)
+            if (other.ends_with(".rs") && helper != path && isTestFile(helper)) addRustParts(parts, helper, true);
+        markGoTest(parts, name);
+        for (const GoPart& p : parts) {
+            if (!p.inTest) continue;
+            std::vector<string> own;   // variables with a temp file or folder, which go with it
+            const size_t first = p.lines.size() > 1 ? p.lines[1].find_first_not_of(" \t") : 0;
+            for (const string& line : p.lines) {
+                const string l = lower(line);
+                if (containsAny(l, deletes) || containsAny(l, {"remove_file(", "remove_dir", "namedtempfile", "into_temp_path", "tempfile_in", ".close()"})) return false;
+                if (std::any_of(own.begin(), own.end(), [&](const string& v) { return contains(l, "drop(" + v); })) return false;
+                const size_t let = l.find("let ");
+                if (let == string::npos || !contains(l, "temp")) continue;
+                if (p.name == name && l.find_first_not_of(" \t") > first) return false;   // in a block of its own
+                size_t from = let + 4;
+                if (l.compare(from, 4, "mut ") == 0) from += 4;
+                size_t end = from;
+                while (end < l.size() && isWord(l[end])) end++;
+                own.push_back(l.substr(from, end - from) + ")");
             }
         }
     }
@@ -1045,7 +1164,8 @@ bool Sources::nodeTestLeavesDeletes(const string& title) {
 std::vector<string> untilTheEnd(const std::vector<string>& lines) {
     std::vector<string> out;
     size_t later = string::npos;   // indent of the statement that we are in
-    for (const string& line : lines) {
+    for (size_t i = 0; i < lines.size(); i++) {
+        const string& line = lines[i];
         const size_t indent = line.find_first_not_of(" \t");
         if (indent == string::npos) continue;
         const string_view l = string_view(line).substr(indent);
@@ -1055,7 +1175,7 @@ std::vector<string> untilTheEnd(const std::vector<string>& lines) {
             if (l[0] == '}' || l[0] == ')') continue;
         }
         const bool block = l.ends_with("{") || l.ends_with("(");
-        if (l.starts_with("defer ") || contains(l, ".Cleanup(func()") || l.starts_with("finally:")) {
+        if (contains(l, ".Cleanup(func()") || ((l.starts_with("defer ") || l.starts_with("finally:")) && !runsEarly(lines, i))) {
             if (block || l.ends_with(":")) later = indent;
             continue;
         }
@@ -1246,7 +1366,7 @@ bool alsoFailsItself(string_view detail) {
 }
 
 // Jest: a program that calls process.exit() ends all tests, and no report is written. Jest prints where the
-// call was made. If a message with a file error stands right above it and comes from the same source file,
+// call was made. If a message with a file error stands above it and that source file printed something since,
 // that error is the reason.
 static Evidence exitAfterError(const std::vector<string>& lines, size_t at, const std::vector<string>& held, Sources& sources) {
     auto frames = [&](size_t from, size_t to) {
@@ -1258,7 +1378,7 @@ static Evidence exitAfterError(const std::vector<string>& lines, size_t at, cons
     };
     const std::vector<Place> exit = frames(at, at + 40);
     if (exit.empty() || isTestFile(exit[0].path)) return {};
-    for (size_t i = at; i-- > 0 && i + 40 > at;) {
+    for (size_t i = at; i-- > 0 && i + 200 > at;) {
         Evidence e = evidenceAt(lines, i, held);
         if (!e || e.heldPath.empty()) continue;
         const std::vector<Place> shown = frames(i, at);

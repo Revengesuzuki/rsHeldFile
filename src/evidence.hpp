@@ -82,6 +82,9 @@ public:
     // Is there a Node test with this title, and do only its hooks and other tests in the file delete files?
     bool nodeTestLeavesDeletes(const std::string& title);
 
+    // The same for a Rust test with its full name. A TempDir of the test may delete itself at the end.
+    bool rustTestLeavesDeletes(const std::string& test);
+
 private:
     void index();
     std::vector<std::string> nodeTests;               // JavaScript and TypeScript files with tests
@@ -100,6 +103,7 @@ private:
     };
     std::map<std::string, std::vector<GoPart>> goFolders;
     std::map<std::string, std::vector<GoPart>> pyFiles;   // functions, with those inside them
+    static void addRustParts(std::vector<GoPart>& parts, const std::string& path, bool all);
     std::vector<GoPart>& pyParts(const std::string& path);
     std::vector<GoPart>& goParts(const std::string& folder);
     std::optional<std::set<std::string>> goHelpers, nodeHelperNames;

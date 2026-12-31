@@ -34,6 +34,7 @@ struct Change {
     bool left = false;        // "clue" is a file that the plain runs delete and this one did not
     std::string times = {};   // "1 of 2" for a test that failed in some held runs only
     bool alone = false;       // found when the test ran by itself
+    bool itself = false;      // the cleanup of the test failed, but so did the test
 };
 
 struct Verdict {
@@ -47,6 +48,7 @@ struct Verdict {
     int renamed = 0;                      // tests whose name the last plain run does not know either
     int unchecked = 0;                    // changed tests that the last plain run gave no result for
     int alone = 0;                        // tests that ran again by themselves
+    int notAlone = 0;                     // and tests that did not, because that takes too long
     std::vector<std::string> blocked;     // renames that did not happen and belong to no listed test
     std::set<std::string> unexplained;    // holders with renames that did not happen and belong to no listed test, sure or not
     std::vector<std::string> stayed;      // held temp files that were not deleted and belong to no listed test

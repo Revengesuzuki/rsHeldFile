@@ -101,6 +101,7 @@ void list(string& out, const Setup& s, const std::vector<Change>& items, const s
         }
         out += "    " + c.evidence.operation + " failed with error " + c.evidence.code + ", " + c.holder + " holder\n";
         out += "    held file  " + (c.evidence.heldPath.empty() ? "not named in the output" : shorten(c.evidence.heldPath, s)) + "\n";
+        if (c.alone) out += "    seen when  the test ran by itself\n";
         out += "    output     " + cut(shorten(c.evidence.line, s), 300) + "\n";
         if (!c.evidence.where.empty()) out += "    seen at    " + shorten(c.evidence.where, s) + "\n";
     }
@@ -236,6 +237,7 @@ string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {
     }
     if (v.stable > 0 && !runs.empty()) out += moreNames(runs[0]);
     if (v.alone) out += plural(v.alone, "test") + " ran again alone, because the output did not show which files " + (v.alone == 1 ? "it uses" : "they use") + ".\n";
+    if (v.notAlone) out += plural(v.notAlone, "more test") + " could have run alone too, but that would take too long. Run a part of the tests to see more.\n";
     if (v.renamed) out += plural(v.renamed, "test") + (v.renamed == 1 ? " was left out, because its name changes" : " were left out, because their names change") + " from run to run.\n";
     if (v.unchecked) out += "The last plain run gave no result for " + plural(v.unchecked, "changed test") + ", so what an earlier run left behind may be the cause there.\n";
     return out;
