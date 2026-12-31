@@ -22,6 +22,17 @@ def mapped(access, size=0):
     def make(d):
         p, _ = nothing(d); f = open(p, 'r+b'); m = mmap.mmap(f.fileno(), size, access=access); f.close(); return p, m.close
     return make
+def raw(writes, share=7):   # without the second handle that Python's mmap keeps
+    def make(d):
+        p, _ = nothing(d); k = ctypes.windll.kernel32
+        for f in (k.CreateFileW, k.CreateFileMappingW, k.MapViewOfFile): f.restype = ctypes.c_void_p
+        h = k.CreateFileW(p, 0xC0000000 if writes else 0x80000000, share, None, 3, 0, None)
+        m = k.CreateFileMappingW(ctypes.c_void_p(h), None, 4 if writes else 2, 0, 0, None)
+        v = k.MapViewOfFile(ctypes.c_void_p(m), 2 if writes else 4, 0, 0, ctypes.c_size_t(0))
+        k.CloseHandle(ctypes.c_void_p(m)); k.CloseHandle(ctypes.c_void_p(h)); assert v
+        ctypes.string_at(v, 1)
+        return p, lambda: k.UnmapViewOfFile(ctypes.c_void_p(v))
+    return make
 def running(d):
     p = os.path.join(d, 'f.exe'); shutil.copy(r'C:\Windows\System32\timeout.exe', p); shutil.copy(r'C:\Windows\System32\ping.exe', p)
     q = subprocess.Popen([p, '-n', '30', '127.0.0.1'], stdout=subprocess.DEVNULL); time.sleep(.5); return p, lambda: (q.kill(), q.wait())
@@ -29,7 +40,7 @@ def library(d):
     p = os.path.join(d, 'f.dll'); shutil.copy(r'C:\Windows\System32\version.dll', p); h = ctypes.WinDLL(p)
     def end(): ctypes.windll.kernel32.FreeLibrary(ctypes.c_void_p(h._handle))
     return p, end
-row('nothing', nothing); row('open', opened); row('mapped to read, closed', mapped(mmap.ACCESS_READ)); row('mapped to write, closed', mapped(mmap.ACCESS_WRITE)); row('running program', running); row('loaded library', library)
+row('nothing', nothing); row('open', opened); row('mapped to read, closed', mapped(mmap.ACCESS_READ)); row('mapped to write, closed', mapped(mmap.ACCESS_WRITE)); row('view only, read', raw(False)); row('view only, write', raw(True)); row('running program', running); row('loaded library', library)
 for who in ('itself', 'a child'):
     out = []
     for call in ('rmdir', 'rename', 'rename the folder above'):
