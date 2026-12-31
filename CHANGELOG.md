@@ -2,7 +2,7 @@
 
 Dates are the release dates. Every version runs on 64-bit Windows only.
 
-## 0.6.10 (not released yet)
+## 0.6.10 (31 December 2026)
 
 ### Changed
 

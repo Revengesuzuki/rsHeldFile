@@ -65,10 +65,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: Revengesuzuki/rsHeldFile@v0.6.8
+      - uses: Revengesuzuki/rsHeldFile@v0.6.10
         with:
           command: go test -v ./...
-          options: --runs 2   # v0.6.8 fails without options
 ```
 
 The action builds the tool from the version you name, which takes about a minute, and puts the report in the job summary. The step fails if the tool's exit code is not 0 (see below), and its output `exit-code` has the number. Add `continue-on-error: true` if you only want the report. `options` passes options such as `--hold 500` or `--junit results.xml`, and `working-directory` sets the folder.

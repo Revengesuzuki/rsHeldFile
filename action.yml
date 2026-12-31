@@ -32,7 +32,10 @@ runs:
         $source, $command = $env:RSHELDFILE_SOURCE, $env:RSHELDFILE_COMMAND
         $options = @($env:RSHELDFILE_OPTIONS -split '\s+' -ne '')   # none at all if there are no options
         $build = Join-Path $env:RUNNER_TEMP ('rsheldfile-build-' + [guid]::NewGuid())   # a second use may be another version
+        New-Item $build -ItemType Directory | Out-Null
+        Push-Location $build
         $log = @(cmake -S $source -B $build 2>&1) + @(cmake --build $build --config Release --target rsheldfile 2>&1)
+        Pop-Location
         $exe = Get-ChildItem $build -Recurse -Filter rsheldfile.exe -ErrorAction Ignore | Select-Object -First 1
         if (-not $exe) { $log; Write-Output '::error::rsHeldFile could not be built. Nothing was tested.'; exit 2 }
         Remove-Item Env:RSHELDFILE_*
