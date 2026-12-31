@@ -18,6 +18,8 @@ Dates are the release dates. Every version runs on 64-bit Windows only.
 - JUnit XML: a test whose class name or title has text such as ` name=x` in it got a wrong name in the report, and could not run again alone.
 - The tool ended with a crash if the tests made a file such as `.tmp-12` in a folder below one whose name has 21 letters. It took them for files of Vitest and read past the end of the name. The tests were stopped as well, and the tool's temp folder stayed.
 - pytest: a fixture with `autouse=True` on a line of its own was not seen as one that every test gets. If it deleted files, the delete could be taken for the program's.
+- Python projects with their code in a folder `lib`: the tool took such files for Python's own library, so failures of the project were listed as the test's own.
+- Go projects with a folder `src\runtime` or `src\testing`: after a panic the report could name a place further up, or call it the test's own.
 
 ## 0.6.11 (31 December 2026)
 
