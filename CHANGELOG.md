@@ -8,7 +8,8 @@ Dates are the release dates. Every version runs on 64-bit Windows only.
 
 - A folder that the tool could not read, say because its path was longer than 260 characters, hid all files behind it. The report then could lack places and findings, or JUnit XML files.
 - A held file whose name changed in nothing but the case, and then once more, was lost track of.
-- If the path of the temp folder was too long for Windows, the tool made its own folder at the root of the drive.
+- If a message around the error named another held file, the report could name that file and the wrong operation, as in "cannot save a: remove b: Access is denied". Now the file beside the error text counts. In Go this also decides between the two files of a rename.
+- Go: the file in which the test library rapid saves a failure is left alone.
 - An entry of `PATH` such as `C:.`, which means the current folder, was used to look up the test command.
 - The README did not say that tests cannot run again alone if the command is one piece of text, as in the action.
 

@@ -144,6 +144,7 @@ Tests that changed for another reason, or for one the output does not show, are 
 | 0.6.6 | 20 more projects under Wine, 9 of which only delete files: 6 Go, 5 Python, 4 with Jest, 4 with Vitest, 1 Rust | 228 in 11 projects | 41 in 4 projects |
 | 0.6.7 | 20 more projects under Wine, 10 of which only delete files: 7 Python, 5 Rust, 3 Go, 3 with Jest, 2 with Vitest | 173 in 12 projects | 2 in 2 projects |
 | 0.6.8 | 15 more projects under Wine, 2 of which only delete files: 8 Python with unittest, 7 with Jest | 448 in 11 projects | 23 in 4 projects |
+| 0.6.10 | 8 more projects under Wine, all of which rename files: 3 Rust, 2 Go, 2 with Vitest, 1 with pytest | 288 in 8 projects | 13 in 2 projects |
 
 Every failure in the table was compared with the source. The 148 false alarms had two causes: helpers in Go tests that delete files, and `unittest` cleaning up after a test. 0.6.0 reports none of them any more. In one of the 16 projects 0.5.0 misread the output of `unittest` and found nothing where 0.6.0 finds 44 failures.
 
@@ -164,6 +165,8 @@ In 39 of the 41 false alarms of 0.6.6 the project did fail, but the report named
 In the two false alarms of 0.6.7 the project did fail, but the report named the wrong file. From the same runs 0.6.8 reports 178 failures in 13 projects, and all of them fit the source. New runs of three of these projects, also under Wine, found 23 more hidden or lost failures.
 
 Of the 23 false alarms of 0.6.8, 13 are in one project whose tests remove their folders with a function of the program. In the other 10 the project did fail, but the report named the wrong file. 0.6.9 reports 437 failures in 12 of the same projects. In 6 of them both files of a rename were held, and the report names the wrong one of the two. 0.6.10 names the right one, from the same runs. One of the projects had to run again for 0.6.9.
+
+In the 13 false alarms of 0.6.10 the project did fail, but the report named the wrong file, and in 6 of them the wrong operation too. All 13 are in the two Go projects. From the same runs 0.6.11 names the right file in 12. The other one was a file of a test library, which 0.6.11 leaves alone. That project has not been run again.
 
 In the second and third row and in those of 0.6.2 to 0.6.4 a build close to 0.5.0, 0.6.3, 0.6.4 or 0.6.5 made the runs, and the version in the table computed the result from their saved output. The 20 projects of the first row have not been run again.
 
