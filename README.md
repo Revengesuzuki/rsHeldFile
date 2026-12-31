@@ -125,7 +125,7 @@ There is nothing to compare with here, and none is needed: Windows itself tells 
 | The report says | Meaning | Exit code |
 |---|---|---|
 | Not done later | The file still has its old name, was not deleted, or was not replaced. | 1 |
-| Not clear | The program deleted the file, renamed another one with a similar name, or got it done more than 5 seconds later, which may be the next save. | 0 |
+| Not clear | The program deleted the file, renamed another one with a similar name, or got it done more than 5 seconds later, which may be the next save. Or the folder of the file was moved or deleted, or Windows dropped notices, so nobody can tell. | 0 |
 | Done a moment later | The program tried again and it worked. | 0 |
 
 A file that was not deleted may be harmless litter, and a setting that was not saved is lost. The tool cannot tell them apart, so look at the list. The exit code is 2 if no new file was held.
@@ -169,9 +169,9 @@ These are listed as hints and do not count: files open in Java, PHP and other la
 Limits:
 
 - It needs Linux 5.19 or later on x86-64 or ARM64, and no rights. `sudo` does not work in the watched command, and neither does a program that watches others in the same way.
-- Code that is there for Linux only, such as a test for inotify, is reported too, and so are files that a library opens in another way on Windows, where it can share them. Look what the program does there. In 22 Go modules 12 of 53 findings were wrong for that reason, all in one module. 17 were refused under Wine as well, and 24 could not be compared. No project in Python, Node or Rust has been measured.
+- Code that is there for Linux only, such as a test for inotify, is reported too, and so are files that a library opens in another way on Windows, where it can share them. Look what the program does there. In 22 Go modules 12 of 53 findings were wrong for that reason, all in one module that has `FILE_SHARE_DELETE` in its code for Windows. If the project's own code has that word, deletes and renames of open files are not counted any more, only shown. 17 were refused under Wine as well, and 24 could not be compared. In 19 projects in Python, Node and Rust it reported one failure, which fits the source; in 7 of them many tests did not run.
 - The name of the test is only known if Go or pytest named the temp folder after it.
-- A signal that arrives within a few microseconds after a delete began can stop it with `EINTR`, which local drives do not do otherwise. With 5,000 signals a second that happened to about 10 of 3,000 deletes.
+- A signal that arrives within a few microseconds after a delete began can stop it with `EINTR`, which local drives do not do otherwise. With 5,000 signals a second that happened to about 1 in 100 deletes. A handler that restarts calls, as in Go, is not affected.
 - Do not kill the second `rsheldfile` process. As long as programs of the command run, their deletes and renames need it. What happens then was not tried.
 
 To build it: `cmake -S . -B build && cmake --build build`.
