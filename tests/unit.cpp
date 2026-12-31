@@ -115,6 +115,10 @@ FAILED test_a.py::test_p[c - d] - AssertionError: no
     // a long name leaves one underscore on each side, and "_ _ _" only separates frames
     r = readPytest("_ ERROR at teardown of TestPaths.test_a_very_long_name _\n_ _ _ _ _ _\ntests\\test_x.py:3: PermissionError\n==== short ====\nERROR tests/test_x.py::TestPaths::test_a_very_long_name - x\n");
     CHECK(r.tests.size() == 1 && contains(r.tests[0].detail, "test_x.py:3"));
+
+    // a parameter with "::" in it, such as an address: the heading has it as it is
+    r = readPytest("____ TestNet.test_save[::1] ____\ntests\\test_x.py:4: PermissionError\n==== short ====\nFAILED tests/test_x.py::TestNet::test_save[::1] - x\n");
+    CHECK(r.tests.size() == 1 && contains(r.tests[0].detail, "test_x.py:4"));
 }
 
 static void tap() {
@@ -419,6 +423,8 @@ static void evidence() {
     CHECK(logged(""));
     CHECK(!logged("\tdefer os.RemoveAll(p)\n"));
     std::filesystem::remove_all(dir / "logs");
+    // "go test -trimpath" prints the files of Go itself without a folder in front. The test made this call.
+    CHECK(findCrash("panic: remove C:\\Temp\\r1\\TestSave1\\001\\data.db: Access is denied. [recovered]\n\ngoroutine 7 [running]:\ntesting.tRunner.func1.2({0x1})\n\ttesting/testing.go:1631 +0x24a\npanic({0x1})\n\truntime/panic.go:770 +0x132\nstore.TestSave(0x1)\n\texample.com/store/gone_test.go:9 +0x125\n", held, src).origin == Origin::Test);
     std::string panic = "panic: cannot save: unlinkat C:\\Temp\\r1\\TestSave1\\001\\data.db: The process cannot access the file because it is being used by another process.\n\ngoroutine 7 [running]:\nstore.TestSave(0x1)\n\t" + (dir / "store_test.go").generic_string();
     CHECK(findCrash(panic + ":11 +0x125\n", held, src).origin == Origin::Project);
     // Jest: the program prints the error and ends the process
@@ -1074,6 +1080,19 @@ static void hidden() {
     };
     auto P = Status::Pass, F = Status::Fail;
     std::vector<Run> plain = {run("", {{"a", P, ""}, {"b", P, ""}, {"pkg TestSave/web", P, ""}}, {"one"})};
+    // pytest: the folder of a test whose parameter has "::" in it, also with the name that JUnit XML gives
+    for (const char* own : {"", "test_save[::1]", "test_save[a b]"}) {
+        const std::string name = *own ? std::string("tests.test_net.") + own : "tests/test_net.py::test_save[::1]", folder = contains(name, "a b") ? "test_save_a_b_0" : "test_save___1_0";
+        auto one = [&](const char* holder, Status s) { return run(holder, {{name, s, "assert 1 == 2\n", own}}, {folder}); };
+        Verdict v = compare({one("", P)}, {one("shared", F)}, src);
+        CHECK(v.findings.size() == 1 && !v.findings[0].moved.empty());
+        // The test renames a file itself, so the project is not to blame.
+        std::filesystem::create_directories(dir / "tests");
+        std::ofstream(dir / "tests" / "test_net.py") << "def test_save(tmp_path, a):\n    os.replace(tmp_path / 'db.json.tmp-5', tmp_path / 'db.json')\n";
+        Sources fresh(dir.string());
+        CHECK(compare({one("", P)}, {one("shared", F)}, fresh).findings.empty());
+        std::filesystem::remove_all(dir / "tests");
+    }
 
     // error 5 without a file name, and a rename onto a held file that did not happen
     Verdict v = compare(plain, {run("shared", {{"a", F, five}, {"b", P, ""}}, {"one"})}, src);
@@ -2098,6 +2117,21 @@ static void namesAround() {
     CHECK(python(top / "test-utils", "store.py") == Origin::Project && node(top / "test-utils", "src/store.js") == Origin::Project);
     // --dir names the folder with the tests
     CHECK(python(top / "test-utils" / "tests", "helper.py") == Origin::Test);
+    // Many projects have a folder "lib". Python's own library is in one too, and that one has os.py in it.
+    fs::create_directories(top / "app" / ".git");
+    fs::create_directories(top / "app" / "env" / "Lib");
+    std::ofstream(top / "app" / "env" / "Lib" / "os.py") << "x\n";
+    CHECK(python(top / "app", "lib/store.py") == Origin::Project && python(top / "app", "src/lib/store/disk.py") == Origin::Project);
+    CHECK(python(top / "app", "env/Lib/shutil.py") == Origin::Test);   // called by the test itself
+    CHECK(python(top / "app", "env/Lib/site-packages/store.py") == Origin::Project);
+    {
+        Sources src((top / "app").string());
+        const Evidence e = findEvidence("tests\\test_a.py:3: in test_save\n    save()\nsrc\\lib\\store.py:2: in save\n    os.replace(tmp, p)\nE   PermissionError: " + saved + "\nsrc\\lib\\store.py:2: PermissionError\n", held, src, "test_save");
+        CHECK(e.origin == Origin::Project && e.where == "src\\lib\\store.py:2");
+        // the same with Go, whose own code is in "src\runtime" and "src\testing"
+        const string place = (top / "app" / "src" / "runtime" / "store.go").generic_string() + ":7";
+        CHECK(findCrash("panic: rename C:\\Temp\\r1\\k\\data.tmp C:\\Temp\\r1\\k\\data.db: Access is denied.\n\ngoroutine 7 [running]:\npanic({0x6b, 0x56})\n\tC:/go/src/runtime/panic.go:859 +0x125\nstore.Save(...)\n\t" + place + " +0x25\nstore.TestSave(...)\n\tC:/w/x_test.go:9 +0x25\n", held, src).where == place);
+    }
     fs::remove_all(top);
 
     // Go's encoder, which gotestsum uses, writes tabs, quotes and returns as numbers.
@@ -2227,6 +2261,11 @@ static void usedByHand() {
     u.folders = {"C:\\app"};
     u.skipped = {2};
     CHECK(u.exitCode() == 2 && contains(useReport(setup, u), "NOT TESTED"));
+    u.left = true;
+    CHECK(contains(useReport(setup, u), "left files in its temp folder") && contains(useReport(setup, u), "C:\\T\\rsheldfile-1\n"));
+    u.running = true;
+    CHECK(!contains(useReport(setup, u), "left files in its temp folder"));
+    u.running = u.left = false;
     u.held = 3;
     CHECK(u.exitCode() == 0 && contains(useReport(setup, u), "No call was stopped for good") && contains(useReport(setup, u), "left out 2 files"));
     u.files.push_back({StoppedCall::Rename, StoppedFile::Later, 5, "C:\\app\\a.tmp", "renamed", 40});

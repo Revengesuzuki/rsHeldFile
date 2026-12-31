@@ -125,6 +125,11 @@ open;                     expect "no command" 2 'no test command given'
 # what the command leaves behind can still delete files after the end
 open -- sh -c '(sleep 2; echo x >late; rm late && echo gone >late.txt) >/dev/null 2>&1 & rm -f nothing'
 sleep 3; [ "$(cat late.txt 2>/dev/null)" = gone ] && echo "ok: left behind" || { echo "FAILED: left behind"; bad=1; }
+# and what it leaves behind does not make the caller of the tool wait for a pipe that it closed itself
+mkfifo pipe
+(cat pipe; touch closed) &
+"$tool" open -- sh -c 'setsid sleep 4 9>&- >/dev/null 2>&1 &' 9>pipe >/dev/null 2>&1
+sleep 1; [ -e closed ] && echo "ok: pipe of the caller" || { echo "FAILED: pipe of the caller"; bad=1; }
 # many threads at once: every call goes on
 open -- python3 -c "
 import threading, os
@@ -143,6 +148,19 @@ if command -v node >/dev/null; then
     open -- node -e "const fs=require('fs');let h=fs.openSync('n','w');fs.unlinkSync('n');h=fs.openSync('m','w');fs.writeFileSync('o','');fs.renameSync('o','m')"
     expect "Node shares deletes, but no file can be put over an open one" 1 'STILL IN USE \(1\)' '/n$'
 fi
+# The tool itself changes nothing: files, rights, times and links in the project, home and temp folder
+mkdir -p same/project/sub same/home same/temp
+echo one >same/project/a; echo two >same/project/sub/b; echo three >same/home/.config; echo four >same/temp/other
+chmod 400 same/project/a; ln -s ../home/.config same/project/link; ln same/project/sub/b same/project/hard
+state() { (cd same && find . -printf '%P|%y|%m|%u|%g|%n|%s|%T@|%l\n' | sort && find . -type f | sort | xargs sha256sum); }
+state >before.txt
+(
+    cd same/project; export HOME="$PWD/../home" TMPDIR="$PWD/../temp"
+    for line in 'open -- true' 'open --all -- ls -l' 'open -- false' 'open -- no-such-program' 'open' 'open --nonsense -- true' 'frobnicate' 'run -- true' '--help' '--version' "open -- sh -c exit"; do "$tool" $line; done
+    "$tool" open -- sh -c 'sleep 1 &'
+) >/dev/null 2>&1
+state >after.txt
+[ "$(wc -l <before.txt)" -ge 12 ] && diff before.txt after.txt && echo "ok: nothing changed" || { echo "FAILED: nothing changed"; bad=1; }
 cd /; rm -rf "$work"
 [ $bad = 0 ] && echo "linux tests passed" || echo "linux tests FAILED"
 exit $bad
