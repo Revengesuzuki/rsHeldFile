@@ -174,7 +174,8 @@ void followRenames(Record& r) {
                 r.holds[i].to = e.ms;
             }
         }
-        byPath[normalPath(e.path)] = std::move(stay);
+        std::vector<size_t>& old = byPath[normalPath(e.path)];   // the same as "onto" if only the case changed
+        old.insert(old.end(), stay.begin(), stay.end());
     }
 }
 

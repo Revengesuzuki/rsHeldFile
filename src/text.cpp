@@ -69,6 +69,23 @@ std::string pythonEscaped(std::string_view utf8) {
     return out;
 }
 
+void walk(const std::filesystem::path& root, const std::function<bool(const std::filesystem::path&)>& skip, const std::function<void(const std::filesystem::path&)>& file) {
+    namespace fs = std::filesystem;
+    std::vector<fs::path> folders = {root};
+    while (!folders.empty()) {
+        const fs::path folder = std::move(folders.back());
+        folders.pop_back();
+        std::error_code ec, unknown;
+        for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+            if (it->symlink_status(unknown).type() != fs::file_type::directory) {   // also not a junction
+                if (!it->is_directory(unknown)) file(it->path());
+            } else if (!skip(it->path())) {
+                folders.push_back(it->path());
+            }
+        }
+    }
+}
+
 bool runnerFile(std::wstring_view path) {
     using std::wstring_view;
     auto digits = [](wstring_view s) { return !s.empty() && s.find_first_not_of(L"0123456789") == wstring_view::npos; };

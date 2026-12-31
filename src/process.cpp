@@ -75,8 +75,8 @@ wstring programIn(const wstring& folder, const wstring& name) {
 
 wstring onPath(const wstring& name) {
     for (const wstring& folder : split(variable(L"PATH"))) {
-        const bool whole = folder.size() > 2 && (folder[1] == L':' || folder.starts_with(L"\\\\"));
-        if (!whole) continue;   // "." and the like mean the current folder
+        const bool whole = folder.size() > 2 && ((folder[1] == L':' && (folder[2] == L'\\' || folder[2] == L'/')) || folder.starts_with(L"\\\\"));
+        if (!whole) continue;   // ".", "C:." and the like mean the current folder
         if (wstring found = programIn(folder, name); !found.empty()) return found;
     }
     return {};

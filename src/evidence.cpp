@@ -581,26 +581,21 @@ string errorCode(string_view line) {
 
 void Sources::index() {
     indexed = true;
-    std::error_code ec;
-    fs::recursive_directory_iterator it(fs::path(std::u8string(root.begin(), root.end())), fs::directory_options::skip_permission_denied, ec), end;
-    for (; !ec && it != end; it.increment(ec)) {
-        auto u8 = it->path().filename().u8string();
-        string name = lower(string(u8.begin(), u8.end()));
-        if (it->is_directory(ec)) {
-            if (name == ".git" || name == "node_modules" || it->is_symlink(ec)) it.disable_recursion_pending();
-            continue;
-        }
+    auto text = [](const fs::path& p) {
+        const std::u8string s = p.u8string();
+        return string(s.begin(), s.end());
+    };
+    auto skip = [&](const fs::path& folder) { const string name = lower(text(folder.filename())); return name == ".git" || name == "node_modules"; };
+    walk(fs::path(std::u8string(root.begin(), root.end())), skip, [&](const fs::path& found) {
+        const string name = lower(text(found.filename())), path = text(found);
         if (name.ends_with(".go") || name.ends_with(".rs") || name.ends_with(".py")) {
-            auto full = it->path().u8string();
-            byName.emplace(name, string(full.begin(), full.end()));
+            byName.emplace(name, path);
         }
         for (string_view ext : {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"}) {
-            auto full = it->path().u8string();
-            string path(full.begin(), full.end());
             if (name.ends_with(ext) && (contains(name, "setup") || isTestFile(string_view(path).substr(std::min(path.size(), root.size() + 1))))) nodeTests.push_back(path), byName.emplace(name, path);
             else if (name.ends_with(ext)) nodeCode.emplace(name, path);
         }
-    }
+    });
 }
 
 std::vector<string> readLines(const string& path) {
