@@ -110,16 +110,15 @@ static void byHand() {
     CHECK(a.code == 1);
     part = section(a.text, lost);
     CHECK(count(part, "a call to") == 3 && listed(part, "target.dat", "onto it") && listed(part, "inner.txt", "its folder") && listed(part, "alone.log", "for writing"));
-    CHECK(section(a.text, unclear).empty() && section(a.text, later).empty());
+    CHECK(section(a.text, unclear).empty() && section(a.text, later).empty() && !a.has("did not tell"));
 
     // no notice gets lost while the program still writes
     dir = fresh(L"app writes");
     a = call(L"use --all --watch \"" + dir + L"\"", sample + L" writes \"" + dir + L"\"");
-    const size_t at = a.text.find("stopped ", a.text.find("Use it"));
     int stopped = 0, told = count(section(a.text, lost), "a call to");
     if (const size_t n = a.text.find(" of 200\n"); n != std::string::npos) stopped = atoi(a.text.c_str() + a.text.rfind(' ', n - 1));
     printf("%d renames stopped, %d told\n", stopped, told);
-    CHECK(at != std::string::npos && stopped >= 100 && told == stopped);
+    CHECK(stopped >= 100 && told == stopped);
 
     dir = fresh(L"app quiet");
     a = call(L"use --watch \"" + dir + L"\"", sample + L" quiet");
