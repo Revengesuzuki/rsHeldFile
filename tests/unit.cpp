@@ -2226,6 +2226,30 @@ static void namesWithBlanks() {
     fs::remove_all(top);
 }
 
+// Fault of the thirteenth review: "a.json" can be made at once and deleted, or get its name from "a.json.tmp" and stay.
+static void staysRenamed() {
+    using E = FileEvent;
+    Sources none("nowhere");
+    auto left = [&](bool saves) {
+        std::vector<Run> runs;
+        for (const char* holder : {"", "strict"}) {
+            const bool held = *holder;
+            const string root = held ? "C:\\t\\3" : "C:\\t\\1", saved = root + (held ? "\\5e8a71c04b.json" : "\\91bd07f3a2.json"), scratch = root + (held ? "\\c27f60de19.json" : "\\08a4be5d73.json");
+            Run r;
+            r.holder = holder;
+            r.results.tests = {{"m/kv TestList", held ? Status::Fail : Status::Pass, held ? "kv_test.go:9: 1 file: " + (saves ? saved : scratch) + "\n" : ""}};
+            r.roots = {root};
+            r.record.events = {{E::Added, 1, scratch, {}}};
+            if (!held) r.record.events.push_back({E::Removed, 2, scratch, {}});
+            if (saves) r.record.events.insert(r.record.events.end(), {{E::Added, 5, saved + ".tmp", {}}, {E::Renamed, 300, saved + ".tmp", saved}});
+            if (held) r.record.holds = {{saves ? saved : scratch, 300, 500}}, r.heldPaths = {r.record.holds[0].path}, r.held = 1;
+            runs.push_back(r);
+        }
+        return !compare({runs[0]}, {runs[1]}, none).findings.empty();
+    };
+    CHECK(left(false) && !left(true));
+}
+
 static void stopped() {
     using E = FileEvent;
     using C = StoppedCall;
@@ -2331,6 +2355,7 @@ static void usedByHand() {
 int main() {
     namesAround();
     namesWithBlanks();
+    staysRenamed();
     stopped();
     usedByHand();
     commands();
