@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <vector>
 
 #include "check.hpp"
 
@@ -73,6 +74,13 @@ static void write(const fs::path& p, const char* text) {
     std::ofstream(p, std::ios::binary) << text;
 }
 
+// Nested folders, too long for a path without "\\\\?\\" in front
+static void nest(const fs::path& in) {
+    fs::create_directories(in);
+    std::wstring inner = L"\\\\?\\" + in.wstring();
+    for (int i = 0; i < 12; i++) CreateDirectoryW((inner += L"\\" + std::wstring(40, L'd')).c_str(), nullptr);
+}
+
 static bool have(const wchar_t* program, const wchar_t* probe) {
     std::wstring line = std::wstring(program) + L" " + probe + L" >nul 2>&1";
     bool ok = _wsystem(line.c_str()) == 0;
@@ -101,6 +109,7 @@ static void languages() {
               "func TestSave(t *testing.T) {\n\tif err := Save(filepath.Join(t.TempDir(), \"data.db\")); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n\n"
               "func TestClean(t *testing.T) {\n\tp := filepath.Join(t.TempDir(), \"old.db\")\n\tos.WriteFile(p, nil, 0o644)\n\ttime.Sleep(20 * time.Millisecond)\n\tif err := os.Remove(p); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n\n"
               "func TestNothing(t *testing.T) {}\n");
+        nest(p / "a");   // the tests' source stands behind it
         checkLanguage(p, L"go test -v ./...", "example.com/store TestSave\n", "example.com/store TestClean\n", "TestNothing", "store_test.go:12");
         checkLanguage(p, L"go test -json ./...", "example.com/store TestSave\n", "example.com/store TestClean\n", "TestNothing", "store_test.go:12");
         // the program hides that it could not delete its lock file, which has an ordinary name
@@ -325,6 +334,19 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(a.code == 1);
     CHECK(count(section(a.text, "FAILS ONLY WHILE A FILE IS HELD"), "  S.save") == 1);
 
+    // The report is in a folder, behind one that is too deep to be read.
+    nest(project / "reports" / "a");
+    a = call(L"run --holder strict --junit reports " + in, sample + L" junit reports\\out.xml");
+    CHECK(a.code == 1 && a.has("  S.save"));
+
+    // A temp folder with a name that Windows does not take
+    wchar_t old[MAX_PATH];
+    GetEnvironmentVariableW(L"TMP", old, MAX_PATH);
+    SetEnvironmentVariableW(L"TMP", (project.wstring() + L"\\" + std::wstring(300, L't')).c_str());
+    a = call(L"run --runs 1 " + in, sample + L" quiet");
+    SetEnvironmentVariableW(L"TMP", old);
+    CHECK(a.code == 2 && (a.has("cannot create") || a.has("no temp folder")));
+
     // a report from an earlier run must not be read again
     a = call(L"run --holder strict --junit out.xml " + in, sample);
     CHECK(a.code == 2);
@@ -412,6 +434,13 @@ int wmain(int argc, wchar_t** argv) {
         a = call(L"run --runs 1 --dir \"" + fake.wstring() + L"\"", line);
         CHECK(a.has("Results read as: command"));
     }
+    // An entry of PATH that means the current folder of a drive does not count either.
+    std::vector<wchar_t> path(32768);
+    GetEnvironmentVariableW(L"PATH", path.data(), (DWORD)path.size());
+    SetEnvironmentVariableW(L"PATH", (fake.wstring().substr(0, 2) + L".;" + path.data()).c_str());
+    a = call(L"run --runs 1", L"hostname");
+    SetEnvironmentVariableW(L"PATH", path.data());
+    CHECK(a.has("Results read as: command"));
     fs::copy_file(fake / L"hostname.exe", fake / L"my tool.exe");
     a = call(L"run --runs 1", L"\"my tool\" quiet");
     CHECK(a.code == 2 && a.has("not in PATH"));

@@ -982,6 +982,10 @@ static void blocked() {
     }
     followRenames(rotated);
     CHECK(rotated.holds.size() < 60);
+    // a held file whose name changes in nothing but the case, and then to another one
+    Record letters{{renamed(2, "C:\\t\\3\\Data.tmp", "C:\\t\\3\\data.tmp"), renamed(3, "C:\\t\\3\\data.tmp", "C:\\t\\3\\data.db")}, {{"C:\\t\\3\\Data.tmp", 1, 201}}, true};
+    followRenames(letters);
+    CHECK(letters.holds.size() == 3 && letters.holds.back().path == "C:\\t\\3\\data.db" && letters.holds.back().to == 201);
     r.holds.resize(1);
     r.holds[0].to = 1;   // let go before the rename
     followRenames(r);
