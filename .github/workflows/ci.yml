@@ -51,9 +51,16 @@ jobs:
         with:
           command: build\Release\sample.exe
           options: --runs 1
+      # the same as in the README, without options
+      - if: github.event_name == 'workflow_dispatch'
+        id: plain
+        continue-on-error: true
+        uses: ./
+        with:
+          command: build\Release\sample.exe
       - if: github.event_name == 'workflow_dispatch'
         run: |
-          if ('${{ steps.action.outputs.exit-code }}' -ne '1') { throw 'the action did not report the failures in the sample' }
+          if ('${{ steps.action.outputs.exit-code }}' -ne '1' -or '${{ steps.plain.outputs.exit-code }}' -ne '1') { throw 'the action did not report the failures in the sample' }
           mkdir dist | Out-Null
           Copy-Item build\Release\rsheldfile.exe, LICENSE, NOTICE, README.md dist
       - if: github.event_name == 'workflow_dispatch'
