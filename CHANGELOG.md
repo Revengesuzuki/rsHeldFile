@@ -2,7 +2,36 @@
 
 Dates are the release dates. Every version runs on 64-bit Windows only.
 
-## 0.6.9 (31 December 2026)
+## 0.6.10 (not released yet)
+
+### Changed
+
+- A test command that is given by its name alone, such as `go`, is looked up in `PATH` only. Before, Windows looked in the current folder first, so a `go.exe` in the project would have run instead. To run a program of the project, write `.\gradlew`.
+- If the tests print, or report as JUnit XML, more than 256 MB, the tool says so and stops. Before, it could run out of memory.
+- Only the first and last 128 KB of what a single test printed are compared. Before, a test that printed megabytes could keep the tool busy for hours.
+- A new link is held itself, not the file it leads to.
+- A test command with more than one line is refused if it needs `cmd`. Before, `cmd` ran the first line only, and the report did not say so.
+
+### Fixed
+
+- If both files of a failed rename were held, the report could name the wrong one of the two.
+- Removing the temp folder took the read-only attribute from a file of yours if a test had left a hard link to it.
+- Thousands of nested folders, or paths longer than 260 characters, in the temp folder could crash the tool at the end or stay behind.
+- A folder of JUnit XML files that changed while the tool read it could end the tool and leave its temp folder.
+- Control characters in test names and output no longer reach the console.
+- `GOFLAGS` longer than 4095 characters were lost.
+- The action without `options` ended with "unknown option" and tested nothing.
+- The action: `exit-code` is 2 if the tool could not be built or does not run on this runner. Before, it was empty.
+- `--dir` and a program with a relative path, such as `.\build\tests.exe`: if the folder that the tool was started in had such a program too, that one ran.
+- A blank in front of the command, quotes around the program or an `&` right behind it led around the lookup in `PATH`.
+- A program that a test left running outside of the job, and that never stopped printing, kept the tool waiting.
+- The notices about files in the temp folder and in the project were not in the order of time, and with `--watch` for a folder around the project each of them came twice. Both could lead to a wrong or a missing entry in the report.
+- In rare cases the tool could wait forever at the end of a run.
+- One line in another encoding damaged the letters outside of ASCII in all other lines of the output.
+- Thousands of nested folders, blocked renames, failed pytest tests or Cargo programs could crash the tool or keep it busy for minutes to hours.
+- The action: if one job used two versions of it, the second use could run the program that the first had built.
+
+## 0.6.9 (never released by itself)
 
 ### Added
 

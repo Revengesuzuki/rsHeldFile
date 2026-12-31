@@ -892,6 +892,8 @@ All fifteen projects were found, and they have 3748 steady tests. Python's `Copy
 
 The last column comes from the same runs, except for one project with `unittest`. It ran again, because one of its tests runs alone. All findings in that column fit the source.
 
+Correction, made later the same day: the table counts too few false alarms. In a failed rename both files can be held. Error 32 is then about the file that should move, and error 5 about the one in its place, but the report named whichever was held first. That was the wrong one in 5 more findings of 0.6.8 (4 in one project, 1 in another) and in 6 findings after the changes, in 3 projects. So 0.6.8 has 23 false alarms in 4 projects. 0.6.10 names the right file in all of them, from the same runs.
+
 What it showed. Each point has a test that failed before the change:
 
 1. False alarm, 4 results with `unittest`: the program could not save its token file and hid that. The test's cleanup then failed on a cookie file from `setUp`. In another test the program renames a cookie file, so the report named that one. Now a file that the program always renames goes first, if it is in the test's own folder. If more tests could have such a missing rename than there are, none of them counts.
@@ -905,9 +907,48 @@ Still missed: 2 tests with Jest, where the program removes its temp folder with 
 
 The tests of 0.6.9 passed on Windows Server 2025 on the same day. The fifteen projects ran under Wine only.
 
+## Twelve projects with Go, Rust, Vitest and pytest, written down before the measurement, 31 December 2026
+
+0.6.9 as on `main`, under Wine, with the temp folder and the projects on `tmpfs`. If a rule changes on the way, both builds are run over the saved output of the same runs.
+
+| Pool | Kept if, outside its tests, it | Projects | Run with |
+|---|---|---|---|
+| GitHub projects in the awesome-go list | calls `os.Rename`, or `os.Remove` and never `os.Rename` | 3 | `go test -v` |
+| Crates found on crates.io by keyword | calls `fs::rename` or `persist`, or hides the error of `fs::remove_file` | 3 | `cargo test`, the test programs built on Linux |
+| npm packages with Vitest, from their GitHub repository | renames a file, or hides the error of `unlink` or `rm` | 3 | JUnit XML from Vitest |
+| PyPI packages beyond the 15000 most downloaded, tests that import pytest | renames a file, or deletes one and hides or logs the error | 3 | `pytest -rA` |
+
+- The seed is 20270108. Every name in the notes of the earlier tests is left out.
+- The other rules stay as they were: at least 20 held files in one run and two steady tests. Projects that do not reach this are skipped and not counted. If a list runs out, the results say so.
+- The three counts stay: false alarm, missed, reader error. A line that names the wrong file, operation or place is a false alarm. Every finding is compared with the source.
+
+### First results, 31 December 2026
+
+Not finished. Two projects with pytest have been measured, with 3 findings. One finding named the wrong file of the two in a rename, which led to the correction above. A run of another project got stuck in Wine. Go, Rust and Vitest have not been run.
+
+## First review from start to end, 31 December 2026
+
+Source, action, workflow and README were read, and the parsers and the comparison got broken, empty, very large and hostile input on Linux, with the address and undefined behaviour sanitizers. What it found is listed in CHANGELOG.md under 0.6.10. Most important:
+
+- A `go.exe` in the project folder would have run instead of the real one.
+- Removing the temp folder could take the read-only attribute from a file of the user, through a hard link that a test made.
+- Very large output, or thousands of nested folders, could end the tool or keep it busy for hours.
+
+This review is not clean, so the two clean reviews in a row are still to come. Not tried: a hostile project on a real Windows machine, a drive other than NTFS on Windows, and a network drive.
+
+## Second review from start to end, 31 December 2026
+
+Everything in `src`, the action and the workflow was read again. The parsers got every pair of 36 typical lines, 6000 times each, and mutated output with the sanitizers. The script of the action ran in PowerShell 7.4 on Linux with a stand-in for CMake. Each fix got a test that failed before, except for the two in the action's script, which `ci.yml` checks when started by hand, and the wait at the end of a run: there a small program with the same lock showed the problem.
+
+The worst one: the action failed without `options`, the way the README shows it. The workflow had only tried it with options. Releases up to 0.6.8 have this problem. With `options: --runs 2`, which is the default, they work.
+
+On Windows Server 2025 the tests also run a program that leaves the job and never stops printing, a project with a folder that leads back to itself, 3000 nested folders in the temp folder, and programs in the project folder with the name of a real one. Not tried: a drive other than NTFS on Windows, a network drive, a runner without CMake on Windows, and running out of memory.
+
+This review is not clean either, so the count of clean reviews starts again at zero.
+
 ## Next
 
-0. 0.6.9 is merged but not released. The action example in README.md points to v0.6.8 until then. After the release, make it v0.6.9.
-1. No new features. Look for tests that 0.6.9 misses or blames wrongly in projects that none of the tests used. Go, Rust, Vitest and pytest were not in the last measurement.
+0. 0.6.9 will not be released. Its changes come out with the next release. The action example in README.md points to v0.6.8 until then, with a line of `options` that later versions do not need. Take that line out with the next release.
+1. No new features. Finish the measurement with Go, Rust, Vitest and pytest.
 2. Review everything from start to end: source, action, workflows and the commands in the README, with broken, empty, very large and hostile input. The tool must not crash, and must not delete or change files of the user.
 3. The final version is due on 7 January 2027 (moved forward from 23 January on 31 December). It needs two reviews in a row without a finding, green tests on `main`, a package tried on a clean machine, and the action tried in another public repository.

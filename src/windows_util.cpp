@@ -56,22 +56,71 @@ std::string windowsVersion() {
     return "Windows " + std::to_string(v.dwMajorVersion) + "." + std::to_string(v.dwMinorVersion) + "." + std::to_string(v.dwBuildNumber);
 }
 
+// Paths longer than 260 characters need this in front.
+static std::wstring longPath(const std::wstring& p) {
+    if (p.starts_with(L"\\\\?\\")) return p;
+    return p.starts_with(L"\\\\") ? L"\\\\?\\UNC" + p.substr(1) : L"\\\\?\\" + p;
+}
+
+// A file may be a hard link to one of the user's, say in the cache of a package manager. Both have
+// the same attributes, so the read-only one comes back after this name is gone.
+static void removeFile(const std::wstring& path, DWORD attributes) {
+    if (!(attributes & FILE_ATTRIBUTE_READONLY)) {
+        DeleteFileW(path.c_str());
+        return;
+    }
+    HANDLE h = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    BY_HANDLE_FILE_INFORMATION info{};
+    const bool shared = !GetFileInformationByHandle(h, &info) || info.nNumberOfLinks > 1;
+    FILE_BASIC_INFO basic{};   // zero leaves the times alone
+    basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+    SetFileInformationByHandle(h, FileBasicInfo, &basic, sizeof basic);
+    const bool gone = DeleteFileW(path.c_str());
+    basic.FileAttributes = attributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_ARCHIVE);
+    if (shared || !gone) SetFileInformationByHandle(h, FileBasicInfo, &basic, sizeof basic);
+    CloseHandle(h);
+}
+
 bool removeTree(const std::wstring& dir) {
-    WIN32_FIND_DATAW f;
-    HANDLE h = FindFirstFileExW((dir + L"\\*").c_str(), FindExInfoBasic, &f, FindExSearchNameMatch, nullptr, 0);
-    if (h != INVALID_HANDLE_VALUE) {
+    // Without recursion: a test can nest thousands of folders.
+    struct Folder {
+        size_t parent;
+        std::wstring name;
+    };
+    std::vector<Folder> folders = {{0, longPath(dir)}};
+    auto pathOf = [&](size_t i) {
+        std::vector<size_t> chain = {i};
+        while (i) chain.push_back(i = folders[i].parent);
+        std::wstring path;
+        for (size_t n = chain.size(); n-- > 0;) path += (path.empty() ? L"" : L"\\") + folders[chain[n]].name;
+        return path;
+    };
+    for (size_t next = 0; next < folders.size(); next++) {
+        const std::wstring here = pathOf(next);
+        WIN32_FIND_DATAW f;
+        HANDLE h = FindFirstFileExW((here + L"\\*").c_str(), FindExInfoBasic, &f, FindExSearchNameMatch, nullptr, 0);
+        if (h == INVALID_HANDLE_VALUE) continue;
         do {
-            std::wstring name = f.cFileName;
+            const std::wstring name = f.cFileName, path = here + L"\\" + name;
             if (name == L"." || name == L"..") continue;
-            std::wstring path = dir + L"\\" + name;
-            bool folder = f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY, link = f.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT;
-            if (folder && !link) { removeTree(path); continue; }
-            if (!link && (f.dwFileAttributes & FILE_ATTRIBUTE_READONLY)) SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL);
-            folder ? RemoveDirectoryW(path.c_str()) : DeleteFileW(path.c_str());
+            const bool folder = f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY, link = f.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT;
+            if (folder && !link) folders.push_back({next, name});
+            else if (folder) RemoveDirectoryW(path.c_str());
+            else removeFile(path, f.dwFileAttributes);
         } while (FindNextFileW(h, &f));
         FindClose(h);
     }
-    return RemoveDirectoryW(dir.c_str());
+    bool all = true;
+    for (size_t i = folders.size(); i-- > 0;) {
+        const std::wstring path = pathOf(i);
+        all = RemoveDirectoryW(path.c_str());
+        if (!all && GetLastError() == ERROR_ACCESS_DENIED) {   // a read-only folder
+            SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL);
+            all = RemoveDirectoryW(path.c_str());
+        }
+    }
+    return all;
 }
 
 bool makeNewFolder(std::wstring& path) {

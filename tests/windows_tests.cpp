@@ -21,8 +21,24 @@ struct Answer {
 
 static Answer call(const std::wstring& options, const std::wstring& test) {
     fs::path out = work / L"out.txt";
-    std::wstring line = L"\"\"" + tool + L"\" " + options + (test.empty() ? L"" : L" -- " + test) + L" > \"" + out.wstring() + L"\" 2>&1\"";
-    int code = _wsystem(line.c_str());
+    // Without cmd, which would cut the command off at the end of its first line.
+    std::wstring line = L"\"" + tool + L"\" " + options + (test.empty() ? L"" : L" -- " + test);
+    SECURITY_ATTRIBUTES inherit{sizeof inherit, nullptr, TRUE};
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = si.hStdError = CreateFileW(out.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &inherit, CREATE_ALWAYS, 0, nullptr);
+    PROCESS_INFORMATION pi{};
+    DWORD exit = 99;
+    if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        GetExitCodeProcess(pi.hProcess, &exit);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    CloseHandle(si.hStdOutput);
+    const int code = (int)exit;
     std::ifstream in(out, std::ios::binary);
     std::stringstream s;
     s << in.rdbuf();
@@ -365,6 +381,96 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(count(a.text, "  plain 1             1       0") == 1);   // the link was really there
     CHECK(fs::exists(outside / L"keep.txt"));
     CHECK(fs::exists(work / L"logs" / L"1-plain-output.txt"));
+
+    // A program in the project with the name of a real one must not run in its place.
+    fs::path fake = work / L"fake";
+    fs::create_directories(fake);
+    fs::copy_file(sample.substr(1, sample.size() - 2), fake / L"hostname.exe");   // without the quotes
+    write(fake / "onlyhere.cmd", "@echo ran it\r\n");
+    fs::path before = fs::current_path();
+    fs::current_path(fake);
+    for (const wchar_t* line : {L"hostname", L"\"hostname && cd .\""}) {
+        a = call(L"run --runs 1 --dir \"" + fake.wstring() + L"\"", line);
+        CHECK(a.has("Results read as: command"));   // the sample prints TAP
+    }
+    a = call(L"run --runs 1", L"onlyhere");
+    CHECK(a.code == 2 && a.has("not in PATH"));
+    a = call(L"run --runs 1 --keep \"" + (work / L"logs-here").wstring() + L"\"", L".\\onlyhere.cmd");
+    std::stringstream ran;
+    ran << std::ifstream(work / L"logs-here" / L"1-plain-output.txt").rdbuf();
+    CHECK(ran.str().find("ran it") != std::string::npos);
+    // The tests leave a hard link to a read-only file of the user. That file stays as it is.
+    write(outside / "mine.txt", "mine");
+    write(fake / "link.cmd", ("@mklink /H \"%TEMP%\\linked.txt\" \"" + (outside / "mine.txt").string() + "\"\r\n").c_str());
+    SetFileAttributesW((outside / L"mine.txt").c_str(), FILE_ATTRIBUTE_READONLY);
+    a = call(L"run --runs 1", L".\\link.cmd");
+    CHECK(count(a.text, "  plain 1             1       0") == 1 && !a.has("Could not remove"));
+    CHECK(GetFileAttributesW((outside / L"mine.txt").c_str()) & FILE_ATTRIBUTE_READONLY);
+    SetFileAttributesW((outside / L"mine.txt").c_str(), FILE_ATTRIBUTE_NORMAL);
+    // Blanks and quotes around the name, or an "&" right behind it, do not change that.
+    for (const wchar_t* line : {L"\" hostname\"", L"\"hostname\n\"", L"\"\\\"hostname\\\" && cd .\"", L"\"hostname&&cd .\""}) {
+        a = call(L"run --runs 1 --dir \"" + fake.wstring() + L"\"", line);
+        CHECK(a.has("Results read as: command"));
+    }
+    fs::copy_file(fake / L"hostname.exe", fake / L"my tool.exe");
+    a = call(L"run --runs 1", L"\"my tool\" quiet");
+    CHECK(a.code == 2 && a.has("not in PATH"));
+    // cmd would run the first line only
+    a = call(L"run --runs 1", L"\"cd .\ncd ..\"");
+    CHECK(a.code == 2 && a.has("more than one line"));
+    // A path is one below the project folder, also if the tool is started elsewhere.
+    fs::create_directories(fake / L"sub");
+    wchar_t system[MAX_PATH];
+    GetSystemDirectoryW(system, MAX_PATH);
+    fs::copy_file(fs::path(system) / L"hostname.exe", fake / L"sub" / L"hostname.exe");
+    a = call(L"run --runs 1 --dir sub", L".\\hostname.exe");
+    CHECK(a.has("Results read as: command"));
+    // One line in another encoding leaves the names in the other lines alone.
+    write(fake / "mixed.txt", "old \xfc\r\nnew \xc3\xbc\r\n");
+    a = call(L"run --runs 1 --keep \"" + (work / L"logs-mixed").wstring() + L"\"", L"\"type mixed.txt\"");
+    std::stringstream mixed;
+    mixed << std::ifstream(work / L"logs-mixed" / L"1-plain-output.txt", std::ios::binary).rdbuf();
+    CHECK(mixed.str().find("new \xc3\xbc") != std::string::npos);
+    fs::current_path(before);
+
+    // A program that got out of the job and goes on printing must not keep the tool waiting.
+    ULONGLONG begin = GetTickCount64();
+    a = call(L"run --runs 1 --holder shared --keep \"" + (work / L"logs-chatter").wstring() + L"\" " + in, sample + L" chatter");
+    printf("came back after %llu ms\n", GetTickCount64() - begin);
+    CHECK(GetTickCount64() - begin < 40000);
+    a = call(L"run --runs 1 --holder shared " + in, sample + L" deep");
+    CHECK(a.code == 2 && a.has("no file was held") && !a.has("Could not remove"));
+    // Every file is noticed once, also if one watched folder is in another, and in the order of time.
+    for (const std::wstring& more : {std::wstring(), L"--watch \"" + work.wstring() + L"\" "}) {
+        fs::path logs = work / (more.empty() ? L"logs-places" : L"logs-places-twice");
+        call(L"run --runs 1 --holder shared --keep \"" + logs.wstring() + L"\" " + more + in, sample + L" places");
+        std::ifstream events(logs / L"1-plain-events.txt", std::ios::binary);
+        long long before = 0, ms = 0;
+        int made = 0;
+        bool sorted = true;
+        for (std::string line; std::getline(events, line); before = ms) {
+            ms = atoll(line.c_str());
+            sorted = sorted && ms >= before;
+            made += count(line, "added") == 1 && count(line, "place") == 1;
+        }
+        printf("%d files added\n", made);
+        CHECK(sorted && made == 6);
+    }
+    // a folder of the project that leads back to the project
+    fs::path loop = work / L"loop";
+    fs::create_directories(loop);
+    write(loop / "a_test.go", "package a\n");
+    _wsystem((L"mklink /J \"" + (loop / L"again").wstring() + L"\" \"" + loop.wstring() + L"\" >nul").c_str());
+    a = call(L"run --runs 1 --dir \"" + loop.wstring() + L"\"", sample);
+    CHECK(a.code == 1);
+
+    // thousands of nested folders, far beyond the usual length of a path
+    std::wstring deep = L"\\\\?\\" + (work / L"deep").wstring();
+    CreateDirectoryW(deep.c_str(), nullptr);
+    std::wstring inner = deep;
+    for (int i = 0; i < 4000 && CreateDirectoryW((inner + L"\\d").c_str(), nullptr); i++) inner += L"\\d";
+    printf("nested path of %zu characters\n", inner.size());
+    CHECK(removeTree((work / L"deep").wstring()) && !fs::exists(work / L"deep"));
 
     // files in folders that are a moment old are seen in the plain runs too
     auto notices = [&](const std::wstring& mode, int expected) {

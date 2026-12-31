@@ -145,6 +145,16 @@ string runTable(const std::vector<Run>& runs) {
     return out;
 }
 
+// Names and output come from the tests. Control characters could move the cursor or hide lines.
+static string printable(string s) {
+    for (size_t i = 0; i < s.size(); i++) {
+        const unsigned char c = s[i];
+        if ((c < 32 && c != '\n' && c != '\t') || c == 127) s[i] = '?';
+        else if (c == 0xC2 && i + 1 < s.size() && (unsigned char)s[i + 1] < 0xA0) s[i] = s[i + 1] = '?';
+    }
+    return s;
+}
+
 string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {
     string out = "\nrsheldfile " + s.version + ", " + s.windows + "\n";
     out += "project on " + s.projectDrive + ", temp folder on " + s.tempDrive + ", files held for " + std::to_string(s.holdMs) + " ms\n\n";
@@ -240,5 +250,5 @@ string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {
     if (v.notAlone) out += plural(v.notAlone, "more test") + " could have run alone too, but that would take too long. Run a part of the tests to see more.\n";
     if (v.renamed) out += plural(v.renamed, "test") + (v.renamed == 1 ? " was left out, because its name changes" : " were left out, because their names change") + " from run to run.\n";
     if (v.unchecked) out += "The last plain run gave no result for " + plural(v.unchecked, "changed test") + ", so what an earlier run left behind may be the cause there.\n";
-    return out;
+    return printable(out);
 }

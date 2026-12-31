@@ -108,10 +108,18 @@ bool namesInFolder(const string& text, const string& name, string_view path) {
 // no error text of its own only the full path counts: a file named LOG would match any sentence.
 string heldPathIn(string_view line, const std::vector<string>& held, bool fullOnly) {
     string text = normalPath(line);
+    // Both names of a rename may be held files. Error 32 is about the first, error 5 about the second.
+    const size_t arrow = text.find(" -> ");
+    const string code = arrow == string::npos ? "" : errorCode(line);
+    const string* any = nullptr;
     for (const string& path : held) {
         string p = normalPath(path);
-        if (namesPath(text, p)) return path;
+        if (!namesPath(text, p)) continue;
+        const bool first = arrow != string::npos && namesPath(string_view(text).substr(0, arrow), p);
+        if ((code != "32" && code != "5") || first == (code == "32")) return path;
+        if (!any) any = &path;
     }
+    if (any) return *any;
     if (fullOnly) return {};
     auto named = [&](const string& p) {
         size_t cut = p.rfind('\\');

@@ -2,6 +2,7 @@
 #pragma once
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 enum class Status { Pass, Fail, Skip, Started };   // Started: began but never reported
@@ -19,6 +20,10 @@ struct Results {
     bool cached = false;  // go test answered from its cache and ran nothing
 
     const TestResult* find(std::string_view name) const;
+
+private:
+    mutable std::unordered_map<std::string, size_t> places;   // made by the first call of find
+    mutable size_t known = 0;                                 // tests in it
 };
 
 Results readGo(std::string_view output);

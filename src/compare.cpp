@@ -973,11 +973,13 @@ bool explainAlone(Change& c, const Run& usual, const Run& plain, const Run& held
 }
 
 void confirm(Verdict& v, const Run& after) {
+    const auto results = byName(after.results);
+    auto find = [&](const string& name) { auto it = results.find(name); return it == results.end() ? nullptr : it->second; };
     // A name that this run does not have either was made up at random. A run that stopped early proves nothing.
     std::set<string> renamed;   // the same test may be listed for both holders
     if (after.results.tests.size() >= (size_t)v.stable)
         std::erase_if(v.unfinished, [&](const Change& c) {
-            if (after.results.find(c.test)) return false;
+            if (find(c.test)) return false;
             renamed.insert(c.test);
             return true;
         });
@@ -985,7 +987,7 @@ void confirm(Verdict& v, const Run& after) {
     std::set<string> missing;
     for (auto* list : {&v.findings, &v.unclear}) {
         auto bad = std::stable_partition(list->begin(), list->end(), [&](const Change& c) {
-            const TestResult* t = after.results.find(c.test);
+            const TestResult* t = find(c.test);
             if (t && t->status != Status::Started) return t->status == Status::Pass;
             if (!c.test.starts_with("(the test process")) missing.insert(c.test);   // that run stopped early
             return true;

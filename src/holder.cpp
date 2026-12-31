@@ -21,6 +21,9 @@ bool matches(const wchar_t* p, const wchar_t* s) {
     return !*s;
 }
 
+// A link is held itself. The file it leads to may be anywhere and is none of our business.
+const DWORD noFollow = FILE_FLAG_OPEN_REPARSE_POINT;
+
 // How long ago the file was made
 double sinceCreation(HANDLE h) {
     BY_HANDLE_FILE_INFORMATION info;
@@ -80,10 +83,15 @@ bool Holder::watchFolder(const std::wstring& root, bool folderNames, std::string
 }
 
 void Holder::stop() {
-    stopping = true;
+    {
+        std::lock_guard g(m);   // or work() could look at "stopping" before this and go to sleep after it
+        stopping = true;
+    }
     wake.notify_all();
     for (std::thread& t : threads) t.join();
     threads.clear();
+    // Each folder has a thread and a list of its own. What happened first has to stand first.
+    std::stable_sort(events.begin(), events.end(), [](const FileEvent& a, const FileEvent& b) { return a.ms < b.ms; });
     for (Open& o : open) CloseHandle(o.handle);
     open.clear();
     missed += (int)waiting.size();
@@ -184,7 +192,7 @@ void Holder::found(const std::wstring& path, bool renamed) {
         if (tooMany(path)) { letThrough++; return; }
         active[path] = true;
     }
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, 0, nullptr);
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, noFollow, nullptr);
     if (h != INVALID_HANDLE_VALUE) { keep(h, path, renamed); return; }
     DWORD e = GetLastError();
     std::lock_guard g(m);
@@ -225,7 +233,7 @@ void Holder::work() {
             Waiting w = waiting.front();
             waiting.pop_front();
             lock.unlock();
-            HANDLE h = CreateFileW(w.path.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, 0, nullptr);
+            HANDLE h = CreateFileW(w.path.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, noFollow, nullptr);
             DWORD e = GetLastError();
             if (h != INVALID_HANDLE_VALUE) keep(h, w.path, w.renamed);
             lock.lock();

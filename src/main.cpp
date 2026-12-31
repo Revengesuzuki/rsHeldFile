@@ -122,12 +122,12 @@ ULONGLONG writeTime(const fs::path& p) {
 }
 
 // Only files written during this run count. An old report must not pass for a new one.
-string junitText(const wstring& path, ULONGLONG since) {
+string junitText(const wstring& path, ULONGLONG since, bool& tooLong) {
     std::vector<fs::path> files;
     std::error_code ec;
     if (fs::is_directory(path, ec)) {
-        for (auto& e : fs::recursive_directory_iterator(path, fs::directory_options::skip_permission_denied, ec))
-            if (e.path().extension() == L".xml") files.push_back(e.path());
+        for (fs::recursive_directory_iterator it(path, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
+            if (it->path().extension() == L".xml") files.push_back(it->path());
         std::sort(files.begin(), files.end());
     } else {
         files.push_back(path);
@@ -135,6 +135,10 @@ string junitText(const wstring& path, ULONGLONG since) {
     string all;
     for (auto& f : files) {
         if (writeTime(f) < since) continue;
+        if (const auto size = fs::file_size(f, ec); ec || size + all.size() > maxOutput) {
+            if (!ec) tooLong = true;
+            continue;
+        }
         std::ifstream in(f, std::ios::binary);
         std::stringstream s;
         s << in.rdbuf();
@@ -147,6 +151,7 @@ class Session {
 public:
     explicit Session(const Options& o) : o(o), project(fullPath(o.dir)) {
         wchar_t temp[MAX_PATH + 1];
+        temp[0] = 0;
         GetTempPathW(MAX_PATH + 1, temp);
         work = fullPath(temp) + L"\\rsheldfile-" + std::to_wstring(GetCurrentProcessId());
         if (!o.junit.empty()) junit = (fs::path(project) / o.junit).wstring();
@@ -160,8 +165,12 @@ public:
 
 private:
     string prepare();
+    static bool within(const wstring& folder, const wstring& other) {   // or the same
+        const wstring start = other.ends_with(L"\\") ? other : other + L"\\";   // "C:\\" has one already
+        return _wcsnicmp((folder + L"\\").c_str(), start.c_str(), start.size()) == 0;
+    }
     bool covered(const wstring& folder) const {
-        return std::any_of(watched.begin(), watched.end(), [&](const wstring& w) { return _wcsnicmp((folder + L"\\").c_str(), (w + L"\\").c_str(), w.size() + 1) == 0; });
+        return std::any_of(watched.begin(), watched.end(), [&](const wstring& w) { return within(folder, w); });
     }
     bool run(int holder, Run& out, string& error, const std::vector<wstring>& command);   // holder: -1 plain, else index into o.holders
     bool runAlone(Verdict& v, const Run& after, double limit, Sources& sources, string& error);
@@ -204,16 +213,19 @@ bool Session::run(int holderIndex, Run& r, string& error, const std::vector<wstr
     CreateDirectoryW(temp.c_str(), nullptr);
     // Go's t.TempDir prefers GOTMPDIR, so that has to point at the watched folder too
     std::vector<std::pair<wstring, wstring>> vars = {{L"TEMP", temp}, {L"TMP", temp}, {L"TMPDIR", temp}, {L"GOTMPDIR", temp}};
-    wchar_t flags[4096] = L"";
-    GetEnvironmentVariableW(L"GOFLAGS", flags, 4096);
-    if (!wcsstr(flags, L"-count")) vars.push_back({L"GOFLAGS", wstring(flags) + (*flags ? L" " : L"") + L"-count=1"});   // no cached results
+    std::vector<wchar_t> buffer(32768);
+    const wstring flags(buffer.data(), GetEnvironmentVariableW(L"GOFLAGS", buffer.data(), (DWORD)buffer.size()));
+    if (flags.find(L"-count") == wstring::npos) vars.push_back({L"GOFLAGS", flags + (flags.empty() ? L"" : L" ") + L"-count=1"});   // no cached results
 
     // The plain runs are watched too, to know which renames work there.
     Holder holder(holderIndex >= 0 && o.holders[holderIndex], holderIndex >= 0 ? o.holdMs : 0, o.skip);
     if (holderIndex >= 0) r.holder = holderName(o.holders[holderIndex]);
     std::vector<wstring> folders = watched;
     if (!covered(temp)) folders.push_back(temp);
-    if (!holder.start(folders, error)) return false;
+    std::vector<wstring> outer;   // a folder in another one would give every notice twice
+    for (const wstring& f : folders)
+        if (std::none_of(folders.begin(), folders.end(), [&](const wstring& o) { return &o != &f && within(f, o); })) outer.push_back(f);
+    if (!holder.start(outer, error)) return false;
     FILETIME now;
     GetSystemTimeAsFileTime(&now);
     ULONGLONG since = (ULONGLONG)now.dwHighDateTime << 32 | now.dwLowDateTime;
@@ -227,7 +239,11 @@ bool Session::run(int holderIndex, Run& r, string& error, const std::vector<wstr
     r.exitCode = p.exitCode;
     r.timedOut = p.timedOut;
     r.seconds = p.seconds;
-    if (!junit.empty()) r.xml = junitText(junit, since);
+    if (!junit.empty()) r.xml = junitText(junit, since, p.tooLong);
+    if (p.tooLong) {
+        error = "the tests printed or reported more than " + std::to_string(maxOutput >> 20) + " MB";
+        return false;
+    }
     r.results = junit.empty() ? readOutput(o.format, r.output, r.exitCode) : readJunit(r.xml);
     if (r.results.format == "command" && r.timedOut) r.results.tests[0].status = Status::Started;
 
@@ -383,7 +399,11 @@ int wmain(int argc, wchar_t** argv) {
             fprintf(stderr, "rsheldfile: %s\n\n%s", problem.c_str(), usage);
         } else {
             for (DWORD e : {ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION, ERROR_DIR_NOT_EMPTY}) addErrorText(std::to_string(e), systemText(e));
-            code = Session(o).go();
+            try {
+                code = Session(o).go();
+            } catch (const std::exception& e) {   // out of memory, or a folder that vanished
+                fprintf(stderr, "NOT TESTED: %s\n", e.what());
+            }
         }
     }
     fflush(stdout);

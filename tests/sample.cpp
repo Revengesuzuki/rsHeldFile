@@ -43,6 +43,35 @@ int wmain(int argc, wchar_t** argv) {
         result("always fails", 1, "", L"", L"", "");
         return 1;
     }
+    if (mode == L"chatter") {   // leaves a program behind that got out of the job and never stops printing
+        if (argc == 2) {
+            STARTUPINFOW si{};
+            si.cb = sizeof si;
+            si.dwFlags = STARTF_USESTDHANDLES;
+            si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+            si.hStdOutput = si.hStdError = GetStdHandle(STD_OUTPUT_HANDLE);
+            PROCESS_INFORMATION pi{};
+            wstring line = L"\"" + wstring(argv[0]) + L"\" chatter on";
+            const BOOL ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_BREAKAWAY_FROM_JOB, nullptr, nullptr, &si, &pi);
+            printf(ok ? "left one behind\n" : "cannot leave the job, error %lu\n", GetLastError());
+            return 0;
+        }
+        DWORD n;
+        for (const ULONGLONG end = GetTickCount64() + 60000; GetTickCount64() < end && WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), "x\n", 2, &n, nullptr);) {}
+        return 0;
+    }
+    if (mode == L"places") {   // files in the temp folder and in the project, by turns
+        for (int i = 0; i < 6; i++) put((i % 2 ? L"" : temp) + L"place" + std::to_wstring(i) + L".txt"), Sleep(60);
+        for (int i = 0; i < 6; i++) DeleteFileW(((i % 2 ? L"" : temp) + L"place" + std::to_wstring(i) + L".txt").c_str());
+        result("places", 0, "", L"", L"", "");
+        return 0;
+    }
+    if (mode == L"deep") {   // folders in folders, far beyond the usual length of a path
+        wstring inner = L"\\\\?\\" + temp + L"deep";
+        for (int i = 0; i < 3000 && CreateDirectoryW(inner.c_str(), nullptr); i++) inner += L"\\d";
+        result("deep", 0, "", L"", L"", "");
+        return 0;
+    }
     if (mode == L"sleep") {
         Sleep(60000);
         return 0;
