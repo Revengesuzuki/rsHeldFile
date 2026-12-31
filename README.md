@@ -143,7 +143,7 @@ The tests run twice as usual, then twice with each kind of holder. A test is lis
 - Its output names a temp file that was held, and the plain runs always delete or rename files of that kind. The program could not delete it and did not say so. With Go and pytest it is enough that the file is still in the test's temp folder, unless the test deletes files itself. Deletes that run when the test is over, such as `defer os.RemoveAll(dir)`, do not matter. With Go this also works for files with an ordinary name, such as a lock file, if nothing in that folder is renamed. The test must go on after the delete in the plain runs, or its output must name the file or its folder. With pytest it works for such files if the plain runs delete the file and leave its folder, and neither the test nor its fixtures delete files. Only the `strict` holder can cause this.
 - It is a Rust test that shows error 32, 33 or 5. Rust does not name the file, so the tool reads the source line that reported the error, or the whole test function if the test returned the error. If the test made the file call itself, it does not count. Error 5 has many causes, so it also needs a blocked rename for each test that shows it.
 
-Files in folders such as `testutil`, `test-utils` or `testing` count as part of the tests.
+Files in folders such as `testutil`, `test-utils` or `testing` count as part of the tests. The names of folders in front of the repository do not count.
 
 If the test process itself ends early, the report looks for the file error that ended it: a panic in Go, an exception in C++, an error in Node that nobody caught, or in Jest the last message of a program that called `process.exit()`.
 

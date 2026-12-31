@@ -1059,16 +1059,27 @@ Nobody has used a program by hand with it yet, only scripts. Ctrl+C has not been
 
 **The package on another machine.** Built on one runner, unpacked on a second one that had nothing of this project, and used with every command of the README: Go, pytest, `unittest`, Node, Mocha, Jest, Vitest, Cargo, `check`, `--help`, `use` from PowerShell and from cmd. All did what the README says. The program needs two libraries, both part of Windows. The action ran in another public repository, [rsHeldFile-example](https://github.com/Revengesuzuki/rsHeldFile-example), with and without `options` and with `contents: read` only. That was 0.6.11, the released version.
 
+## Sixth review from start to end, 31 December 2026
+
+All of `src` was read line by line this time, first what the fifth review left out: `evidence.cpp`, `report.cpp` and the second half of `compare.cpp`. Not read again: the tests, the README and `action.yml`. Four faults, each shown first by a unit test that failed:
+
+- Whether a file belongs to the tests was decided by its whole path. Python's own tracebacks and those of Node have whole paths, so in a project in `C:\test\store`, or in a repository called `test-utils`, every failure was the test's own. Now only the path from the repository on counts. Without a repository the name of the project folder still counts, because `--dir` may name the folder with the tests.
+- Go's XML encoder writes a tab as `&#x9;` and a quote as `&#34;`. The reader knew `&#9;` and `&quot;`. It now reads every character that is given by its number.
+- A program that cannot delete an old folder does not rename the new one, and the report then names the delete. It has to look whether the test deletes something itself. For `unittest` and JUnit XML it looked under the name with the class in front, and so never found the test. If the test does delete something, nobody can tell whose delete failed, so that is no finding any more, for no runner.
+- The decorator of a pytest fixture was searched for `autouse` in its first line only.
+
+The first two hid findings, the last two could give false ones. None of them showed in the measurements, whose projects had other names and other reports.
+
 ## Gate for 1.0.0, 31 December 2026
 
 | What | State |
 |---|---|
 | The feature, tried on real programs | done, by scripts. Nobody used it by hand |
 | Tests on Windows | green, run 57 |
-| A clean review from start to end | open, the fifth review found six faults |
+| A clean review from start to end | open, the sixth review found four faults |
 | No harm, with the new code | done, except for what is waiting |
 | Package on a clean machine, every command of the README | done |
-| Action in another repository, with and without `options` | done with 0.6.11. The new version needs one more run there |
+| Action in another repository, with and without `options` | done, with 0.6.11 and with `main` at `8cb7adb` |
 | The tool is stopped in the middle, Ctrl+C with `use` | waiting for the owner's approval |
 | Hostile values for `options` of the action, and changes in `action.yml` | waiting for the owner's approval |
 | README, CHANGELOG | written, the notes "not released yet" and the version number change on the day |

@@ -32,7 +32,11 @@ struct Evidence {
 // Read-only view of the project's files, used to look at the line a test failed on.
 class Sources {
 public:
-    explicit Sources(std::string root) : root(std::move(root)) {}
+    explicit Sources(std::string root);
+
+    // Does this file belong to the tests, by its name or by the folders of the project that it is in?
+    bool isTest(std::string_view path) const;
+
     // The source line (1-based) and the two above it, from every project file that matches the
     // path from the output. In Rust the whole statement that ends there, if that is longer.
     // The lines of every project file that this path may mean.
@@ -96,6 +100,7 @@ private:
     std::vector<std::string> nodeTests;               // JavaScript and TypeScript files with tests
     std::map<std::string, bool> nodeDeletes;          // which of them delete files, once asked
     std::string root;
+    std::string inFront;                              // normalPath of the folders that are not of the project
     bool indexed = false;
     std::multimap<std::string, std::string> byName;   // lowered base name, full path
     std::multimap<std::string, std::string> nodeCode;   // the same for the JavaScript and TypeScript of the program
