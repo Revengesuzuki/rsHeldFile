@@ -1,6 +1,6 @@
 # rsHeldFile plan
 
-Written 25 December 2026, after a first experiment. Updated the same day after the field test and before versions 0.3.0 to 0.5.0. Final release is due 23 January 2027.
+Written 25 December 2026, after a first experiment. Updated the same day after the field test and before versions 0.3.0 to 0.5.0. Final release is due 7 January 2027, moved forward from 23 January.
 
 ## What it does
 
@@ -907,5 +907,7 @@ The tests of 0.6.9 passed on Windows Server 2025 on the same day. The fifteen pr
 
 ## Next
 
-1. Until 20 January: look for tests that 0.6.9 misses or blames wrongly in projects that none of the tests used. Go, Rust, Vitest and pytest were not in the last measurement.
-2. From 21 January: audits and fixes only. If the comparison or the holder changes before 23 January, repeat a short Windows run.
+0. 0.6.9 is merged but not released. The action example in README.md points to v0.6.8 until then. After the release, make it v0.6.9.
+1. No new features. Look for tests that 0.6.9 misses or blames wrongly in projects that none of the tests used. Go, Rust, Vitest and pytest were not in the last measurement.
+2. Review everything from start to end: source, action, workflows and the commands in the README, with broken, empty, very large and hostile input. The tool must not crash, and must not delete or change files of the user.
+3. The final version is due on 7 January 2027 (moved forward from 23 January on 31 December). It needs two reviews in a row without a finding, green tests on `main`, a package tried on a clean machine, and the action tried in another public repository.

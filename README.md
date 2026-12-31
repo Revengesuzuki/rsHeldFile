@@ -65,7 +65,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: Revengesuzuki/rsHeldFile@v0.6.9
+      - uses: Revengesuzuki/rsHeldFile@v0.6.8
         with:
           command: go test -v ./...
 ```
