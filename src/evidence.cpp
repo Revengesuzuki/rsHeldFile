@@ -221,13 +221,18 @@ bool isTestFile(string_view path) {
 struct Place { string path; int line = 0; };
 
 // Where does the path begin that goes on at "at"? At the blank in front of it, but a folder may have blanks in its
-// name too, as in "C:\Program Files (x86)\Go".
+// name too, as in "C:\Program Files (x86)\Go", and so may one on a network drive, "\\server\my tools\Go".
 size_t startOfPath(string_view line, size_t at) {
     const size_t stop = line.find_last_of(" \t('\"", at), from = stop == string_view::npos ? 0 : stop + 1;
     const string_view rest = line.substr(from, at - from);
     if (from == 0 || (line[stop] != ' ' && line[stop] != '(') || contains(rest, ":") || rest.find_first_of("\\/") == string_view::npos) return from;
     for (size_t drive = stop; drive-- > 0;) {
         if (contains("\t'\"<>|*?", line.substr(drive, 1))) break;
+        if (contains("\\/", line.substr(drive, 1)) && line[drive + 1] == line[drive] && (drive == 0 || contains(" \t(", line.substr(drive - 1, 1)))) {
+            size_t name = drive + 2;   // of the server, and a share has to follow
+            while (name < stop && (isWord(line[name]) || line[name] == '-' || line[name] == '.')) name++;
+            return name > drive + 2 && name < stop && line[name] == line[drive] ? drive : from;
+        }
         if (line[drive] != ':') continue;
         const bool whole = drive > 0 && isalpha((unsigned char)line[drive - 1]) && (drive == 1 || !isWord(line[drive - 2])) && contains("\\/", line.substr(drive + 1, 1));
         return whole ? drive - 1 : from;

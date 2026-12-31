@@ -179,7 +179,7 @@ Start findProgram(const std::vector<wstring>& command, const wstring& folder) {
                     r.error = utf8(first) + " is not in PATH. To run the one in the project folder, write .\\" + utf8(first);
                     return r;
                 }
-    } else if (!whole && !command.empty()) {
+    } else if (!whole && first.find_first_of(L"\\/:") != wstring::npos) {   // not a word of cmd, such as "echo"
         program = existing(folder, first);
     }
     wstring rest;
