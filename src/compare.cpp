@@ -230,19 +230,37 @@ private:
             for (size_t at = 0; users[name].size() == 1 && (at = path.find("\\" + name, at)) != string::npos; at++) {
                 size_t digits = at + 1 + name.size(), end = digits;
                 while (end < path.size() && isdigit((unsigned char)path[end])) end++;
-                if (end > digits && end < path.size() && path[end] == '\\' && !ofLongerName(path, at + 1, digits, end, test)) return end + 1;
+                if (end > digits && end < path.size() && path[end] == '\\' && !fitsAnother(path, at + 1, digits, end, test)) return end + 1;
             }
         return string::npos;
     }
 
     // "TestSave21907" may belong to TestSave or to TestSave2, and "TestSave/2" has such a folder too. Nobody can tell
     // then. A test around this one is no other.
-    bool ofLongerName(const string& path, size_t from, size_t digits, size_t end, const TestResult& test) const {
-        for (size_t to = digits + 1; to < end; to++)
-            if (auto it = owners.find(path.substr(from, to - from)); it != owners.end())
+    bool fitsAnother(const string& path, size_t from, size_t digits, size_t end, const TestResult& test) {
+        size_t first = digits;   // where the digits begin, those in the name of the test too
+        while (first > from + 1 && isdigit((unsigned char)path[first - 1])) first--;
+        for (size_t to = first; to < end; to++)
+            if (auto it = owners.find(path.substr(from, to - from)); to != digits && it != owners.end())
                 for (const string& other : it->second)
-                    if (other != test.name && !test.name.starts_with(other + '/')) return true;
+                    if (other != test.name && !test.name.starts_with(other + '/') && mayBeNumber(path, to, end, test)) return true;
         return false;
+    }
+
+    // Can the runner have put this number behind a name? Go takes one of 32 bits by chance, older versions one of nine
+    // digits. pytest counts from 0, so there has to be a folder with the number before it.
+    bool mayBeNumber(const string& path, size_t from, size_t end, const TestResult& test) {
+        const string number = path.substr(from, end - from);
+        size_t after = end + 1;
+        while (after < path.size() && isdigit((unsigned char)path[after])) after++;
+        const bool go = test.own.empty() ? colonsIn(test.name) == string::npos : after >= end + 4 && (after == path.size() || path[after] == '\\');   // Go has "001" in it
+        if (number.size() > 1 && number[0] == '0') return go && number.size() == 9;
+        if (go) return number.size() < 10 || (number.size() == 10 && number <= "4294967295");
+        if (number == "0" || number.size() > 9 || run.lostEvents) return true;
+        const string before = path.substr(0, from) + std::to_string(std::stoi(number) - 1);
+        made(before);   // reads the paths of this run
+        const auto it = paths.lower_bound(before), in = paths.lower_bound(before + '\\');
+        return (it != paths.end() && *it == before) || (in != paths.end() && in->starts_with(before + '\\'));
     }
 
     // Is it a generated folder that this test's output names, and no other output?
@@ -702,7 +720,7 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                         v.findings.push_back(c);
                         continue;
                     }
-                    if (!all && !lets && sources.goTestLeavesDeletes(shortName(name))) {
+                    if (!all && !lets && sources.goTestLeavesDeletes(shortName(sample->own.empty() ? name : sample->own))) {
                         for (size_t i = 0; i < runs.size(); i++)
                             if ((rest = undeleted(name, maps[i].find(name)->second->detail, plainFolders, plain, *runs[i], folders[i])).empty()) break;
                         if (!rest.empty()) {

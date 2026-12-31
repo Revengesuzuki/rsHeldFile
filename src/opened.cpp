@@ -81,7 +81,17 @@ string testIn(const string& path) {
         to = std::min(path.find('/', from), path.size());
         const string part = path.substr(from, to - from);
         const size_t end = part.find_last_not_of("0123456789") + 1;
-        if (end < part.size() && to < path.size() && (before.starts_with("pytest-") ? part.starts_with("test") : part.starts_with("Test") && end > 4 && path.compare(to, 3, "/00") == 0)) return part.substr(0, end);
+        const size_t digits = part.size() - end;
+        const bool pytest = before.starts_with("pytest-") || before.starts_with("popen-gw");
+        if (digits > 0 && to < path.size() && (pytest ? part.starts_with("test") : part.starts_with("Test") && end > 4 && path.compare(to, 3, "/00") == 0)) {
+            // The name of the test may end in digits too. pytest counts from 0 and cuts the name after 30 letters.
+            const string name = part.substr(0, end);
+            if (pytest) return digits == 1 || end >= 30 ? name : part.substr(0, part.size() - 1) + " or " + name;
+            // Go takes a number of 32 bits
+            if (digits <= 10) return name;
+            const string number = part.substr(part.size() - 10);
+            return part.substr(0, part.size() - (number[0] != '0' && number <= "4294967295" ? 10 : 9));
+        }
         before = part;
     }
     return {};
