@@ -391,7 +391,46 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(count(a.text, "  plain 1             1       0") == 1 && !a.has("Could not remove"));
     CHECK(GetFileAttributesW((outside / L"mine.txt").c_str()) & FILE_ATTRIBUTE_READONLY);
     SetFileAttributesW((outside / L"mine.txt").c_str(), FILE_ATTRIBUTE_NORMAL);
+    // Blanks and quotes around the name, or an "&" right behind it, do not change that.
+    for (const wchar_t* line : {L"\" hostname\"", L"\"hostname\n\"", L"\"\\\"hostname\\\" && cd .\"", L"\"hostname&&cd .\""}) {
+        a = call(L"run --runs 1 --dir \"" + fake.wstring() + L"\"", line);
+        CHECK(a.has("Results read as: command"));
+    }
+    fs::copy_file(fake / L"hostname.exe", fake / L"my tool.exe");
+    a = call(L"run --runs 1", L"\"my tool\" quiet");
+    CHECK(a.code == 2 && a.has("not in PATH"));
+    // cmd would run the first line only
+    a = call(L"run --runs 1", L"\"cd .\ncd ..\"");
+    CHECK(a.code == 2 && a.has("more than one line"));
+    // A path is one below the project folder, also if the tool is started elsewhere.
+    fs::create_directories(fake / L"sub");
+    wchar_t system[MAX_PATH];
+    GetSystemDirectoryW(system, MAX_PATH);
+    fs::copy_file(fs::path(system) / L"hostname.exe", fake / L"sub" / L"hostname.exe");
+    a = call(L"run --runs 1 --dir sub", L".\\hostname.exe");
+    CHECK(a.has("Results read as: command"));
+    // One line in another encoding leaves the names in the other lines alone.
+    write(fake / "mixed.txt", "old \xfc\r\nnew \xc3\xbc\r\n");
+    a = call(L"run --runs 1 --keep \"" + (work / L"logs-mixed").wstring() + L"\"", L"\"type mixed.txt\"");
+    std::stringstream mixed;
+    mixed << std::ifstream(work / L"logs-mixed" / L"1-plain-output.txt", std::ios::binary).rdbuf();
+    CHECK(mixed.str().find("new \xc3\xbc") != std::string::npos);
     fs::current_path(before);
+
+    // A program that got out of the job and goes on printing must not keep the tool waiting.
+    ULONGLONG begin = GetTickCount64();
+    a = call(L"run --runs 1 --holder shared --keep \"" + (work / L"logs-chatter").wstring() + L"\" " + in, sample + L" chatter");
+    printf("came back after %llu ms\n", GetTickCount64() - begin);
+    CHECK(GetTickCount64() - begin < 40000);
+    a = call(L"run --runs 1 --holder shared " + in, sample + L" deep");
+    CHECK(a.code == 2 && a.has("no file was held") && !a.has("Could not remove"));
+    // a folder of the project that leads back to the project
+    fs::path loop = work / L"loop";
+    fs::create_directories(loop);
+    write(loop / "a_test.go", "package a\n");
+    _wsystem((L"mklink /J \"" + (loop / L"again").wstring() + L"\" \"" + loop.wstring() + L"\" >nul").c_str());
+    a = call(L"run --runs 1 --dir \"" + loop.wstring() + L"\"", sample);
+    CHECK(a.code == 1);
 
     // thousands of nested folders, far beyond the usual length of a path
     std::wstring deep = L"\\\\?\\" + (work / L"deep").wstring();

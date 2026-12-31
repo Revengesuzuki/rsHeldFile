@@ -1,6 +1,7 @@
 // Tests for the parts that need no Windows. The runner output below was copied from real runs
 // of small sample suites; the Windows error lines are in the form those runners print them.
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 
@@ -1943,7 +1944,45 @@ void alone() {
     std::filesystem::remove_all(dir);
 }
 
+// Very large or hostile input must neither crash the tool nor keep it busy for hours.
+static void largeInput() {
+    auto seconds = [](auto&& work) {
+        const auto begin = std::chrono::steady_clock::now();
+        work();
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+    };
+    std::string deep;   // a test can nest thousands of folders
+    for (int i = 0; i < 100000; i++) deep += "\\d";
+    CHECK(nameShape(deep + "\\x12") == deep + "\\x#");
+
+    std::string nested;
+    for (int i = 0; i < 100000; i++) nested += "running 1 test\n";
+    for (int i = 0; i < 100000; i++) nested += "x\n";
+    CHECK(seconds([&] { readCargo(nested); }) < 5);
+
+    std::string text = "==== FAILURES ====\n";
+    for (int i = 0; i < 100000; i++) text += "____ test_" + std::to_string(i) + " ____\na.py:1: Error\n";
+    text += "==== short test summary info ====\n";
+    for (int i = 0; i < 100000; i++) text += "FAILED a.py::test_" + std::to_string(i) + "\n";
+    Results many;
+    CHECK(seconds([&] { many = readPytest(text); }) < 5);
+    CHECK(many.tests.size() == 100000 && many.tests[7].detail == "a.py:1: Error\n");
+
+    Record plain, held;
+    for (long long i = 0; i < 20000; i++) {
+        const std::string folder = "C:\\t\\d" + std::to_string(i) + "\\", file = folder + "a.tmp";
+        plain.events.push_back({FileEvent::Added, i, file, {}});
+        plain.events.push_back({FileEvent::Renamed, i, file, folder + "a.db"});
+        held.events.push_back({FileEvent::Added, i, file, {}});
+        held.holds.push_back({file, i, i + 200});
+    }
+    size_t blocked = 0;
+    CHECK(seconds([&] { blocked = blockedRenames({&plain}, held).size(); }) < 5);
+    CHECK(blocked == 20000);
+}
+
 int main() {
+    largeInput();
     goText();
     goJson();
     pytest();
