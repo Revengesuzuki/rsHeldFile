@@ -130,6 +130,10 @@ static void byHand() {
     a = call(L"use --all --skip *.new --watch \"" + dir + L"\"", sample + L" twice \"" + dir + L"\"");
     std::tie(stopped, told) = counts(50);
     CHECK(stopped >= 40 && told == stopped);
+    // a file that gets a name that --skip leaves alone did get a new name
+    dir = fresh(L"app aside");
+    a = call(L"use --skip *.bak --watch \"" + dir + L"\"", sample + L" aside \"" + dir + L"\"");
+    CHECK(a.code == 0 && !a.has("stopped 0 times") && listed(section(a.text, later), "doc.txt", "renamed"));
     dir = fresh(L"app append");
     a = call(L"use --all --watch \"" + dir + L"\"", sample + L" append \"" + dir + L"\"");
     std::tie(stopped, told) = counts(50);
