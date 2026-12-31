@@ -863,6 +863,22 @@ What it showed. Each point has a test that failed before the change:
 
 In one project with `unittest` the program builds an SQLite database and renames it. With the `shared` holder SQLite finds its old journal, and the program ends the test process, so 380 results are listed as not finished. Only Wine does that. In one project with `node --test` the runs with the `strict` holder did not end within 90 seconds, and 118 tests gave no result.
 
+## Fifteen projects with unittest and Jest, written down before the measurement, 31 December 2026
+
+0.6.8 as released, under Wine, with the temp folder and the projects on `tmpfs`. If a rule changes on the way, both versions are run over the saved output of the same runs.
+
+| Pool | Kept if, outside its tests, it | Projects | Run with |
+|---|---|---|---|
+| PyPI packages beyond the 15000 most downloaded, tests with `TestCase` and without `import pytest` | renames a file, or deletes one and hides or logs the error | 8 | `unittest -v` |
+| npm packages with Jest, from their GitHub repository | hides the error of `unlink` or `rm`. A test asks whether a file is gone, or that nothing is thrown | 4 | jest-junit |
+| The same | renames a file | 3 | jest-junit |
+
+- For npm the search now uses twice as many keywords as before, because no Jest project has met the rule for a hidden delete when a test runs alone.
+- The seed is 20270106. Every name in the notes of the earlier tests is left out.
+- For Python, projects with fewer than 5 or more than 700 tests are left out, and so are those with more than eight dependencies or one that does not run under Wine.
+- The other rules stay as they were: at least 20 held files in one run and two steady tests, and for Python at least 10 mentions of temp folders or temp files in the tests. Projects that do not reach this are skipped and not counted. If a list runs out, the results say so.
+- The three counts stay: false alarm, missed, reader error. A line that names the wrong file, operation or place is a false alarm. Every finding is compared with the source.
+
 ## Next
 
 1. Until 20 January: look for tests that 0.6.8 misses or blames wrongly in projects that none of the tests used. PyPI beyond the most downloaded packages has more projects with `unittest`. No project with Jest has met the rule for a hidden delete when a test runs alone.
