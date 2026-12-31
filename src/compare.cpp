@@ -67,10 +67,21 @@ void addFileFailures(std::unordered_map<string, const TestResult*>& results, con
                 if (test.starts_with(file + ".") || test.starts_with(file + "::")) results[test] = result;
 }
 
+// Is this a subtest of Go, "pkg TestDial/::1"? There may be anything behind the slash.
+bool goSubtest(const string& test) {
+    const size_t from = test.find(' ') + 1, slash = test.find('/', from);
+    if (slash == string::npos || contains(test, ".py::")) return false;
+    const std::string_view function = std::string_view(test).substr(from, slash - from);
+    return !contains(function, ":") && (function.starts_with("Test") || function.starts_with("Fuzz") || function.starts_with("Example") || function.starts_with("Benchmark"));
+}
+
+// Where do the last "::" stand in front of the function? pytest and Cargo put them there.
+size_t colonsIn(const string& test) { return goSubtest(test) ? string::npos : std::string_view(test).substr(0, parametersAt(test)).rfind("::"); }
+
 // The test's function: "testsave" for "pkg TestSave/sub", "test_save" for "a.py::TestC::test_save[x]"
 string shortName(const string& test) {
-    const string before = test.substr(0, parametersAt(test));
-    string s = test.substr(0, test.find_first_of("[/", before.rfind("::") == string::npos ? before.rfind(' ') + 1 : before.rfind("::")));
+    const size_t colons = colonsIn(test);
+    string s = test.substr(0, test.find_first_of("[/", colons != string::npos ? colons : goSubtest(test) ? test.find(' ') + 1 : test.substr(0, parametersAt(test)).rfind(' ') + 1));
     size_t cut = s.find_last_of(": ");
     return lower(cut == string::npos ? s : s.substr(cut + 1));
 }
@@ -176,24 +187,37 @@ private:
     }
 
     // Go and pytest name a test's temp folder after the test and add a number: "TestSave123",
-    // "TestSaveweb7" for "TestSave/web", and "test_save_a_0" for "test_save[a]".
+    // "TestSaveweb7" for "TestSave/web", and "test_save_a_0" for "test_save[a]". Letters outside of ASCII stay.
     static std::vector<string> folderNames(const TestResult& t) {
-        size_t colons = std::string_view(t.name).substr(0, parametersAt(t.name)).rfind("::");
+        const size_t colons = colonsIn(t.own.empty() ? t.name : t.own);
         bool pytest = colons != string::npos || !t.own.empty(), go = colons == string::npos;   // JUnit XML may come from either
         string name = lower(!t.own.empty() ? t.own : t.name.substr(pytest ? colons + 2 : t.name.rfind(' ') + 1)), word, joined;
         if (!name.starts_with("test") || name.size() < 5) return {};
+        size_t letters = 0;
         for (char c : name) {
-            word += isalnum((unsigned char)c) ? c : '_';
-            if (c != '/') joined += c;
+            const unsigned char u = c;
+            if ((u & 0xC0) != 0x80 && ++letters > 30) break;   // pytest cuts it there
+            word += isalnum(u) || u > 127 ? c : '_';
         }
+        auto kept = [](std::string_view s) {   // what Go leaves of it
+            string out;
+            for (char c : s)
+                if (isalnum((unsigned char)c) || (unsigned char)c > 127 || contains("!#$%&()+,-.=@^_{}~ ", std::string_view(&c, 1))) out += c;
+            return out;
+        };
+        joined = kept(name);
         std::vector<string> out;
-        if (pytest) out.push_back(word.substr(0, 30));   // pytest cuts it there
+        if (pytest) out.push_back(word);
         if (go) out.insert(out.end(), {joined, name.substr(0, name.find('/'))});
+        if (size_t end = 64; go && name.size() > end) {   // newer versions cut it there, and drop the rest of a letter
+            while ((name[end] & 0xC0) == 0x80) end--;
+            out.push_back(kept(std::string_view(name).substr(0, end)));
+        }
         return out;
     }
     static string family(const TestResult& t) {   // a Go test and its subtests, or one pytest test
         size_t from = !t.own.empty() ? t.name.size() - std::min(t.name.size(), t.own.size()) : t.name.rfind(' ') + 1;
-        return t.name.substr(0, contains(t.name, "::") ? string::npos : t.name.find('/', from));
+        return t.name.substr(0, contains(t.name, "::") && !goSubtest(t.own.empty() ? t.name : t.own) ? string::npos : t.name.find('/', from));
     }
 
     // Is it in a folder with this test's name, which no other test has? Returns where the rest of the path begins.
