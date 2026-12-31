@@ -2186,6 +2186,7 @@ static void openedOnLinux() {
     auto used = [](OpenedFile::Call call, OpenedFile::Use use) { return onWindows({call, "/a", {}, "x", "node", "y", "node", false, use}); };
     CHECK(used(O::Delete, O::Current).error == 32 && used(O::Rename, O::Current).error == 32 && used(O::Folder, O::Current).error == 5);
     CHECK(used(O::Delete, O::Runs).error == 5 && used(O::Replace, O::Runs).error == 5 && used(O::Rename, O::Runs).result == OnWindows::Works && used(O::Delete, O::Runs).result == OnWindows::Fails);
+    CHECK(used(O::Delete, O::Locked).result == OnWindows::Unknown && used(O::Folder, O::Locked).result == OnWindows::Fails);
     CHECK(used(O::Delete, O::Mapped).result == OnWindows::Unknown && used(O::Replace, O::Mapped).result == OnWindows::Works);
     CHECK(testIn("/tmp/TestSave2345/001/a") == "TestSave" && testIn("/tmp/pytest-of-me/pytest-3/test_save_a_0/x/b") == "test_save_a_" && testIn("/tmp/TestSave/001/a").empty() && testIn("/w/Test1/a").empty() && testIn("/tmp/pytest-of-me/pytest-3").empty() && testIn("").empty());
     Watched w;

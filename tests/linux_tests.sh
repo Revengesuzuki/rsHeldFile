@@ -78,6 +78,11 @@ P
 open -- python3 uses.py; cp out.txt uses.txt
 for p in 'STILL IN USE \(5\)' '/cwd2/in$|/cwd1/in$' 'in a folder that was renamed while it was the current folder of a program, error 5 ' '    renamed while it was the current folder of a program, error 32 ' '    deleted while it was the current folder of a program, error 32 ' \
     'deleted while it was closed but mapped into memory, error 5 ' 'depends on .* \(1\)' 'replaced by another file while it ran or was loaded, error 5 ' 'deleted while it ran or was loaded, error 5 ' 'used by .*/runs'; do cp uses.txt out.txt; expect "in use without being open: $p" 1 "$p" 'renamed while it (ran|was closed)'; done
+open -- python3 -c "
+import fcntl, os
+f = open('flock', 'w'); fcntl.flock(f, fcntl.LOCK_EX); os.unlink('flock')
+g = open('lockf', 'w'); fcntl.lockf(g, fcntl.LOCK_EX); os.rename('lockf', 'lockf2')"
+expect "a locked file is only a hint" 0 'depends on .* \(2\)' 'WINDOWS WOULD'
 open -- python3 good.py;  expect "files that were closed first" 0 'Nothing in use was'
 open -- sh -c 'exit 3';   expect "exit code of the command" 2 'exit code 3'
 open -- no-such-program;  expect "no such program" 2 'cannot start no-such-program'
