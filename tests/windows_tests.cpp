@@ -155,10 +155,14 @@ static void byHand() {
         const bool started = CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi);
         CHECK(started);
         Sleep(500);
+        auto files = [&] { return (int)std::distance(fs::directory_iterator(dir), fs::directory_iterator()); };
+        const int already = files();
         const ULONGLONG from = GetTickCount64();
         call(L"use --watch \"" + dir + L"\"", sample + L" quiet");
         const ULONGLONG took = GetTickCount64() - from;
-        printf("ended after %llu ms\n", took);
+        const int made = files() - already;
+        printf("ended after %llu ms, %d files made meanwhile\n", took, made);
+        CHECK(made > 100);
         CHECK(took < 10000);
         if (started) {
             CHECK(WaitForSingleObject(pi.hProcess, 0) == WAIT_TIMEOUT);
