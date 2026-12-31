@@ -614,8 +614,13 @@ string bestHint(string_view detail) {
 
 string errorCode(string_view line) {
     string l = lower(line);
-    for (string_view mark : {"winerror", "os error", "win32 error", "code:"})
+    for (string_view mark : {"winerror", "os error", "win32 error"})
         if (string n = numberAfter(l, mark); !n.empty()) return n;
+    for (size_t at = 0; (at = l.find("code:", at)) != string::npos; at++) {
+        const string_view before = string_view(l).substr(at < 20 ? 0 : at - 20, std::min<size_t>(at, 20));
+        if (contains(before, "exit") && !before.ends_with("{ ")) continue;   // "exit code: 5", which a program chose itself
+        if (string n = numberAfter(string_view(l).substr(at), "code:"); !n.empty()) return n;
+    }
     if (string n = goSyntaxCode(l); !n.empty()) return n;
     for (auto& [text, code] : errorTexts())
         if (size_t at = l.find(text); at != string::npos && (at == 0 || !isWord(l[at - 1])) && !string_view(l).substr(0, at).ends_with("errno.")) return code;

@@ -535,41 +535,22 @@ int Session::limit() {
     l.options = {o.holdMs, o.most, o.runs, o.tries};
     l.stable = (int)steady.size();
     LimitSearch search(steady, l.options);
-    std::map<int, Run> first;   // hold time, one run with it, to see which file it was
+    std::map<int, std::vector<Run>> held;   // hold time, the runs with it, to see which file it was
     while ((holdMs = search.next()) > 0) {
         Run r;
         if (!step(0, r, "Files held for " + std::to_string(holdMs) + " ms")) return broken();
         l.held = l.held || r.held > 0;
-        l.letThrough += r.letThrough, l.lost += r.lostEvents;
+        l.letThrough += r.letThrough, l.missed += r.missed, l.lost += r.lostEvents;
         if (!r.held) {   // nothing to find out
             l.tries = 1, l.times = {holdMs};
             break;
         }
         search.add(holdMs, r.results);
-        first.try_emplace(holdMs, std::move(r));
+        held[holdMs].push_back(std::move(r));
     }
     if (l.held) l.tries = search.tries(), l.times = search.times(), l.over = search.tries() >= o.tries;
     Sources sources(utf8(project));
-    std::map<int, Verdict> verdicts;
-    const Setup setup{RSHELDFILE_VERSION, {}, {}, {}, 0, 0, false, utf8(work), utf8(project), {}};
-    std::vector<string> failed;
-    for (const string& test : steady)
-        if (search.ends(test).sometimes) failed.push_back(test);
-    l.patient = int(steady.size() - failed.size());
-    for (const string& test : failed) {
-        const Ends e = search.ends(test);
-        if (aroundAnother(test, failed)) continue;
-        const int hold = e.failed ? e.failed : e.sometimes;
-        auto [it, fresh] = verdicts.try_emplace(hold);
-        if (auto r = first.find(hold); fresh && r != first.end()) it->second = compare(plain, {r->second}, sources);
-        Limit found{test, e, {}};
-        bool own = false;
-        for (const auto* list : {&it->second.findings, &it->second.unclear, &it->second.testOwn})
-            for (const Change& c : *list)
-                if (c.test == test) found.why = c, own = list == &it->second.testOwn;
-        for (string* text : {&found.why.hint, &found.why.evidence.line}) *text = shortPaths(*text, setup);
-        (own ? l.own : l.found).push_back(found);
-    }
+    tellWhy(l, search, steady, plain, held, sources, {RSHELDFILE_VERSION, {}, {}, {}, 0, 0, false, utf8(work), utf8(project), {}});
     fputs(limitReport(RSHELDFILE_VERSION, windowsVersion(), l, o.showAll).c_str(), stdout);
     return l.exitCode();
 }

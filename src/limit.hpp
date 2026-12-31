@@ -20,6 +20,7 @@ struct Ends {
     int failed = 0;        // it failed in every run with this one and with all longer ones, 0 if there is none
     int sometimes = 0;     // the shortest time with a failure, 0 if it never failed
     bool sure = false;     // both ends were seen in enough runs, and lie close to each other but for what chance decides
+    bool atOnce = false;   // it failed with the shortest time that is tried, so there is no upper end worth looking for
 };
 
 class LimitSearch {
@@ -50,7 +51,7 @@ private:
 struct Limit {
     std::string test;
     Ends ends;
-    Change why;   // from compare(), for the shortest time at which it always failed
+    Change why;   // from compare(), for the shortest time at which it always failed, or failed at all
 };
 
 struct Limits {
@@ -58,11 +59,15 @@ struct Limits {
     std::vector<Limit> found;       // tests that some hold time made fail
     std::vector<Limit> own;         // the test's own setup or cleanup met the held file
     int stable = 0, patient = 0;    // tests that pass without a holder, and those that never failed
-    int tries = 0, letThrough = 0, lost = 0;
+    int tries = 0, letThrough = 0, missed = 0, lost = 0;
     std::vector<int> times;
     bool held = false, over = false;   // was any file held, and did the runs end before all was clear?
 
     int exitCode() const;
 };
+// Fills "found", "own" and "patient": which file it was, and whose call. All runs with one hold time are compared
+// together, because under load one of them may show the cleanup of the test and the next one the program.
+struct Setup;
+void tellWhy(Limits& l, const LimitSearch& search, const std::vector<std::string>& steady, const std::vector<Run>& plain, const std::map<int, std::vector<Run>>& held, Sources& sources, const Setup& setup);
 bool aroundAnother(const std::string& test, const std::vector<std::string>& failed);
 std::string limitReport(const std::string& version, const std::string& windows, const Limits& l, bool showAll);

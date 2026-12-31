@@ -54,6 +54,12 @@ Ends LimitSearch::ends(const string& test) const {
         if (it->second.passed) e.failed = 0, below = hold;
         else if (!e.failed) e.failed = hold, runsAbove = it->second.failed;
     }
+    e.atOnce = e.sometimes && e.sometimes == ladder.front();
+    if (e.atOnce) {
+        auto it = runs.find(e.sometimes);
+        e.sure = it != runs.end() && it->second >= o.runs;
+        return e;
+    }
     const bool low = e.sometimes && !between(e.worked, e.sometimes) && (!e.worked || runsBelow >= o.runs);
     const bool high = e.failed ? runsAbove >= o.runs && !between(below, e.failed) : e.sometimes > 0;
     e.sure = low && high;
@@ -69,6 +75,10 @@ int LimitSearch::wish(const string& test, bool& refine) const {
     refine = true;
     // the lower end first: that is the number that somebody with a loop needs
     if (const int step = between(e.worked, e.sometimes)) return step;
+    if (e.atOnce) {   // a pass with a longer time says that the tool opened the file too late
+        refine = false;
+        return e.sure ? 0 : e.sometimes;
+    }
     int below = 0;
     for (auto& [hold, count] : all)
         if (count.passed) below = hold;
@@ -116,6 +126,29 @@ bool aroundAnother(const string& test, const std::vector<string>& failed) {
     return std::any_of(failed.begin(), failed.end(), [&](const string& t) { return t.size() > test.size() && t.starts_with(test) && (t[test.size()] == '/' || t.compare(test.size(), 3, " > ") == 0); });
 }
 
+void tellWhy(Limits& l, const LimitSearch& search, const std::vector<string>& steady, const std::vector<Run>& plain, const std::map<int, std::vector<Run>>& held, Sources& sources, const Setup& setup) {
+    std::vector<string> failed;
+    for (const string& test : steady)
+        if (search.ends(test).sometimes) failed.push_back(test);
+    l.patient = int(steady.size() - failed.size());
+    std::map<int, Verdict> verdicts;
+    for (const string& test : failed) {
+        if (aroundAnother(test, failed)) continue;
+        const Ends e = search.ends(test);
+        const int hold = e.failed ? e.failed : e.sometimes;
+        auto [it, fresh] = verdicts.try_emplace(hold);
+        if (auto runs = held.find(hold); fresh && runs != held.end()) it->second = compare(plain, runs->second, sources);
+        const Verdict& v = it->second;
+        Limit found{test, e, {}};
+        bool own = false;
+        for (const auto* list : {&v.findings, &v.unclear, &v.testOwn, &v.unsteady, &v.unfinished})
+            for (const Change& c : *list)
+                if (c.test == test) found.why = c, own = list == &v.testOwn || (c.evidence && c.evidence.origin == Origin::Test);
+        for (string* text : {&found.why.hint, &found.why.evidence.line}) *text = shortPaths(*text, setup);
+        (own ? l.own : l.found).push_back(found);
+    }
+}
+
 string limitReport(const string& version, const string& windows, const Limits& l, bool showAll) {
     auto ms = [](int n) { return std::to_string(n) + " ms"; };
     string out = "\nrsheldfile " + version + ", " + windows + "\n" + std::to_string(l.tries) + " runs with files held, for";
@@ -134,8 +167,9 @@ string limitReport(const string& version, const string& windows, const Limits& l
             const Ends& e = x.ends;
             out += "\n  " + printableLine(x.test) + "\n";
             out += "    always worked  " + (e.worked ? "up to " + ms(e.worked) : "never, " + ms(e.sometimes) + " was the shortest that was tried and failed") + "\n";
-            if (e.sometimes != e.failed) out += "    failed at times from " + ms(e.sometimes) + "\n";
-            out += "    always failed  " + (e.failed ? "from " + ms(e.failed) : "never, up to " + ms(l.options.most)) + "\n";
+            if (e.atOnce && e.sometimes != e.failed) out += "    passed too     at times, also with longer ones: it hardly waits, and passes if the tool opens the file too late\n";
+            else if (e.sometimes != e.failed) out += "    failed at times from " + ms(e.sometimes) + "\n";
+            if (!e.atOnce || e.sometimes == e.failed) out += "    always failed  " + (e.failed ? "from " + ms(e.failed) : "never, up to " + ms(l.options.most)) + "\n";
             if (!e.sure) out += "    not sure       the runs ended before both ends were seen often enough\n";
             const string& file = x.why.evidence.heldPath.empty() ? x.why.clue : x.why.evidence.heldPath;
             if (!file.empty()) out += "    held file      " + printableLine(file.substr(file.rfind('\\') + 1)) + "\n";
@@ -152,6 +186,7 @@ string limitReport(const string& version, const string& windows, const Limits& l
     else if (!l.held) out += "NOT TESTED: no file was held.\n";
     else if (l.patient) out += std::to_string(l.patient) + " of " + std::to_string(l.stable) + " tests never failed. They make no such file, or try again for longer than " + ms(l.options.most) + ".\n";
     if (l.letThrough) out += std::to_string(l.letThrough) + " files were let through, because several with a similar name came at once. A test that makes such files may have a shorter limit than shown.\n";
+    if (l.missed) out += std::to_string(l.missed) + " files were gone before they could be held. A test that makes such files can pass because of that, and its limit may be shorter than shown.\n";
     if (l.lost) out += "Windows dropped file notices, so some files were not held.\n";
     if (l.over) out += "The runs ended before all was clear. --tries allows more.\n";
     return out;

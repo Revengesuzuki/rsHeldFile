@@ -18,6 +18,11 @@ std::unordered_map<string, const TestResult*> byName(const Results& r) {
     return m;
 }
 
+// Did Windows drop notices about files in one of these runs? Then it is not known what happened to every file.
+bool lostNotices(const std::vector<Run>& runs) {
+    return std::any_of(runs.begin(), runs.end(), [](const Run& r) { return r.lostEvents > 0; });
+}
+
 // A parent fails because its subtest failed. Only the subtest is worth reporting.
 bool hasFailingChild(const string& name, const Results& r) {
     for (const TestResult& t : r.tests)
@@ -328,7 +333,8 @@ Tie renameOf(const string& test, const string& detail, const std::vector<Blocked
             if (n != Naming::Loose || (!folders.ofAnother(b.path, test) && !folders.elsewhere(baseName(normalPath(names[i])), blocked))) naming = std::max(naming, n);
         }
         string target;
-        for (auto it = b.usual.begin(); about && target.empty() && it != b.usual.end(); ++it)
+        // A lost notice may be the one about that name.
+        for (auto it = b.usual.begin(); about && !run.lostEvents && target.empty() && it != b.usual.end(); ++it)
             if (string path = b.path.substr(0, b.path.rfind('\\') + 1) + *it; namesFile(detail, path) == Naming::Exact && !folders.made(path)) target = *it;
         if (!target.empty()) naming = Naming::Exact;
         if (naming == Naming::No || (!about && naming == Naming::Loose)) continue;
@@ -379,8 +385,10 @@ string leftover(const string& detail, const Run& run, const std::set<string>& sh
 }
 
 // Held temp files that nobody deleted or renamed while they were held, though the plain runs always do.
+// None if Windows dropped notices: one of them may have been about the delete.
 std::vector<string> stayedFiles(const Run& run, const std::set<string>& shortLived, const std::set<string>& usual) {
     std::vector<string> out;
+    if (run.lostEvents) return out;
     std::map<string, long long> gone;   // path, when
     std::set<string> renamed;
     for (const FileEvent& e : run.record.events) {
@@ -407,6 +415,7 @@ std::vector<string> stayedFiles(const Run& run, const std::set<string>& shortLiv
 // program's delete or the cleanup after the test? In the plain runs the test goes on and makes another
 // file, or the output of the failed test names the file or its folder.
 string undeleted(const string& test, const string& detail, std::vector<Folders>& before, const std::vector<Run>& plain, const Run& run, Folders& folders) {
+    if (lostNotices(plain) || run.lostEvents) return {};
     std::map<string, size_t> gone;   // file below the test's folder, in how many plain runs it was deleted
     std::set<string> early;          // deleted before the last file was made
     for (size_t i = 0; i < plain.size(); i++) {
@@ -444,6 +453,7 @@ string undeleted(const string& test, const string& detail, std::vector<Folders>&
 // The same for pytest, which keeps the folder of a test. So a file that goes alone in the plain runs,
 // without its folder, was not deleted by a cleanup, and here it was held and stayed.
 string undeletedByPytest(const TestResult& test, const std::vector<Run>& plain, const Run& run, Folders& folders) {
+    if (lostNotices(plain) || run.lostEvents) return {};
     auto removedIn = [](const Run& r) {
         std::map<string, long long> out;
         for (const FileEvent& e : r.record.events)
@@ -539,7 +549,7 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
             for (const string& path : {e.path, e.to}) usual.insert(baseName(normalPath(path)));
 
     // A held run can leave files in the project that stop the runner itself in the next one.
-    if (auto stop = std::find_if(held.begin(), held.end(), [](const Run& r) { return noResults(r); }); stop != held.end()) {
+    if (auto stop = std::find_if(held.begin(), held.end(), [](const Run& r) { return noResults(r); }); stop != held.end() && !plain[0].lostEvents) {
         auto inProject = [](const Run& r) {   // path, is it still there after the run?
             std::map<string, bool> out;
             const string temp = normalPath(r.record.temp) + '\\';
@@ -553,7 +563,7 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
         std::map<string, bool> usually = inProject(plain[0]);
         std::set<string> behind;
         for (auto r = held.begin(); r != stop; ++r)
-            for (auto& [path, there] : inProject(*r)) {
+            for (auto& [path, there] : r->lostEvents ? std::map<string, bool>() : inProject(*r)) {
                 if (auto it = usually.find(path); there && it != usually.end() && !it->second) behind.insert(path);
                 if (!there) behind.erase(path);
             }
@@ -579,7 +589,7 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
         std::vector<Folders> folders, plainFolders(plain.begin(), plain.end());
         std::vector<const Record*> before;
         for (const Run& r : plain) before.push_back(&r.record);
-        const std::set<string> brief = shortLived(before), briefFolders = shortLived(before, true);
+        const std::set<string> brief = lostNotices(plain) ? std::set<string>() : shortLived(before), briefFolders = lostNotices(plain) ? std::set<string>() : shortLived(before, true);
         for (const Run* r : runs) {
             maps.push_back(byName(r->results));
             if (r->results.format == "unittest") addClassFailures(maps.back(), stable);
@@ -588,7 +598,7 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
             folders.emplace_back(*r);
             blocked.push_back(blockedRenames(before, r->record));
             // A lost notice may be the missing rename.
-            if (r->lostEvents || std::any_of(plain.begin(), plain.end(), [](const Run& p) { return p.lostEvents > 0; }))
+            if (r->lostEvents || lostNotices(plain))
                 for (BlockedRename& b : blocked.back()) b.sure = false, b.idle = 1 << 20;
         }
         std::vector<Change> fives;   // Rust's error 5, which names no file
