@@ -6,8 +6,47 @@
 
 #ifndef _WIN32
 
-int main() {
-    fputs("rsheldfile " RSHELDFILE_VERSION ": this tool works on Windows only. Nothing was tested.\n", stderr);
+#ifdef __linux__
+#include "linux_watch.hpp"
+#endif
+
+#include <cstring>
+#include <string>
+#include <vector>
+
+int main(int argc, char** argv) {
+#ifdef __linux__
+    const char* usage =
+        "Runs your tests on Linux and lists files that are deleted or renamed while a program still has them open.\n"
+        "Windows would refuse that.\n"
+        "\n"
+        "  rsheldfile open [--all] -- <test command>\n"
+        "\n"
+        "  --all   list everything instead of the first 20 per group\n"
+        "\n"
+        "The other commands, run, use and check, work on Windows only.\n"
+        "Exit codes: 0 nothing found, 1 at least one such file, 2 no full answer\n";
+    if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) return fputs(usage, stdout), 0;
+    if (argc > 1 && !strcmp(argv[1], "--version")) return puts("rsheldfile " RSHELDFILE_VERSION), 0;
+    if (argc > 1 && !strcmp(argv[1], "open")) {
+        Watched w;
+        int i = 2;
+        for (; i < argc && strcmp(argv[i], "--"); i++) {
+            if (strcmp(argv[i], "--all")) return fprintf(stderr, "rsheldfile: unknown option %s\n\n%s", argv[i], usage), 2;
+            w.showAll = true;
+        }
+        const std::vector<std::string> command(argv + (i < argc ? i + 1 : argc), argv + argc);
+        if (command.empty()) return fprintf(stderr, "rsheldfile: no test command given (it goes after --)\n\n%s", usage), 2;
+        if (const std::string problem = watchCommand(command, w); !problem.empty()) return fprintf(stderr, "NOT TESTED: %s\n", problem.c_str()), 2;
+        fputs(openedReport(RSHELDFILE_VERSION, w).c_str(), stdout);
+        return w.code();
+    }
+    if (argc > 1 && strcmp(argv[1], "run") && strcmp(argv[1], "use") && strcmp(argv[1], "check")) return fprintf(stderr, "rsheldfile: unknown command %s\n\n%s", argv[1], usage), 2;
+    if (argc < 2) return fputs(usage, stderr), 2;
+#else
+    (void)argc, (void)argv;
+#endif
+    fputs("rsheldfile " RSHELDFILE_VERSION ": this command works on Windows only. Nothing was tested.\n", stderr);
     return 2;
 }
 
