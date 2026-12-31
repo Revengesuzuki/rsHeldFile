@@ -555,6 +555,10 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(count(a.text, "  plain 1             1       0") == 1 && !a.has("Could not remove"));
     CHECK(GetFileAttributesW((outside / L"mine.txt").c_str()) & FILE_ATTRIBUTE_READONLY);
     SetFileAttributesW((outside / L"mine.txt").c_str(), FILE_ATTRIBUTE_NORMAL);
+    // A folder with a name of 21 letters, as Vitest makes them, and a file in it that is not Vitest's
+    write(fake / "short.cmd", "@mkdir \"%TEMP%\\abcdefghijklmnopqrstu\\client\"\r\n@echo x>\"%TEMP%\\abcdefghijklmnopqrstu\\client\\.tmp-12\"\r\n@ping -n 2 127.0.0.1 >nul\r\n");
+    a = call(L"run --runs 1 --holder shared", L".\\short.cmd");
+    CHECK(a.code == 0 && a.has("No failure was tied to a held file"));
     // Blanks and quotes around the name, or an "&" right behind it, do not change that.
     for (const wchar_t* line : {L"\" hostname\"", L"\"hostname\n\"", L"\"\\\"hostname\\\" && cd .\"", L"\"hostname&&cd .\""}) {
         a = call(L"run --runs 1 --dir \"" + fake.wstring() + L"\"", line);
