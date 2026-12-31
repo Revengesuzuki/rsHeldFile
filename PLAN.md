@@ -1097,7 +1097,7 @@ Not changed: a program that `use` starts can start another one outside of its jo
 | The feature, tried on real programs | done, by scripts. Nobody used it by hand |
 | Tests on Windows | green after the eighth review, in pull request 25 |
 | A clean review from start to end | open, the eighth review found two faults |
-| No harm, with the new code | done after the sixth review: 87 entries, no difference, nothing left running, no connection. To be done again with the code of the seventh. Except for what is waiting |
+| No harm, with the new code | done with the code of the eighth review (`e5e37cc`): 19 calls, 87 entries, no difference, nothing left running, no connection. Except for what is waiting |
 | Package on a clean machine, every command of the README | done |
 | Action in another repository, with and without `options` | done, with 0.6.11 and with `main` at `8cb7adb` |
 | The tool is stopped in the middle, Ctrl+C with `use` | waiting for the owner's approval |
@@ -1187,3 +1187,16 @@ Lock files were wrong at first, because programs have other code for them on Win
 | with growing random waits, for 250 ms | 260 ms | not up to 400 ms, where 1 of 6 worked |
 
 A loop with fixed waits has the same limit in each run. One with random waits has none, and the report has to give both ends: "always worked up to 260 ms, failed at times from 280 ms". That is still an answer to whether the loop is long enough, so the feature stays. Not tried: Windows itself, tests that run at the same time, and a real project. A fourth way of trying again was in the program too, but the tool let its file through as the fourth with a similar name, so it says nothing. `limit` has to deal with that. Each hold time costs a whole run, so the search should halve the range and take only tests that rename or delete.
+
+**The same trial on Windows, 31 December 2026.** On a free runner with Windows Server 2025, `main` at `e5e37cc`, from 140 to 400 ms in steps of 20, 6 runs each, with a folder for each of the four ways, so that the tool held all of them (`retry.cpp` and `limit.py` on the branch `trial`). First one save after the other, then all four at the same time:
+
+| It tries again | Always worked up to | Failed always from | At the same time |
+|---|---|---|---|
+| until 200 ms are over, every 10 ms | 180 ms | 220 ms | 180 and 220 ms |
+| 10 times, 20 ms apart | 220 ms | 300 ms | 200 and 300 ms |
+| 8 times, 1 to 128 ms, doubled each time | 280 ms | 360 ms | 300 and 360 ms |
+| with growing random waits, for 250 ms | 260 ms | 400 ms | 260 ms, and 1 of 6 worked at 400 |
+
+Wine had shown a sharp limit for fixed waits. Windows has none, probably because its `Sleep` may take up to 16 ms longer than asked. Only a loop that looks at the clock has one. Tests that run at the same time moved the ends by one step at most.
+
+What follows for `limit`: it gives both ends for every test, never one number. A search that halves the range can be led astray by one lucky run between the two ends, so each end needs several runs before it is told. The feature stays, because "always worked up to 220 ms" is the answer that somebody with such a loop needs. Not tried: a real project, and a machine under load.
