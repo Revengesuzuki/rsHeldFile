@@ -17,6 +17,14 @@ static void put(const wstring& path) {
     Sleep(20);   // leaves time to open the file, so the result does not depend on speed
 }
 
+static void pause(int ms) {   // Sleep can take 15 ms longer
+    LARGE_INTEGER f, from, now;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&from);
+    do QueryPerformanceCounter(&now);
+    while ((now.QuadPart - from.QuadPart) * 1000 < ms * f.QuadPart);
+}
+
 static const char* message(DWORD e) { return e == 5 ? "EPERM: operation not permitted" : e == 32 ? "EBUSY: resource busy or locked" : "UNKNOWN: unknown error"; }
 
 static void result(const char* name, DWORD error, const char* call, const wstring& a, const wstring& b, const char* place) {
@@ -197,6 +205,44 @@ int wmain(int argc, wchar_t** argv) {
             stopped += move(dir + L"a.tmp", dir + L"a.txt") != 0;
         }
         printf("stopped %d of 200\n", stopped);
+        return 0;
+    }
+    if (mode == L"twice") {   // sample twice <folder>: saves two times in quick succession
+        int stopped = 0;
+        for (int i = 0; i < 50; i++) {
+            const wstring dir = argv[2] + wstring(L"\\t") + std::to_wstring(i) + L"\\";
+            CreateDirectoryW(dir.c_str(), nullptr);
+            for (const wchar_t* name : {L"1.new", L"2.new"}) CloseHandle(CreateFileW((dir + name).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr));
+            Sleep(20);
+            move(dir + L"1.new", dir + L"doc.txt");
+            pause(3);
+            stopped += move(dir + L"2.new", dir + L"doc.txt") != 0;
+        }
+        printf("stopped %d of 50\n", stopped);
+        return 0;
+    }
+    if (mode == L"append") {   // sample append <folder>: writes a file and wants it for itself right after that
+        int stopped = 0;
+        for (int i = 0; i < 50; i++) {
+            const wstring dir = argv[2] + wstring(L"\\a") + std::to_wstring(i) + L"\\";
+            CreateDirectoryW(dir.c_str(), nullptr);
+            HANDLE h = CreateFileW((dir + L"all.log").c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr);
+            pause(3);
+            DWORD n;
+            WriteFile(h, "data", 4, &n, nullptr);
+            CloseHandle(h);
+            pause(1);
+            h = CreateFileW((dir + L"all.log").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (h == INVALID_HANDLE_VALUE) stopped++;
+            else CloseHandle(h);
+        }
+        printf("stopped %d of 50\n", stopped);
+        return 0;
+    }
+    if (mode == L"noisy") {   // sample noisy <folder>: makes one file after the other for 25 seconds
+        int i = 0;
+        for (const ULONGLONG end = GetTickCount64() + 25000; GetTickCount64() < end; Sleep(5))
+            CloseHandle(CreateFileW((argv[2] + wstring(L"\\noise") + std::to_wstring(i++)).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr));
         return 0;
     }
     if (mode == L"junit") {   // sample junit <file>
