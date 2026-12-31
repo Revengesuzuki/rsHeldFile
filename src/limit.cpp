@@ -104,6 +104,18 @@ int Limits::exitCode() const {
     return stable == 0 || !held ? 2 : 0;
 }
 
+// Not in the middle of a letter
+static string cut(const string& s, size_t max) {
+    if (s.size() <= max) return s;
+    while (max > 0 && ((unsigned char)s[max] & 0xC0) == 0x80) max--;
+    return s.substr(0, max) + "...";
+}
+
+// A test around others fails because one of them does.
+bool aroundAnother(const string& test, const std::vector<string>& failed) {
+    return std::any_of(failed.begin(), failed.end(), [&](const string& t) { return t.size() > test.size() && t.starts_with(test) && (t[test.size()] == '/' || t.compare(test.size(), 3, " > ") == 0); });
+}
+
 string limitReport(const string& version, const string& windows, const Limits& l, bool showAll) {
     auto ms = [](int n) { return std::to_string(n) + " ms"; };
     string out = "\nrsheldfile " + version + ", " + windows + "\n" + std::to_string(l.tries) + " runs with files held, for";
@@ -127,7 +139,7 @@ string limitReport(const string& version, const string& windows, const Limits& l
             if (!e.sure) out += "    not sure       the runs ended before both ends were seen often enough\n";
             const string& file = x.why.evidence.heldPath.empty() ? x.why.clue : x.why.evidence.heldPath;
             if (!file.empty()) out += "    held file      " + printableLine(file.substr(file.rfind('\\') + 1)) + "\n";
-            if (const string& line = x.why.evidence.line.empty() ? x.why.hint : x.why.evidence.line; !line.empty()) out += "    output         " + printableLine(line.substr(0, 200)) + "\n";
+            if (const string& line = x.why.evidence.line.empty() ? x.why.hint : x.why.evidence.line; !line.empty()) out += "    output         " + printableLine(cut(line, 200)) + "\n";
         }
         if (max < items.size()) out += "\n  and " + std::to_string(items.size() - max) + " more, shown with --all\n";
     };

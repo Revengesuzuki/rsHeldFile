@@ -25,7 +25,7 @@ int main(int argc, char** argv) {
         "\n"
         "  --all   list everything instead of the first 20 per group\n"
         "\n"
-        "The other commands, run, use and check, work on Windows only.\n"
+        "The other commands, run, use, limit and check, work on Windows only.\n"
         "Exit codes: 0 nothing found, 1 at least one such file, 2 no full answer\n";
     if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) return fputs(usage, stdout), 0;
     if (argc > 1 && !strcmp(argv[1], "--version")) return puts("rsheldfile " RSHELDFILE_VERSION), 0;
@@ -44,7 +44,7 @@ int main(int argc, char** argv) {
         fputs(openedReport(RSHELDFILE_VERSION, w).c_str(), stdout);
         return w.code();
     }
-    if (argc > 1 && strcmp(argv[1], "run") && strcmp(argv[1], "use") && strcmp(argv[1], "check")) return fprintf(stderr, "rsheldfile: unknown command %s\n\n%s", argv[1], usage), 2;
+    if (argc > 1 && strcmp(argv[1], "run") && strcmp(argv[1], "use") && strcmp(argv[1], "limit") && strcmp(argv[1], "check")) return fprintf(stderr, "rsheldfile: unknown command %s\n\n%s", argv[1], usage), 2;
     if (argc < 2) return fputs(usage, stderr), 2;
 #else
     (void)argc, (void)argv;
@@ -551,12 +551,14 @@ int Session::limit() {
     if (l.held) l.tries = search.tries(), l.times = search.times(), l.over = search.tries() >= o.tries;
     Sources sources(utf8(project));
     std::map<int, Verdict> verdicts;
-    for (const string& test : steady) {
+    const Setup setup{RSHELDFILE_VERSION, {}, {}, {}, 0, 0, false, utf8(work), utf8(project), {}};
+    std::vector<string> failed;
+    for (const string& test : steady)
+        if (search.ends(test).sometimes) failed.push_back(test);
+    l.patient = int(steady.size() - failed.size());
+    for (const string& test : failed) {
         const Ends e = search.ends(test);
-        if (!e.sometimes) {
-            l.patient++;
-            continue;
-        }
+        if (aroundAnother(test, failed)) continue;
         const int hold = e.failed ? e.failed : e.sometimes;
         auto [it, fresh] = verdicts.try_emplace(hold);
         if (auto r = first.find(hold); fresh && r != first.end()) it->second = compare(plain, {r->second}, sources);
@@ -565,6 +567,7 @@ int Session::limit() {
         for (const auto* list : {&it->second.findings, &it->second.unclear, &it->second.testOwn})
             for (const Change& c : *list)
                 if (c.test == test) found.why = c, own = list == &it->second.testOwn;
+        for (string* text : {&found.why.hint, &found.why.evidence.line}) *text = shortPaths(*text, setup);
         (own ? l.own : l.found).push_back(found);
     }
     fputs(limitReport(RSHELDFILE_VERSION, windowsVersion(), l, o.showAll).c_str(), stdout);

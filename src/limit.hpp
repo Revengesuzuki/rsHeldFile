@@ -64,4 +64,5 @@ struct Limits {
 
     int exitCode() const;
 };
+bool aroundAnother(const std::string& test, const std::vector<std::string>& failed);
 std::string limitReport(const std::string& version, const std::string& windows, const Limits& l, bool showAll);
