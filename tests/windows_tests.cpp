@@ -168,14 +168,17 @@ static void byHand() {
         CHECK(started);
         Sleep(500);
         auto files = [&] { return (int)std::distance(fs::directory_iterator(dir), fs::directory_iterator()); };
-        const int already = files();
-        const ULONGLONG from = GetTickCount64();
-        call(L"use --watch \"" + dir + L"\"", sample + L" quiet");
-        const ULONGLONG took = GetTickCount64() - from;
-        const int made = files() - already;
-        printf("ended after %llu ms, %d files made meanwhile\n", took, made);
+        int made = 0;
+        for (int i = 0; i < 3 && made <= 100; i++) {   // again if the other program was asleep for 50 ms, which is an end too
+            const int already = files();
+            const ULONGLONG from = GetTickCount64();
+            call(L"use --watch \"" + dir + L"\"", sample + L" quiet");
+            const ULONGLONG took = GetTickCount64() - from;
+            made = files() - already;
+            printf("ended after %llu ms, %d files made meanwhile\n", took, made);
+            CHECK(took < 10000);
+        }
         CHECK(made > 100);
-        CHECK(took < 10000);
         if (started) {
             CHECK(WaitForSingleObject(pi.hProcess, 0) == WAIT_TIMEOUT);
             WaitForSingleObject(pi.hProcess, 60000);
