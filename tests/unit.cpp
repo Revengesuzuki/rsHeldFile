@@ -414,6 +414,14 @@ static void evidence() {
     e = ends(summary, "src/cli/save.ts");
     CHECK(e.countsAsFinding() && e.operation == "delete" && e.where == "src/cli/save.ts:40" && e.heldPath == held[0]);
     CHECK(!ends(summary, "src/cli/other.ts") && !ends("", "src/cli/save.ts"));
+    // Nobody caught an error, so Node ended the process and Jest wrote no results.
+    auto uncaught = [&](const string& frames, const char* end) {
+        return findCrash("C:\\w\\node_modules\\check\\check.js:2512\n\tthrow new Failed(text, { cause });\n\t^\n\nError: Property failed after 1 tests\n    at build (C:\\w\\node_modules\\check\\check.js:2512:16) {\n  [cause]: StoreError: Replace failed: Error: EPERM: operation not permitted, rename 'C:\\Temp\\r1\\TestSave1\\001\\data.db.tmp' -> 'C:\\Temp\\r1\\TestSave1\\001\\data.db'\n" + frames + "}\n\n" + end, held, src);
+    };
+    e = uncaught("      at Store.replace (C:\\w\\src\\store.ts:118:19)\n      at C:\\w\\src\\store.test.ts:343:30\n", "Node.js v20.20.2\n");
+    CHECK(e.countsAsFinding() && e.operation == "rename" && e.code == "5" && contains(e.where, "store.ts:118"));
+    CHECK(!uncaught("      at C:\\w\\src\\store.test.ts:343:30\n", "Node.js v20.20.2\n").countsAsFinding());   // the test's own call
+    CHECK(!uncaught("      at Store.replace (C:\\w\\src\\store.ts:118:19)\n", "Tests: 3 passed\n"));
     CHECK(findCrash(panic + ":5 +0x125\n", held, src).origin == Origin::Test);
 
     // Node's util.inspect puts the call on a line of its own
@@ -636,6 +644,21 @@ C:\Python312\Lib\tempfile.py:911: PermissionError
     };
     CHECK(thrown("expect(() => uninstall(dir)).not.toThrow()").countsAsFinding() && thrown("expect(() => fs.unlinkSync(file)).not.toThrow()").origin == Origin::Test);
     std::filesystem::remove(dir / "test" / "gone.test.ts");
+    // A hook of the test removes its folder with a function of the program. That is still the test's cleanup.
+    auto byHook = [&](const char* removes, const string& calls, int line) {
+        std::ofstream(dir / "src" / "folders.js") << "function remove(folder) {\n  " << removes << "\n}\n";
+        std::ofstream(dir / "test" / "hook.test.js") << calls;
+        Sources fresh(dir.string());
+        return findEvidence("Error: EBUSY: resource busy or locked, unlink 'C:\\Temp\\r1\\TestSave1\\001\\data.db'\n    at Object.unlinkSync (node:fs:1904:11)\n    at remove (" + (dir / "src" / "folders.js").string() + ":2:6)\n    at Array.forEach (<anonymous>)\n    at Object.<anonymous> (" + (dir / "test" / "hook.test.js").string() + ":" + std::to_string(line) + ":29)\n", {"C:\\Temp\\r1\\TestSave1\\001\\data.db"}, fresh).origin;
+    };
+    const char* whole = "fs.rmSync(folder, { recursive: true, force: true });";
+    CHECK(byHook(whole, "test('a', () => {\n  run();\n});\nafterEach(() => folders.forEach(remove));\n", 4) == Origin::Test);
+    CHECK(byHook(whole, "describe('b', () => {\n  afterEach(() => {\n    jest.restoreAllMocks();\n    remove(folder);\n  });\n});\n", 4) == Origin::Test);
+    CHECK(byHook(whole, "test('a', () => {\n  try {\n    run();\n  } finally {\n    remove(folder);\n  }\n});\n", 5) == Origin::Test);
+    CHECK(byHook(whole, "afterEach(() => {\n  check();\n});\ntest('a', () => {\n  remove(folder);\n});\n", 5) == Origin::Project);
+    CHECK(byHook("fs.unlinkSync(folder.lock);", "afterEach(() => folders.forEach(remove));\n", 1) == Origin::Project);   // the program's own file
+    std::filesystem::remove(dir / "src" / "folders.js");
+    std::filesystem::remove(dir / "test" / "hook.test.js");
     CHECK(findEvidence("EBUSY: resource busy or locked, rename 'C:\\Temp\\r1\\TestSave1\\001\\data.db' -> 'b'\n    at save (src/Store.tsx:12:5)\n    at test/Store.test.tsx:3:1\n", {"C:\\Temp\\r1\\TestSave1\\001\\data.db"}, src).where == "src/Store.tsx:12");
     e = findEvidence("  expected [Error: EPERM: operation not permitted, rename 'C:\\Temp\\r1\\TestSave1\\001\\data.db' -> 'b'] to be falsy\n      at Context.<anonymous> (test/expect.js:96:13)\n", {"C:\\Temp\\r1\\TestSave1\\001\\data.db"}, src);
     CHECK(e.countsAsFinding() && e.origin == Origin::Unknown);
@@ -885,6 +908,9 @@ static void blocked() {
     // Python's mkstemp(prefix=".a.html.", suffix=".tmp"): eight characters, maybe with "_" and without a digit
     CHECK(nameShape(".a.html.uknokjnt.tmp") == nameShape(".a.html.jrg5w8sm.tmp") && nameShape(".a.html.vqm_bk3r.tmp") == nameShape(".a.html.099_2k8w.tmp"));
     CHECK(nameShape(".log-uknokjnt.tmp") == nameShape(".log-3d46zm5c.tmp") && nameShape(".a.html.uknokjnt.tmp") != nameShape(".b.html.uknokjnt.tmp"));
+    CHECK(nameShape(".a.svg.0w2u1he_.svg") == nameShape(".a.svg.262t7e4e.svg") && nameShape(".a.svg.uknokjnt.svg") == nameShape(".a.svg._f2of91s.svg"));   // NamedTemporaryFile(suffix=target.suffix)
+    CHECK(nameShape(".cli-8f1x_275.part") == nameShape(".cli-uknokjnt.part") && nameShape(".a.md.8x9y_sqz") == nameShape(".a.md.43tsd8wx"));
+    CHECK(nameShape(".a.svg.settings.png") != nameShape(".a.svg.messages.png") && nameShape(".a.json.settings") != nameShape(".a.json.messages"));
     CHECK(nameShape("a.settings.tmp") != nameShape("a.messages.tmp") && nameShape(".settings.tmp") != nameShape(".messages.tmp"));
     CHECK(nameShape("config.tmp") != nameShape("backup.tmp") && nameShape(".config.json") != nameShape(".backup.json"));
     CHECK(nameShape(".x-tmp-7e0-973659f9b202e7e7.a") == nameShape(".x-tmp-814-2bff4acebd5112fb.a"));   // a process number
@@ -1128,6 +1154,34 @@ static void hidden() {
     CHECK(!stays(exits, 0));   // only the file that always stays
     CHECK(!stays("", 1));
     CHECK(!stays(exits + "\nDuring handling of the above exception, another exception occurred:\n", 1));
+    // The cleanup trips over a file that the setup made, and another test has the program rename a file of that name.
+    // If a file that the program always renames is in the test's folder too, that one stopped the program.
+    auto setUpFile = [&](bool temp, bool twice) {
+        auto cookies = [](int n, const string& where) { return "C:\\t\\" + std::to_string(n) + "\\" + where + (n == 1 ? "k" : "") + "\\cookies.txt"; };
+        std::vector<Run> some = plain;
+        for (size_t i = 0; i < some.size(); i++)
+            for (const char* where : {"q1w2e3r4", "a5s6d7f8", "z9x8c7v6"}) {
+                some[i].record.events.push_back({E::Added, 20, cookies((int)i + 1, where), {}});
+                if (where == string("z9x8c7v6")) some[i].record.events.push_back({E::Renamed, 21, cookies((int)i + 1, where), cookies((int)i + 1, where) + ".bak"});
+            }
+        auto text = [&](const string& where) {
+            string path;
+            for (char c : cookies(3, where)) path += c == '\\' ? "\\\\" : string(1, c);
+            return exits + "\nTraceback (most recent call last):\n  File \"D:\\w\\tests\\test_cli.py\", line 9, in tearDown\n    shutil.rmtree(d)\nPermissionError: [WinError 32] The process cannot access the file because it is being used by another process: '" + path + "'\n";
+        };
+        Run r = run("strict", {{"a", F, text("q1w2e3r4")}, {"b", twice ? F : P, twice ? text("a5s6d7f8") : ""}}, temp ? std::vector<string>{"q1w2e3r4"} : std::vector<string>{});
+        r.record.allowDelete = false;
+        for (const char* where : {"q1w2e3r4", "a5s6d7f8", "z9x8c7v6"}) {
+            r.record.events.push_back({E::Added, 20, cookies(3, where), {}});
+            r.record.holds.push_back({cookies(3, where), 20, 220});
+            r.heldPaths.push_back(cookies(3, where));
+        }
+        return compare(some, {r}, src);
+    };
+    v = setUpFile(true, false);
+    CHECK(v.findings.size() == 1 && contains(v.findings[0].moved, "db.json.tmp-5 -> "));
+    v = setUpFile(false, true);   // one rename is missing, and two tests could have it
+    CHECK(v.findings.empty() && v.testOwn.size() == 2);
     // the output gives a bare name, but the only such file lies in the folder of another test
     std::vector<TestResult> bare = {{"a", P, ""}, {"b", P, ""}, {"pkg TestSave/web", F, "missing db.json"}, {"pkg TestLoad", P, ""}};
     CHECK(compare(plain, {run("shared", bare, {"x9\\001"})}, src).findings.size() == 1);
