@@ -171,7 +171,7 @@ Limits:
 - It needs Linux 5.19 or later on x86-64 or ARM64, and no rights. `sudo` does not work in the watched command, and neither does a program that watches others in the same way.
 - Code that is there for Linux only, such as a test for inotify, is reported too, and so are files that a library opens in another way on Windows, where it can share them. Look what the program does there. In 22 Go modules 12 of 53 findings were wrong for that reason, all in one module that has `FILE_SHARE_DELETE` in its code for Windows. If the project's own code has that word, deletes and renames of open files are not counted any more, only shown. 17 were refused under Wine as well, and 24 could not be compared. In 19 projects in Python, Node and Rust it reported one failure, which fits the source; in 7 of them many tests did not run.
 - The name of the test is only known if Go or pytest named the temp folder after it.
-- A signal that arrives within a few microseconds after a delete began can stop it with `EINTR`, which local drives do not do otherwise. With 5,000 signals a second that happened to about 1 in 100 deletes. A handler that restarts calls, as in Go, is not affected.
+- A signal that arrives within a few microseconds after a delete began can stop it with `EINTR`, which local drives do not do otherwise. With 5,000 signals a second that happened to 1 to 6 in 100 deletes. A handler that restarts calls, as in Go, is not affected.
 - Do not kill the second `rsheldfile` process. As long as programs of the command run, their deletes and renames need it. What happens then was not tried.
 
 To build it: `cmake -S . -B build && cmake --build build`.
