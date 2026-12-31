@@ -76,14 +76,28 @@ std::set<string> keptNames(const Record& r) {
     return kept;
 }
 
+// Where are the eight random characters in ".report.html.uk_okjnt.tmp"? Python makes such names, also with
+// ".part", with the ending of the file it writes (".a.svg.uk_okjnt.svg") or with none.
+size_t pythonRandom(const string& s) {
+    if (s.empty() || s[0] != '.') return string::npos;
+    size_t end = s.size();
+    bool plain = false;   // no ending, so it could be a word
+    if (s.ends_with(".tmp") || s.ends_with(".part")) end = s.rfind('.');
+    else if (size_t dot = s.rfind('.'); dot > 9 && dot != string::npos && string_view(s).substr(0, dot - 9).ends_with(s.substr(dot))) end = dot;
+    else plain = true;
+    if (end < 11 || (s[end - 9] != '.' && s[end - 9] != '-')) return string::npos;
+    const string_view word = string_view(s).substr(end - 8, 8);
+    if (!std::all_of(word.begin(), word.end(), [](unsigned char c) { return isalnum(c) || c == '_'; })) return string::npos;
+    if (plain && (!contains(word, "_") || std::none_of(word.begin(), word.end(), [](unsigned char c) { return isdigit(c); }))) return string::npos;
+    return end - 8;
+}
+
 }   // namespace
 
 string nameShape(string_view name) {
     if (size_t cut = name.rfind('\\'); cut != string_view::npos) return nameShape(name.substr(0, cut)) + '\\' + nameShape(name.substr(cut + 1));
     string s = lower(name), out;
-    // ".report.html.uk_okjnt.tmp" (Python again): eight random characters
-    const size_t random = s.size() > 14 && s[0] == '.' && s.ends_with(".tmp") && (s[s.size() - 13] == '.' || s[s.size() - 13] == '-') &&
-        std::all_of(s.end() - 12, s.end() - 4, [](unsigned char c) { return isalnum(c) || c == '_'; }) ? s.size() - 12 : string::npos;
+    const size_t random = pythonRandom(s);
     for (size_t i = 0; i < s.size();) {
         if (i == random) { out += '*'; i += 8; continue; }
         if (!isalnum((unsigned char)s[i])) { out += s[i++]; continue; }

@@ -2,6 +2,18 @@
 
 Dates are the release dates. Every version runs on 64-bit Windows only.
 
+## 0.6.9 (31 December 2026)
+
+### Added
+
+- Node: if nobody catches an error and the process ends without test results, the report shows the file error that ended it.
+
+### Fixed
+
+- `unittest`: if the cleanup of a test failed on a file that the test had made itself, the report could name that file instead of the one that the program could not rename.
+- Python: more random names of temp files are recognized, those of `NamedTemporaryFile` with the ending of the file it replaces and those that end in `.part`. Before, the report could name a later rename of the same test.
+- Jest, Vitest, Mocha and `node --test`: if a hook or a `finally` of a test removes the test's folder with a function of the program, that counts as the test's cleanup.
+
 ## 0.6.8 (31 December 2026)
 
 ### Added

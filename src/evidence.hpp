@@ -75,6 +75,12 @@ public:
     // test, its own file and the helpers are enough, if the name tells the file.
     bool nodeTestsDeleteNothing(const std::string& test = {});
 
+    // Does the program's code in this line of a Node project remove a whole folder?
+    bool removesFolder(std::string_view path, int line);
+
+    // Is this line of a Node test in a hook such as afterEach, or in a "finally" block?
+    bool afterNodeTest(std::string_view path, int line);
+
     // Does a file with this Node test rename files? If no file has the title as it is, any may be meant.
     // Jest puts the titles of the suites in front, so the end of "title" is enough.
     bool nodeTestRenames(const std::string& title);
@@ -92,6 +98,7 @@ private:
     std::string root;
     bool indexed = false;
     std::multimap<std::string, std::string> byName;   // lowered base name, full path
+    std::multimap<std::string, std::string> nodeCode;   // the same for the JavaScript and TypeScript of the program
     bool testCalls(const std::string& name, bool deleting);
     std::map<std::string, bool> calls;                // answers of testCalls
     // What stands at the left edge of the Go tests in a folder: functions, and variables that may hold some

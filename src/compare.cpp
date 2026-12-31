@@ -533,6 +533,14 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
         }
         std::vector<Change> fives;   // Rust's error 5, which names no file
         std::vector<Change> loose;   // the output gives only the name of the file
+        struct Doubtful {
+            Change change;
+            Evidence cleanup;
+            string kind;
+            size_t spare;
+            std::vector<string> files;
+        };
+        std::vector<Doubtful> doubtful;   // files of this kind stay in the plain runs too, but fewer
         std::set<string> tied;
 
         size_t unfinishedBefore = v.unfinished.size();
@@ -573,24 +581,39 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                 // The place of a cleanup is not known if it used Node's promises.
                 if (best && (best.origin == Origin::Test || (best.origin == Origin::Unknown && best.operation == "delete")) && (best.operation == "delete" || best.operation == "file access") && !sources.testRenames(shortName(sample->own.empty() ? name : sample->own))) {
                     bool all = true;
+                    size_t spare = string::npos;   // so many more of these files stay than in the plain runs, if some always do
+                    string kind;
+                    std::vector<string> files;
                     for (size_t i = 0; i < runs.size() && all; i++) {
                         const string& detail = maps[i].find(name)->second->detail;
                         // Some files of this kind may stay in the plain runs too. Then there must be more
                         // of them now, and the test must have failed by itself as well.
                         const bool itself = alsoFailsItself(detail);
-                        auto more = [&](const BlockedRename& x) { return std::count_if(blocked[i].begin(), blocked[i].end(), [&](const BlockedRename& y) { return y.kind == x.kind; }) > x.idle; };
-                        auto b = std::find_if(blocked[i].begin(), blocked[i].end(), [&](const BlockedRename& x) { return (x.sure || (itself && more(x))) && namesFile(detail, x.path) == Naming::Exact; });
-                        all = b != blocked[i].end();
+                        auto more = [&](const BlockedRename& x) { return std::count_if(blocked[i].begin(), blocked[i].end(), [&](const BlockedRename& y) { return y.kind == x.kind; }) - x.idle; };
+                        const BlockedRename* b = nullptr;
+                        for (const BlockedRename& x : blocked[i])
+                            if (x.sure && namesFile(detail, x.path) == Naming::Exact) { b = &x; break; }
+                        // The cleanup deletes the files in any order, so it may trip over another one of the test's.
+                        if (!b && itself)
+                            for (const BlockedRename& x : blocked[i])
+                                if (x.sure && folders[i].ownedBy(x.path, name) && (!b || (x.turn >= 0 && x.turn < b->turn))) b = &x;
+                        if (!b && itself)
+                            for (const BlockedRename& x : blocked[i])
+                                if (more(x) > 0 && namesFile(detail, x.path) == Naming::Exact) { b = &x; break; }
+                        all = b != nullptr;
                         if (!all) break;
+                        if (!b->sure) spare = std::min(spare, (size_t)more(*b)), kind = b->kind;
                         c.moved = movedText(*b);
                         c.clue = b->blocker;
-                        tied.insert(b->path);
+                        files.push_back(b->path);
                     }
                     if (all) {
                         Evidence last = findEvidence(sample->detail, sampleRun->heldPaths, sources, shortName(sample->own.empty() ? name : sample->own));
                         c.hint = last ? last.line : best.line;   // from the same run as the rename
                         c.evidence = {};
-                        v.findings.push_back(c);
+                        if (kind.empty()) v.findings.push_back(c);
+                        else doubtful.push_back({c, best, kind, spare, files});
+                        if (kind.empty()) tied.insert(files.begin(), files.end());
                         continue;
                     }
                     c.moved = c.clue = {};
@@ -696,6 +719,20 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                 c.times = std::to_string(failed) + " of " + std::to_string(runs.size());
                 if (!hasFailingChild(name, sampleRun->results)) v.unsteady.push_back(c);
             }
+        }
+
+        // If more tests could have a missing rename than there are such renames, nobody knows which tests do.
+        for (const Doubtful& d : doubtful) {
+            Change c = d.change;
+            if ((size_t)std::count_if(doubtful.begin(), doubtful.end(), [&](const Doubtful& o) { return o.kind == d.kind; }) <= d.spare) {
+                v.findings.push_back(c);
+                tied.insert(d.files.begin(), d.files.end());
+                continue;
+            }
+            c.evidence = d.cleanup;
+            c.moved = c.clue = c.hint = {};
+            c.itself = runs[0]->results.format == "unittest";
+            (c.evidence.origin == Origin::Test ? v.testOwn : v.unclear).push_back(c);
         }
 
         // A name without a folder counts when every run has as many blocked renames of such a file

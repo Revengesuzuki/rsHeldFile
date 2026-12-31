@@ -863,7 +863,49 @@ What it showed. Each point has a test that failed before the change:
 
 In one project with `unittest` the program builds an SQLite database and renames it. With the `shared` holder SQLite finds its old journal, and the program ends the test process, so 380 results are listed as not finished. Only Wine does that. In one project with `node --test` the runs with the `strict` holder did not end within 90 seconds, and 118 tests gave no result.
 
+## Fifteen projects with unittest and Jest, written down before the measurement, 31 December 2026
+
+0.6.8 as released, under Wine, with the temp folder and the projects on `tmpfs`. If a rule changes on the way, both versions are run over the saved output of the same runs.
+
+| Pool | Kept if, outside its tests, it | Projects | Run with |
+|---|---|---|---|
+| PyPI packages beyond the 15000 most downloaded, tests with `TestCase` and without `import pytest` | renames a file, or deletes one and hides or logs the error | 8 | `unittest -v` |
+| npm packages with Jest, from their GitHub repository | hides the error of `unlink` or `rm`. A test asks whether a file is gone, or that nothing is thrown | 4 | jest-junit |
+| The same | renames a file | 3 | jest-junit |
+
+- For npm the search now uses twice as many keywords as before, because no Jest project has met the rule for a hidden delete when a test runs alone.
+- The seed is 20270106. Every name in the notes of the earlier tests is left out.
+- For Python, projects with fewer than 5 or more than 700 tests are left out, and so are those with more than eight dependencies or one that does not run under Wine.
+- The other rules stay as they were: at least 20 held files in one run and two steady tests, and for Python at least 10 mentions of temp folders or temp files in the tests. Projects that do not reach this are skipped and not counted. If a list runs out, the results say so.
+- The three counts stay: false alarm, missed, reader error. A line that names the wrong file, operation or place is a false alarm. Every finding is compared with the source.
+
+### Results, 31 December 2026
+
+All fifteen projects were found, and they have 3748 steady tests. Python's `CopyFile2`, which Wine does not have, was switched off, so that `shutil.copy2` works. The Jest projects ran in the order in which the search found them.
+
+| Pool | Findings of 0.6.8 | False alarms of 0.6.8 | Findings after the changes |
+|---|---|---|---|
+| unittest | 102 in 6 of 8 projects | 5 in 2 projects | 102 in 6 projects |
+| Jest, hidden deletes | 312 in 3 of 4 projects | none | 314 in 4 projects |
+| Jest, renames | 34 in 2 of 3 projects | 13 in 1 project | 21 in 2 projects |
+| Together | 448 in 11 of 15 projects | 18 in 3 projects | 437 in 12 projects |
+
+The last column comes from the same runs, except for one project with `unittest`. It ran again, because one of its tests runs alone. All findings in that column fit the source.
+
+What it showed. Each point has a test that failed before the change:
+
+1. False alarm, 4 results with `unittest`: the program could not save its token file and hid that. The test's cleanup then failed on a cookie file from `setUp`. In another test the program renames a cookie file, so the report named that one. Now a file that the program always renames goes first, if it is in the test's own folder. If more tests could have such a missing rename than there are, none of them counts.
+2. False alarm, 1 result with `unittest`: `NamedTemporaryFile` made `.single.svg.0w2u1he_.svg`. The tool knew such names only with the ending `.tmp`, so it missed the first rename and named a later one of the same test.
+3. False alarm, 13 results with Jest: the tests make and remove their folders with two functions of the program. A failed cleanup in `afterEach` looked like a failure of the program.
+4. No answer, with Jest: a rename failed, no code caught the error, and Node ended the process. 90 tests were listed twice as not finished. The report showed the end of the output, but did not count the error. It counts now, once for each holder.
+
+The rule for a hidden delete when a Jest test runs alone has met its first real projects. It found 4 tests in 2 projects, and all four name the right file.
+
+Still missed: 2 tests with Jest, where the program removes its temp folder with a promise. The error has no stack, so nobody can tell from the output if the program or the test made the call. They are listed under "Changed, cause not shown".
+
+The tests of 0.6.9 passed on Windows Server 2025 on the same day. The fifteen projects ran under Wine only.
+
 ## Next
 
-1. Until 20 January: look for tests that 0.6.8 misses or blames wrongly in projects that none of the tests used. PyPI beyond the most downloaded packages has more projects with `unittest`. No project with Jest has met the rule for a hidden delete when a test runs alone.
+1. Until 20 January: look for tests that 0.6.9 misses or blames wrongly in projects that none of the tests used. Go, Rust, Vitest and pytest were not in the last measurement.
 2. From 21 January: audits and fixes only. If the comparison or the holder changes before 23 January, repeat a short Windows run.
