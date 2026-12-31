@@ -2170,12 +2170,13 @@ static void namesWithBlanks() {
 
     // The temp folder of a test, as Go and pytest name it. Both were run to see these names.
     using E = FileEvent;
-    auto found = [&](const string& name, const string& own, const string& folder, Sources& sources) {
+    auto found = [&](const string& name, const string& own, const string& folder, Sources& sources, const string& passes = {}) {
         std::vector<Run> runs;
         for (const char* holder : {"", "shared"}) {
             Run r;
             r.holder = holder;
             r.results.tests = {{name, *holder ? Status::Fail : Status::Pass, *holder ? "got 500\n" : "", own}};
+            if (!passes.empty()) r.results.tests.push_back({passes, Status::Pass, ""});
             r.roots = {"C:\\t\\3"};
             r.record.allowDelete = true;
             const string file = string("C:\\t\\") + (*holder ? "3" : "1") + "\\" + folder + "\\db.json";
@@ -2195,6 +2196,11 @@ static void namesWithBlanks() {
             CHECK(!found((own.empty() ? "m/dial " : "m/dial.") + name, own, folder, src));   // the test renames a file itself
         }
     CHECK(!found("m/dial TestDial/a:b", "", "TestDialac7\\001", none));
+    // "TestDial1907" may be the folder of TestDial or of TestDial/1, and "test_load20" that of test_load or test_load2.
+    CHECK(!found("m/dial TestDial/a", "", "TestDial1907\\001", none, "m/dial TestDial/1") && found("m/dial TestDial/a", "", "TestDial1907\\001", none));
+    CHECK(found("m/dial TestDial/a", "", "TestDial2907\\001", none, "m/dial TestDial/1") && found("m/dial TestDial/1/a", "", "TestDial1907\\001", none, "m/dial TestDial/1"));
+    CHECK(!found("m/dial TestDial", "", "TestDial1907\\001", none, "m/dial TestDial1") && found("m/dial TestDial1", "", "TestDial1907\\001", none, "m/dial TestDial"));
+    CHECK(!found("a.py::test_load", "", "test_load20", none, "a.py::test_load2") && found("a.py::test_load2", "", "test_load20", none, "a.py::test_load") && found("a.py::test_load", "", "test_load0", none, "a.py::test_load2"));
     for (const auto& [name, folder] : std::vector<std::pair<string, string>>{{"test_\u00f6de", "test_\u00f6de0"}, {"test_\u4fdd\u5b58[::1]", "test_\u4fdd\u5b58___1_0"}, {"test_\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7", "test_\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e70"}}) {
         CHECK(found("tests/test_net.py::" + name, "", folder, none));
         CHECK(found("tests.test_net." + name, name, folder, none));

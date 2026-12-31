@@ -259,7 +259,7 @@ static void languages() {
         write(q / "names_test.go", "package names\n\nimport (\n\t\"os\"\n\t\"path/filepath\"\n\t\"testing\"\n)\n\nfunc TestDial(t *testing.T) {\n\tfor _, name := range []string{\"::1\", \"a:b\"} {\n\t\tt.Run(name, func(t *testing.T) {\n\t\t\tp := filepath.Join(t.TempDir(), \"data.db\")\n\t\t\tSave(p)\n\t\t\tif _, err := os.Stat(p); err != nil {\n\t\t\t\tt.Fatal(\"not saved\")\n\t\t\t}\n\t\t})\n\t}\n}\n");
         a = call(L"run --holder strict --dir \"" + q.wstring() + L"\" ", L"go test -v ./...");
         found = section(a.text, "FAILS ONLY WHILE A FILE IS HELD");
-        CHECK(a.code == 1 && count(found, "TestDial/::1\n") == 1 && count(found, "TestDial/a:b\n") == 1 && count(found, "a rename did not happen") == 2);
+        CHECK(a.code == 1 && count(found, "TestDial/::1\n") == 1 && count(found, "TestDial/a:b\n") == 1 && count(found, "a rename did not happen") == 2 && count(found, "expected   %TEMP%\\TestDialab") == 1);
     }
     if (have(L"python", L"--version")) {
         fs::path p = work / L"unittest";
