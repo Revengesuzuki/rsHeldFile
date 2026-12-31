@@ -1088,16 +1088,35 @@ All of `src`, `ci.yml`, `action.yml`, `windows_tests.cpp` and `sample.cpp` were 
 - The list of files that belong to test runners knows Vitest's `.tmp-<13 digits>-...` in a folder below one with a name of 21 letters. For a shorter name, such as `.tmp-12` in `abcdefghijklmnopqrstu\client`, it read past the end of the name. The exception came up in the thread that watches a folder, so the whole tool ended, and with it the tests of the user. In `run` and in `use`. Shown by a unit test and by one with the real program on Windows, which both failed before the change.
 - If `use` ended early with an exception, for instance without memory, it removed the temp folder of a program that was still running. Now the folder stays in that case. No test shows this one.
 
-Not changed: a program that `use` starts can start another one outside of its job. The tool does not see that one, and removes the temp folder when the first program has ended.
+Not changed then: a program that `use` starts can start another one outside of its job. The tool does not see that one, and removes the temp folder when the first program has ended. The ninth review changed it.
+
+## Ninth review from start to end, 31 December 2026
+
+All of `src`, `unit.cpp`, the README, `ci.yml` and `action.yml` were read line by line. Of `windows_tests.cpp` and `sample.cpp` only the parts about `use` were read, of `matrix.cpp` nothing. Three faults, so this is no clean round. Each was shown by a unit test that failed before the change:
+
+- Every Python file below a folder `lib` was taken for Python's own library, also `src\lib\store.py` in the project. The report then said that the test's own cleanup had failed, and the finding was lost. Now a file in the project or its repository belongs to Python only if `os.py` is in that `lib` too.
+- The same with Go: after a panic, places in `src\runtime` and `src\testing` were skipped, also those of the project.
+- `use` deleted the temp folder of the program, although a program that had left the job could still run from there, such as an updater. Without the tool those files would stay in `TEMP`, so now they stay with it as well, and the report says where. Only an empty folder is removed. A list of the processes that leave the job was thought of too, but it cannot be complete.
+
+The measurements above were not computed again with the first change. It can only turn a test's own failure into one of the project, for files below a folder `lib`.
+
+## Tenth review from start to end, 31 December 2026
+
+`matrix.cpp`, `sample.cpp`, `windows_tests.cpp`, all of `src`, the README, `ci.yml` and `action.yml` were read line by line, `unit.cpp` was not. Two faults, so this is no clean round. Each was shown by a unit test that failed before the change:
+
+- pytest puts the parameters of a test behind its name, and they may have `::` in them, as in `test_save[::1]`. The tool looked for the last `::` to find the function. So the text of such a failure was not read, the temp folder of the test was not recognised, and a rename in the test itself could become a finding. The heading was checked with the current pytest. With JUnit XML a blank in a parameter had the last of these effects.
+- `go test -trimpath` prints `runtime/panic.go` without a folder in front. The report took that for the place of the panic, so a call of the test became a finding.
+
+The measurements above were not computed again with these changes.
 
 ## Gate for 1.0.0, 31 December 2026
 
 | What | State |
 |---|---|
 | The feature, tried on real programs | done, by scripts. Nobody used it by hand |
-| Tests on Windows | green after the eighth review, in pull request 25 |
-| A clean review from start to end | open, the eighth review found two faults |
-| No harm, with the new code | done with the code of the eighth review (`e5e37cc`): 19 calls, 87 entries, no difference, nothing left running, no connection. Except for what is waiting |
+| Tests on Windows | done with the code of the tenth review, in pull request 27 |
+| A clean review from start to end | open, the tenth review found two faults |
+| No harm, with the new code | done with the code of the tenth review (`11dcf47`): 19 calls, 87 entries. The only difference are the files of the program in the two temp folders that `use` leaves and names. Nothing left running, no connection. Except for what is waiting |
 | Package on a clean machine, every command of the README | done |
 | Action in another repository, with and without `options` | done, with 0.6.11 and with `main` at `8cb7adb` |
 | The tool is stopped in the middle, Ctrl+C with `use` | waiting for the owner's approval |
@@ -1182,7 +1201,7 @@ So another name of an open file was a false alarm, and is left out now. Shown by
 
 **Python, Node and Rust, 31 December 2026.** 19 projects, most of which work with files, not picked for their result: 9 in Python, 5 in Rust and 5 in Node. Five more in Rust did not build here. In 7 of them many tests failed or did not run here, also because something was missing, so they say little. One finding, a Rust test that deletes the folder it stands in. The source agrees. One hint, a lock file in Python. No false alarm was found, but these projects also show little that could be one. Whether something was missed is not known. Three modules of Go were run too: 12 hints in one, nothing in the others.
 
-**The same machine before and after, on Linux.** 11 calls of the tool, with wrong arguments, a program that does not exist, a command that fails and one that leaves something behind. The files, rights, times and links in the project, home and temp folder were the same, except for the time of the temp folder, in which the test had made a file. No socket was opened, and the tool wrote no file. The thread sanitizer reported nothing. That was in a container, not on a runner.
+**The same machine before and after, on Linux.** 11 calls of the tool, with wrong arguments, a program that does not exist, a command that fails and one that leaves something behind. The files, rights, times and links in the project, home and temp folder were the same, except for the time of the temp folder, in which the test had made a file. No socket was opened, and the tool wrote no file. The thread sanitizer reported nothing. That was in a container. The runners came later, see below.
 
 **Which test it was** is told if Go or pytest named the temp folder after the test. For others nothing shows it.
 
@@ -1191,6 +1210,8 @@ So another name of an open file was a false alarm, and is left out now. Shown by
 **Traps found.** A process keeps the filter for its whole life, and if nobody listens, its deletes fail. So a helper process listens until the last one has ended. A delete that a program made three seconds after the command had ended still worked. What happens if somebody kills the helper itself was not tried. `sudo` does not work in the watched command.
 
 The tests for Windows are green with the newest code of this branch, and so are those for Linux on the three runners.
+
+**Review of the Linux part, 31 December 2026.** `linux_watch.cpp`, `opened.cpp` and the start of `main.cpp` were read line by line, with the two threads and `inFull`. One fault, shown by a test that failed before the change: the helper process kept every handle that the caller of the tool had left open. If the command left a program behind, somebody who waited for the end of such a pipe waited as long as that program ran. Now the helper closes them. The comparison of the machine before and after is a part of `linux_tests.sh` now. It found no difference on the three runners of GitHub, 12 calls each. Still not tried: the helper killed by somebody, and signals to stop the tool.
 
 **Open:** the action on Linux, which needs a change in `action.yml`. A clean review.
 
