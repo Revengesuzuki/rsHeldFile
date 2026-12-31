@@ -164,6 +164,8 @@ What Windows refuses was measured on Windows Server 2022 and 2025. It depends on
 | a program that runs, or a loaded library | 5 | works | 5 | works |
 | the current folder of a program | 32 | 32 | | 5 |
 
+If a file has more than one name (hard links), only the one that it was opened with is in the way.
+
 These are listed as hints and do not count: files open in Java, PHP and other languages that were not measured, because it depends on how they were opened there. Files that the program has locked with `flock` or `fcntl`: such a program needs other code for them on Windows. Files that are closed but still mapped into memory, which only Server 2022 refuses to delete.
 
 Limits:
@@ -267,6 +269,7 @@ Only the first row was drawn at random from all projects. The others were picked
 - Tests run up to seven times, and those that run again alone up to ten times. Whatever they do outside their temp folder happens as often.
 - `use` is told about most stopped calls, not all. A rename that follows the last of many small writes at once can slip through: in one test 6 of 200 did, and none of 200 after a change. Windows also refuses to tell about some files, 28 of 4,674 in a trial. The report counts those.
 - If you stop the tool before it is done, its temp folder `rsheldfile-<number>` stays in `TEMP`. You can delete it.
+- `use` removes the temp folder of the program when the program and those that it started have ended. It does not see one that left the Windows job it was started in. If such a program still runs, its files in that folder can vanish.
 - If thousands of tests fail while files are held, comparing the runs can take minutes.
 - In a command with several parts, such as `"cd app && go test"`, cmd looks for each program in the current folder first, as it always does. Only the first word of the command is safe from a program of that name in the project.
 

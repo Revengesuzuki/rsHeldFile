@@ -1081,13 +1081,22 @@ All of `src`, the README, `ci.yml` and `action.yml` were read line by line. The 
 
 The first was shown by a test on Windows, the others by unit tests, all of which failed before the change. A path longer than Windows allows was read past its end; no test shows that one. 64,000 rounds with random output, events and calls, under the address and undefined behaviour sanitizers, found nothing more.
 
+## Eighth review from start to end, 31 December 2026
+
+All of `src`, `ci.yml`, `action.yml`, `windows_tests.cpp` and `sample.cpp` were read line by line. `unit.cpp`, `matrix.cpp` and the README were not read as a whole. Two faults:
+
+- The list of files that belong to test runners knows Vitest's `.tmp-<13 digits>-...` in a folder below one with a name of 21 letters. For a shorter name, such as `.tmp-12` in `abcdefghijklmnopqrstu\client`, it read past the end of the name. The exception came up in the thread that watches a folder, so the whole tool ended, and with it the tests of the user. In `run` and in `use`. Shown by a unit test and by one with the real program on Windows, which both failed before the change.
+- If `use` ended early with an exception, for instance without memory, it removed the temp folder of a program that was still running. Now the folder stays in that case. No test shows this one.
+
+Not changed: a program that `use` starts can start another one outside of its job. The tool does not see that one, and removes the temp folder when the first program has ended.
+
 ## Gate for 1.0.0, 31 December 2026
 
 | What | State |
 |---|---|
 | The feature, tried on real programs | done, by scripts. Nobody used it by hand |
-| Tests on Windows | green after the seventh review, in pull request 24 |
-| A clean review from start to end | open, the seventh review found four faults |
+| Tests on Windows | green after the eighth review, in pull request 25 |
+| A clean review from start to end | open, the eighth review found two faults |
 | No harm, with the new code | done after the sixth review: 87 entries, no difference, nothing left running, no connection. To be done again with the code of the seventh. Except for what is waiting |
 | Package on a clean machine, every command of the README | done |
 | Action in another repository, with and without `options` | done, with 0.6.11 and with `main` at `8cb7adb` |
@@ -1147,6 +1156,28 @@ Lock files were wrong at first, because programs have other code for them on Win
 
 **Signals again.** The 10 of 3,000 were measured with one process. With four that delete at the same time, 1,600 to 1,900 of 3,000 deletes in each ended with `EINTR`, because the helper looked at the files of one call while the others waited unseen. Now one thread does nothing but receive the calls. With four processes 94 to 111 of 12,000 deletes were interrupted, with twelve 264 to 350 of 33,000 to 36,000, with one 19 to 46 of 3,000. All that with 5,000 signals a second and a handler that does not restart calls. Zero is not possible in this way: the kernel lets a signal through until the call was received. Two other ways were tried and were worse: several threads that take turns, and a thread that stays awake for 50 to 500 microseconds.
 
+**One caller, 31 December 2026.** With one process the second thread made it worse: on a runner with Ubuntu 24.04 106 of 3,000 deletes were interrupted, and the test allows 100. Now the thread that receives the calls looks at the files itself, as long as no two calls come at the same time. While it looks it goes on asking for others, and if one came, the second thread takes over until 1,000 calls in a row came one by one. The test runs with 5,000 signals a second. Interrupted of 3,000 deletes, on GitHub's runners:
+
+| | One process, five runs | Four processes at the same time, each |
+|---|---|---|
+| Ubuntu 22.04 | 4 to 12 | 1 to 5 |
+| Ubuntu 24.04 | 32 to 45 | 57 to 137 |
+| Ubuntu 24.04, ARM | 35 to 63 | 140 to 220 |
+
+In the container it was 27 to 36 before and 8 to 12 after with one process, and the same as before with two, four and twelve. A single thread that asks for others while it looks was tried too, and with two processes 300 to 400 were interrupted.
+
+**If the second thread cannot be started**, for instance because the user has too many already, the helper ended, and then every delete and rename of the command failed. Now it does the work with one thread. Shown by a test that failed.
+
+**One of two names**, measured on Windows Server 2022 and 2025 (`names.py` on the branch `share-probe`):
+
+| | delete | rename | replace |
+|---|---|---|---|
+| open, the name that it was opened with | 32 | 32 | 5 |
+| open, another name of the same file | works | works | works |
+| a running program, either name | works, but 5 on 2022 if it is not deleted with POSIX semantics | works | works |
+
+So another name of an open file was a false alarm, and is left out now. Shown by a test that failed. A running program with more than one name was left out before.
+
 **Python, Node and Rust, 31 December 2026.** 19 projects, most of which work with files, not picked for their result: 9 in Python, 5 in Rust and 5 in Node. Five more in Rust did not build here. In 7 of them many tests failed or did not run here, also because something was missing, so they say little. One finding, a Rust test that deletes the folder it stands in. The source agrees. One hint, a lock file in Python. No false alarm was found, but these projects also show little that could be one. Whether something was missed is not known. Three modules of Go were run too: 12 hints in one, nothing in the others.
 
 **The same machine before and after, on Linux.** 11 calls of the tool, with wrong arguments, a program that does not exist, a command that fails and one that leaves something behind. The files, rights, times and links in the project, home and temp folder were the same, except for the time of the temp folder, in which the test had made a file. No socket was opened, and the tool wrote no file. The thread sanitizer reported nothing. That was in a container, not on a runner.
@@ -1157,7 +1188,7 @@ Lock files were wrong at first, because programs have other code for them on Win
 
 **Traps found.** A process keeps the filter for its whole life, and if nobody listens, its deletes fail. So a helper process listens until the last one has ended. A delete that a program made three seconds after the command had ended still worked. What happens if somebody kills the helper itself was not tried. `sudo` does not work in the watched command.
 
-**Open:** the tests for Windows on this branch with the newest code. One of two names of a running program, on Windows. The action on Linux, which needs a change in `action.yml`. A clean review.
+**Open:** the tests for Windows on this branch with the newest code. The action on Linux, which needs a change in `action.yml`. A clean review.
 
 ## 3.0.0: how long a program endures, chosen on 31 December 2026
 
