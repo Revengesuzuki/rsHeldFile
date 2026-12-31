@@ -1,4 +1,4 @@
-name: share   # which calls Windows refuses for files and folders that are in use
+name: share   # which calls Windows refuses for files, views and folders that are in use
 on:
   push:
     branches: [share-probe]
