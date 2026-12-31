@@ -1081,13 +1081,22 @@ All of `src`, the README, `ci.yml` and `action.yml` were read line by line. The 
 
 The first was shown by a test on Windows, the others by unit tests, all of which failed before the change. A path longer than Windows allows was read past its end; no test shows that one. 64,000 rounds with random output, events and calls, under the address and undefined behaviour sanitizers, found nothing more.
 
+## Eighth review from start to end, 31 December 2026
+
+All of `src`, `ci.yml`, `action.yml`, `windows_tests.cpp` and `sample.cpp` were read line by line. `unit.cpp`, `matrix.cpp` and the README were not read as a whole. Two faults:
+
+- The list of files that belong to test runners knows Vitest's `.tmp-<13 digits>-...` in a folder below one with a name of 21 letters. For a shorter name, such as `.tmp-12` in `abcdefghijklmnopqrstu\client`, it read past the end of the name. The exception came up in the thread that watches a folder, so the whole tool ended, and with it the tests of the user. In `run` and in `use`. Shown by a unit test and by one with the real program on Windows, which both failed before the change.
+- If `use` ended early with an exception, for instance without memory, it removed the temp folder of a program that was still running. Now the folder stays in that case. No test shows this one.
+
+Not changed: a program that `use` starts can start another one outside of its job. The tool does not see that one, and removes the temp folder when the first program has ended.
+
 ## Gate for 1.0.0, 31 December 2026
 
 | What | State |
 |---|---|
 | The feature, tried on real programs | done, by scripts. Nobody used it by hand |
-| Tests on Windows | green after the seventh review, in pull request 24 |
-| A clean review from start to end | open, the seventh review found four faults |
+| Tests on Windows | green after the eighth review, in pull request 25 |
+| A clean review from start to end | open, the eighth review found two faults |
 | No harm, with the new code | done after the sixth review: 87 entries, no difference, nothing left running, no connection. To be done again with the code of the seventh. Except for what is waiting |
 | Package on a clean machine, every command of the README | done |
 | Action in another repository, with and without `options` | done, with 0.6.11 and with `main` at `8cb7adb` |
