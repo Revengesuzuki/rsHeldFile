@@ -29,7 +29,9 @@ const TestResult* Results::find(string_view name) const {
 
 size_t parametersAt(string_view test) {
     const size_t file = test.find(".py::"), at = test.find('[', file == string_view::npos ? 0 : file);
-    return at == string_view::npos || at == 0 || !(isalnum((unsigned char)test[at - 1]) || test[at - 1] == '_') ? test.size() : at;
+    if (at == string_view::npos || at == 0) return test.size();
+    const unsigned char before = test[at - 1];   // a name may have letters outside of ASCII
+    return isalnum(before) || before == '_' || before > 127 ? at : test.size();
 }
 
 namespace {

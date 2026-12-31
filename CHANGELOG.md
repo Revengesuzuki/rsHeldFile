@@ -22,6 +22,10 @@ Dates are the release dates. Every version runs on 64-bit Windows only.
 - pytest: if a parameter of a test had `::` in it, as in `test_save[::1]`, the text of its failure was not read from the output, its temp folder was not recognised, and a rename that the test made itself could be listed as a failure of the project. The last also happened with a blank in a parameter if the results came from JUnit XML.
 - Go: after a panic in a program built with `-trimpath`, the report named a file of Go itself, and a call of the test was listed as a failure of the project.
 - Go projects with a folder `src\runtime` or `src\testing`: after a panic the report could name a place further up, or call it the test's own.
+- A folder with a blank in its name, in front of the project, of Go or of Python: the report took only the part behind the blank for the path of a source file. With Go or Python in `C:\Program Files` a failure of the test itself could be listed as one of the project, and with a project in `C:\my test\store` one of the project as the test's own.
+- Go: the temp folder of a subtest was not recognised if its name has a sign that Go leaves out there, such as `:` or a quote, or more than 64 letters. With `::` in the name, as in `TestDial/::1`, the tool also took a part of it for the test's function, so a rename that the test made itself could be listed as a failure of the project.
+- Go and pytest: if one test has the name of another and a number, such as `test_load` and `test_load2`, or `TestDial/1` next to `TestDial/a`, the report could give one of them the file of the other. Where the name of the folder fits both, the test is now listed without a file.
+- pytest: the temp folder of a test was not recognised if its function has letters outside of ASCII in its name. If the name ends in such a letter and a parameter with `::` follows, the text of the failure was not read either.
 
 ## 0.6.11 (31 December 2026)
 

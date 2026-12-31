@@ -2145,6 +2145,71 @@ static void namesAround() {
     CHECK(r.tests[0].status == Status::Fail && r.tests[0].detail == "no \"b\"\n");
 }
 
+// Faults of the eleventh review
+static void namesWithBlanks() {
+    namespace fs = std::filesystem;
+    const fs::path top = fs::temp_directory_path() / "rsheldfile-unit-blanks";
+    fs::remove_all(top);
+    fs::create_directories(top);
+    std::ofstream(top / "dial_test.go") << "package dial\n\nfunc TestDial(t *testing.T) {\n\tos.Rename(a, b)\n}\n";
+    Sources src(top.string()), none("nowhere");
+    // Go and Python are installed in "C:\\Program Files" unless somebody chooses another folder. The test made these calls.
+    const std::vector<string> held = {"C:\\Temp\\r1\\k\\data.db"};
+    for (const string go : {"C:/go", "C:/Program Files/Go", "C:/Program Files (x86)/Go"})
+        CHECK(findCrash("panic: rename C:\\Temp\\r1\\k\\data.tmp C:\\Temp\\r1\\k\\data.db: Access is denied.\n\ngoroutine 7 [running]:\npanic({0x6b, 0x56})\n\t" + go + "/src/runtime/panic.go:859 +0x125\ndial.TestDial(...)\n\tC:/w/dial_test.go:4 +0x25\n", held, src).origin == Origin::Test);
+    for (const string python : {"C:\\Python312", "C:\\Program Files\\Python312"}) {
+        const Evidence e = findEvidence(">       shutil.rmtree(p)\ntests\\test_set.py:12: \n_ _ _\n" + python + "\\Lib\\shutil.py:770: in rmtree\nE   PermissionError: [WinError 32] being used by another process: 'C:\\\\Temp\\\\r1\\\\k\\\\data.db'\n\n" + python + "\\Lib\\shutil.py:666: PermissionError\n", held, src);
+        CHECK(e && e.origin == Origin::Test);
+    }
+    // a folder in front of the project with a blank and "test" in its name
+    Sources inside("C:/my test/store");
+    const Evidence e = findEvidence("Error: EPERM: operation not permitted, rename 'C:\\Temp\\r1\\k\\data.tmp' -> 'C:\\Temp\\r1\\k\\data.db'\n    at save (C:/my test/store/src/store.js:3:5)\n", held, inside);
+    CHECK(e.countsAsFinding() && e.where == "C:/my test/store/src/store.js:3");
+    // what stands in front of a place is not a part of it
+    CHECK(findEvidence("EPERM: operation not permitted, rename 'C:\\Temp\\r1\\k\\data.db' -> 'b'\n    at save C:\\w: in src/store.js:3:5\n", held, src).where == "src/store.js:3");
+
+    // The temp folder of a test, as Go and pytest name it. Both were run to see these names.
+    using E = FileEvent;
+    auto found = [&](const string& name, const string& own, const string& folder, Sources& sources, const string& passes = {}) {
+        std::vector<Run> runs;
+        for (const char* holder : {"", "shared"}) {
+            Run r;
+            r.holder = holder;
+            r.results.tests = {{name, *holder ? Status::Fail : Status::Pass, *holder ? "got 500\n" : "", own}};
+            if (!passes.empty()) r.results.tests.push_back({passes, Status::Pass, ""});
+            r.roots = {"C:\\t\\3"};
+            r.record.allowDelete = true;
+            const string file = string("C:\\t\\") + (*holder ? "3" : "1") + "\\" + folder + "\\db.json";
+            r.record.events = {{E::Added, 1, file, {}}, {E::Added, 9, file + ".tmp-5", {}}};
+            if (*holder) r.record.holds = {{file, 1, 201}}, r.held = 1;
+            else r.record.events.push_back({E::Renamed, 10, file + ".tmp-5", file});
+            r.heldPaths = {file};
+            runs.push_back(r);
+        }
+        return compare({runs[0]}, {runs[1]}, sources).findings.size() == 1;
+    };
+    const string longName = "TestDial/" + string(90, 'a');
+    for (const auto& [name, folder] : std::vector<std::pair<string, string>>{{"TestDial/::1", "TestDial19\\001"}, {"TestDial/a::b", "TestDialab7\\001"}, {"TestDial/a:b", "TestDialab7\\001"}, {"TestDial/\"q\"", "TestDialq7\\001"}, {"TestDial/[::1]:80", "TestDial1807\\001"},
+                                                                             {"TestDial/k=v", "TestDialk=v7\\001"}, {"TestDial/\u00e9", "TestDial\u00e97\\001"}, {longName, "TestDial" + string(55, 'a') + "7\\001"}, {longName, "TestDial" + string(90, 'a') + "7\\001"}})
+        for (const string& own : {string(), name}) {
+            CHECK(found((own.empty() ? "m/dial " : "m/dial.") + name, own, folder, none));
+            CHECK(!found((own.empty() ? "m/dial " : "m/dial.") + name, own, folder, src));   // the test renames a file itself
+        }
+    CHECK(!found("m/dial TestDial/a:b", "", "TestDialac7\\001", none));
+    // "TestDial1907" may be the folder of TestDial or of TestDial/1, and "test_load20" that of test_load or test_load2.
+    CHECK(!found("m/dial TestDial/a", "", "TestDial1907\\001", none, "m/dial TestDial/1") && found("m/dial TestDial/a", "", "TestDial1907\\001", none));
+    CHECK(found("m/dial TestDial/a", "", "TestDial2907\\001", none, "m/dial TestDial/1") && found("m/dial TestDial/1/a", "", "TestDial1907\\001", none, "m/dial TestDial/1"));
+    CHECK(!found("m/dial TestDial", "", "TestDial1907\\001", none, "m/dial TestDial1") && found("m/dial TestDial1", "", "TestDial1907\\001", none, "m/dial TestDial"));
+    CHECK(!found("a.py::test_load", "", "test_load20", none, "a.py::test_load2") && found("a.py::test_load2", "", "test_load20", none, "a.py::test_load") && found("a.py::test_load", "", "test_load0", none, "a.py::test_load2"));
+    for (const auto& [name, folder] : std::vector<std::pair<string, string>>{{"test_\u00f6de", "test_\u00f6de0"}, {"test_\u4fdd\u5b58[::1]", "test_\u4fdd\u5b58___1_0"}, {"test_\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7", "test_\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e7\u00e70"}}) {
+        CHECK(found("tests/test_net.py::" + name, "", folder, none));
+        CHECK(found("tests.test_net." + name, name, folder, none));
+    }
+    const Results r = readPytest("____ test_\u4fdd\u5b58[::1] ____\ntests\\test_x.py:4: PermissionError\n==== short ====\nFAILED tests/test_x.py::test_\u4fdd\u5b58[::1] - x\n");
+    CHECK(r.tests.size() == 1 && contains(r.tests[0].detail, "test_x.py:4"));
+    fs::remove_all(top);
+}
+
 static void stopped() {
     using E = FileEvent;
     using C = StoppedCall;
@@ -2249,6 +2314,7 @@ static void usedByHand() {
 
 int main() {
     namesAround();
+    namesWithBlanks();
     stopped();
     usedByHand();
     commands();
