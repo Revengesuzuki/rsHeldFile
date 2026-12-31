@@ -1111,11 +1111,12 @@ The measurements above were not computed again with these changes.
 
 ## Eleventh review from start to end, 31 December 2026
 
-All of `src`, `unit.cpp`, `matrix.cpp`, `sample.cpp`, `windows_tests.cpp`, the README, `ci.yml` and `action.yml` were read line by line. Three faults, so this is no clean round. Each was shown by a unit test that failed before the change:
+All of `src`, `unit.cpp`, `matrix.cpp`, `sample.cpp`, `windows_tests.cpp`, the README, `ci.yml` and `action.yml` were read line by line. Four faults, so this is no clean round. Each was shown by a unit test that failed before the change:
 
 - The path of a source file was cut at the last blank in front of it. Go and Python are in `C:\Program Files` unless somebody chooses another folder. After a panic the report then named `Files/Go/src/runtime/panic.go`, and a call of the test became a finding. The same happened when a test called `shutil.rmtree` itself and pytest printed the place. That came with the ninth review, which looks whether such a file is in the project, and a piece of a path seemed to be. In 0.6.11 a folder in front of the project, such as `C:\my test`, could have the opposite effect. The machines of GitHub have both programs in a folder without a blank, so no run showed it.
 - The names of the temp folders were compared with names that Go and pytest do not give. Go leaves out signs such as `:`, `"` and `*`, and newer versions cut the name after 64 bytes. pytest keeps letters outside of ASCII. Both were run to see the names, Go 1.27.5 also in its source. Such a test was listed without its cause.
 - The tenth review looked at `::` in the parameters of pytest and not at the subtests of Go. In `TestDial/::1` the tool took `1` for the function, so it did not see that the test renames a file itself.
+- `TestDial1907` can be the folder of `TestDial` or of `TestDial/1`, and `test_load20` that of `test_load` or `test_load2`. The first fit was taken, so a test could get the file of another one. The new Windows test showed it: it passed, but its report had the wrong folder. Where two fit, no file is named now. With 20,000 subtests that have numbers as names, a tenth of them failed and 300 blocked renames, the old code tied all 2,000 to such a folder, the new one ties 2.
 
 The Windows tests now have such names with the real Go and pytest. A Go or Python in `C:\Program Files` was not tried there, only its output in the unit tests. A path on a network drive (`\\server\my share`) is still cut at the blank. 60,000 rounds of random names and output, under the address and undefined behaviour sanitizers, found nothing more. The measurements above were not computed again.
 
@@ -1125,8 +1126,8 @@ The Windows tests now have such names with the real Go and pytest. A Go or Pytho
 |---|---|
 | The feature, tried on real programs | done, by scripts. Nobody used it by hand |
 | Tests on Windows | done with the code of the eleventh review, in pull request 28 |
-| A clean review from start to end | open, the eleventh review found three faults |
-| No harm, with the new code | done with the code of the tenth review (`11dcf47`): 19 calls, 87 entries. The only difference are the files of the program in the two temp folders that `use` leaves and names. Nothing left running, no connection. Except for what is waiting |
+| A clean review from start to end | open, the eleventh review found four faults |
+| No harm, with the new code | done with the code of the eleventh review (`39a86c5`): 19 calls, 87 entries. The only difference are the files of the program in the two temp folders that `use` leaves and names. Nothing left running, no connection. Except for what is waiting |
 | Package on a clean machine, every command of the README | done |
 | Action in another repository, with and without `options` | done, with 0.6.11 and with `main` at `8cb7adb` |
 | The tool is stopped in the middle, Ctrl+C with `use` | waiting for the owner's approval |
