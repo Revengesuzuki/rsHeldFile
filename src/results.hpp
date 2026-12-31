@@ -34,5 +34,9 @@ Results readCargo(std::string_view output);
 Results readUnittest(std::string_view output);
 Results readJunit(std::string_view xml);
 
+// Where do the parameters begin that pytest puts behind a name, "[::1]" in "a.py::test_save[::1]"? There may be
+// anything in them. The length of the name if it has none.
+size_t parametersAt(std::string_view test);
+
 // format "auto" tries every text reader. If none finds a test, the command as a whole is the only test.
 Results readOutput(std::string_view format, std::string_view output, unsigned exitCode);

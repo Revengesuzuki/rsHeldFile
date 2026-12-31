@@ -69,7 +69,8 @@ void addFileFailures(std::unordered_map<string, const TestResult*>& results, con
 
 // The test's function: "testsave" for "pkg TestSave/sub", "test_save" for "a.py::TestC::test_save[x]"
 string shortName(const string& test) {
-    string s = test.substr(0, test.find_first_of("[/", test.rfind("::") == string::npos ? test.rfind(' ') + 1 : test.rfind("::")));
+    const string before = test.substr(0, parametersAt(test));
+    string s = test.substr(0, test.find_first_of("[/", before.rfind("::") == string::npos ? before.rfind(' ') + 1 : before.rfind("::")));
     size_t cut = s.find_last_of(": ");
     return lower(cut == string::npos ? s : s.substr(cut + 1));
 }
@@ -177,7 +178,7 @@ private:
     // Go and pytest name a test's temp folder after the test and add a number: "TestSave123",
     // "TestSaveweb7" for "TestSave/web", and "test_save_a_0" for "test_save[a]".
     static std::vector<string> folderNames(const TestResult& t) {
-        size_t colons = t.name.rfind("::");
+        size_t colons = std::string_view(t.name).substr(0, parametersAt(t.name)).rfind("::");
         bool pytest = colons != string::npos || !t.own.empty(), go = colons == string::npos;   // JUnit XML may come from either
         string name = lower(!t.own.empty() ? t.own : t.name.substr(pytest ? colons + 2 : t.name.rfind(' ') + 1)), word, joined;
         if (!name.starts_with("test") || name.size() < 5) return {};

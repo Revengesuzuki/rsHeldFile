@@ -1517,6 +1517,7 @@ Evidence findCrash(string_view output, const std::vector<string>& held, Sources&
             if (!p || lines[j][0] != '\t') continue;
             string path = normalPath(p->path);
             if (!sources.isOwn(path) && (contains(path, "\\src\\runtime\\") || contains(path, "\\src\\testing\\"))) continue;
+            if (path.starts_with("runtime\\") || path.starts_with("testing\\")) continue;   // with -trimpath
             // A test may panic with an error that the project returned, so its source decides.
             if (!path.ends_with("_test.go")) decide(e, Origin::Project, *p);
             else if (!originFromReport(e, lines[j], sources, {".go"}, {})) decide(e, Origin::Test, *p);

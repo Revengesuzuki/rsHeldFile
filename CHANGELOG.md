@@ -19,6 +19,8 @@ Dates are the release dates. Every version runs on 64-bit Windows only.
 - The tool ended with a crash if the tests made a file such as `.tmp-12` in a folder below one whose name has 21 letters. It took them for files of Vitest and read past the end of the name. The tests were stopped as well, and the tool's temp folder stayed.
 - pytest: a fixture with `autouse=True` on a line of its own was not seen as one that every test gets. If it deleted files, the delete could be taken for the program's.
 - Python projects with their code in a folder `lib`: the tool took such files for Python's own library, so failures of the project were listed as the test's own.
+- pytest: if a parameter of a test had `::` in it, as in `test_save[::1]`, the text of its failure was not read from the output, its temp folder was not recognised, and a rename that the test made itself could be listed as a failure of the project. The last also happened with a blank in a parameter if the results came from JUnit XML.
+- Go: after a panic in a program built with `-trimpath`, the report named a file of Go itself, and a call of the test was listed as a failure of the project.
 - Go projects with a folder `src\runtime` or `src\testing`: after a panic the report could name a place further up, or call it the test's own.
 
 ## 0.6.11 (31 December 2026)

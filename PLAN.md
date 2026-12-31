@@ -1100,14 +1100,23 @@ All of `src`, `unit.cpp`, the README, `ci.yml` and `action.yml` were read line b
 
 The measurements above were not computed again with the first change. It can only turn a test's own failure into one of the project, for files below a folder `lib`.
 
+## Tenth review from start to end, 31 December 2026
+
+`matrix.cpp`, `sample.cpp`, `windows_tests.cpp`, all of `src`, the README, `ci.yml` and `action.yml` were read line by line, `unit.cpp` was not. Two faults, so this is no clean round. Each was shown by a unit test that failed before the change:
+
+- pytest puts the parameters of a test behind its name, and they may have `::` in them, as in `test_save[::1]`. The tool looked for the last `::` to find the function. So the text of such a failure was not read, the temp folder of the test was not recognised, and a rename in the test itself could become a finding. The heading was checked with the current pytest. With JUnit XML a blank in a parameter had the last of these effects.
+- `go test -trimpath` prints `runtime/panic.go` without a folder in front. The report took that for the place of the panic, so a call of the test became a finding.
+
+The measurements above were not computed again with these changes.
+
 ## Gate for 1.0.0, 31 December 2026
 
 | What | State |
 |---|---|
 | The feature, tried on real programs | done, by scripts. Nobody used it by hand |
-| Tests on Windows | after the ninth review: see the last pull request |
-| A clean review from start to end | open, the ninth review found three faults |
-| No harm, with the new code | to be done again. Done with the code of the eighth review (`e5e37cc`): 19 calls, 87 entries, no difference, nothing left running, no connection. Except for what is waiting |
+| Tests on Windows | done with the code of the tenth review, in pull request 27 |
+| A clean review from start to end | open, the tenth review found two faults |
+| No harm, with the new code | done with the code of the tenth review (`11dcf47`): 19 calls, 87 entries. The only difference are the files of the program in the two temp folders that `use` leaves and names. Nothing left running, no connection. Except for what is waiting |
 | Package on a clean machine, every command of the README | done |
 | Action in another repository, with and without `options` | done, with 0.6.11 and with `main` at `8cb7adb` |
 | The tool is stopped in the middle, Ctrl+C with `use` | waiting for the owner's approval |
