@@ -165,8 +165,12 @@ public:
 
 private:
     string prepare();
+    static bool within(const wstring& folder, const wstring& other) {   // or the same
+        const wstring start = other.ends_with(L"\\") ? other : other + L"\\";   // "C:\\" has one already
+        return _wcsnicmp((folder + L"\\").c_str(), start.c_str(), start.size()) == 0;
+    }
     bool covered(const wstring& folder) const {
-        return std::any_of(watched.begin(), watched.end(), [&](const wstring& w) { return _wcsnicmp((folder + L"\\").c_str(), (w + L"\\").c_str(), w.size() + 1) == 0; });
+        return std::any_of(watched.begin(), watched.end(), [&](const wstring& w) { return within(folder, w); });
     }
     bool run(int holder, Run& out, string& error, const std::vector<wstring>& command);   // holder: -1 plain, else index into o.holders
     bool runAlone(Verdict& v, const Run& after, double limit, Sources& sources, string& error);
@@ -218,7 +222,10 @@ bool Session::run(int holderIndex, Run& r, string& error, const std::vector<wstr
     if (holderIndex >= 0) r.holder = holderName(o.holders[holderIndex]);
     std::vector<wstring> folders = watched;
     if (!covered(temp)) folders.push_back(temp);
-    if (!holder.start(folders, error)) return false;
+    std::vector<wstring> outer;   // a folder in another one would give every notice twice
+    for (const wstring& f : folders)
+        if (std::none_of(folders.begin(), folders.end(), [&](const wstring& o) { return &o != &f && within(f, o); })) outer.push_back(f);
+    if (!holder.start(outer, error)) return false;
     FILETIME now;
     GetSystemTimeAsFileTime(&now);
     ULONGLONG since = (ULONGLONG)now.dwHighDateTime << 32 | now.dwLowDateTime;

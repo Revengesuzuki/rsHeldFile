@@ -90,6 +90,8 @@ void Holder::stop() {
     wake.notify_all();
     for (std::thread& t : threads) t.join();
     threads.clear();
+    // Each folder has a thread and a list of its own. What happened first has to stand first.
+    std::stable_sort(events.begin(), events.end(), [](const FileEvent& a, const FileEvent& b) { return a.ms < b.ms; });
     for (Open& o : open) CloseHandle(o.handle);
     open.clear();
     missed += (int)waiting.size();
