@@ -25,6 +25,7 @@ Dates are the release dates. Every version runs on 64-bit Windows only.
 - `--dir` and a program with a relative path, such as `.\build\tests.exe`: if the folder that the tool was started in had such a program too, that one ran.
 - A blank in front of the command, quotes around the program or an `&` right behind it led around the lookup in `PATH`.
 - A program that a test left running outside of the job, and that never stopped printing, kept the tool waiting.
+- The notices about files in the temp folder and in the project were not in the order of time, and with `--watch` for a folder around the project each of them came twice. Both could lead to a wrong or a missing entry in the report.
 - In rare cases the tool could wait forever at the end of a run.
 - One line in another encoding damaged the letters outside of ASCII in all other lines of the output.
 - Thousands of nested folders, blocked renames, failed pytest tests or Cargo programs could crash the tool or keep it busy for minutes to hours.

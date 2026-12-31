@@ -942,6 +942,8 @@ Everything in `src`, the action and the workflow was read again. The parsers got
 
 The worst one: the action failed without `options`, the way the README shows it. The workflow had only tried it with options. Releases up to 0.6.8 have this problem. With `options: --runs 2`, which is the default, they work.
 
+On Windows Server 2025 the tests also run a program that leaves the job and never stops printing, a project with a folder that leads back to itself, 3000 nested folders in the temp folder, and programs in the project folder with the name of a real one. Not tried: a drive other than NTFS on Windows, a network drive, a runner without CMake on Windows, and running out of memory.
+
 This review is not clean either, so the count of clean reviews starts again at zero.
 
 ## Next
