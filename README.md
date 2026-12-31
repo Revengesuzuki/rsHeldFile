@@ -225,11 +225,11 @@ Only the first row was drawn at random from all projects. The others were picked
 - Tests run up to seven times, and those that run again alone up to ten times. Whatever they do outside their temp folder happens as often.
 - `use` is told about most stopped calls, not all. A rename that follows the last of many small writes at once can slip through: in one test 6 of 200 did, and none of 200 after a change. Windows also refuses to tell about some files, 28 of 4,674 in a trial. The report counts those.
 - If you stop the tool before it is done, its temp folder `rsheldfile-<number>` stays in `TEMP`. You can delete it.
-- `use` removes the temp folder of the program when the program and those that it started have ended. It does not see one that left the Windows job it was started in. If such a program still runs, its files in that folder can vanish.
+- `use` leaves the files in the temp folder of the program alone, as Windows would, and the report says where they are. It removes that folder only if it is empty in the end.
 - If thousands of tests fail while files are held, comparing the runs can take minutes.
 - In a command with several parts, such as `"cd app && go test"`, cmd looks for each program in the current folder first, as it always does. Only the first word of the command is safe from a program of that name in the project.
 
-The tool opens files for reading only, except for those that it saves with `--keep`. There it replaces files that an earlier run saved. It creates one temp folder and removes it at the end. With `use` that folder stays if the program is still running at the end. On every other drive that it watches, it makes a small folder for a moment, to see if holding files works there. It runs your tests, and they can do whatever they like, so run a project that you do not trust in a virtual machine.
+The tool opens files for reading only, except for those that it saves with `--keep`. There it replaces files that an earlier run saved. It creates one temp folder and removes it at the end. With `use` that folder stays if the program is still running at the end or left files in it. On every other drive that it watches, it makes a small folder for a moment, to see if holding files works there. It runs your tests, and they can do whatever they like, so run a project that you do not trust in a virtual machine.
 
 ## Related work
 

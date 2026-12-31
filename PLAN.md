@@ -1088,16 +1088,26 @@ All of `src`, `ci.yml`, `action.yml`, `windows_tests.cpp` and `sample.cpp` were 
 - The list of files that belong to test runners knows Vitest's `.tmp-<13 digits>-...` in a folder below one with a name of 21 letters. For a shorter name, such as `.tmp-12` in `abcdefghijklmnopqrstu\client`, it read past the end of the name. The exception came up in the thread that watches a folder, so the whole tool ended, and with it the tests of the user. In `run` and in `use`. Shown by a unit test and by one with the real program on Windows, which both failed before the change.
 - If `use` ended early with an exception, for instance without memory, it removed the temp folder of a program that was still running. Now the folder stays in that case. No test shows this one.
 
-Not changed: a program that `use` starts can start another one outside of its job. The tool does not see that one, and removes the temp folder when the first program has ended.
+Not changed then: a program that `use` starts can start another one outside of its job. The tool does not see that one, and removes the temp folder when the first program has ended. The ninth review changed it.
+
+## Ninth review from start to end, 31 December 2026
+
+All of `src`, `unit.cpp`, the README, `ci.yml` and `action.yml` were read line by line. Of `windows_tests.cpp` and `sample.cpp` only the parts about `use` were read, of `matrix.cpp` nothing. Three faults, so this is no clean round. Each was shown by a unit test that failed before the change:
+
+- Every Python file below a folder `lib` was taken for Python's own library, also `src\lib\store.py` in the project. The report then said that the test's own cleanup had failed, and the finding was lost. Now a file in the project or its repository belongs to Python only if `os.py` is in that `lib` too.
+- The same with Go: after a panic, places in `src\runtime` and `src\testing` were skipped, also those of the project.
+- `use` deleted the temp folder of the program, although a program that had left the job could still run from there, such as an updater. Without the tool those files would stay in `TEMP`, so now they stay with it as well, and the report says where. Only an empty folder is removed. A list of the processes that leave the job was thought of too, but it cannot be complete.
+
+The measurements above were not computed again with the first change. It can only turn a test's own failure into one of the project, for files below a folder `lib`.
 
 ## Gate for 1.0.0, 31 December 2026
 
 | What | State |
 |---|---|
 | The feature, tried on real programs | done, by scripts. Nobody used it by hand |
-| Tests on Windows | green after the eighth review, in pull request 25 |
-| A clean review from start to end | open, the eighth review found two faults |
-| No harm, with the new code | done with the code of the eighth review (`e5e37cc`): 19 calls, 87 entries, no difference, nothing left running, no connection. Except for what is waiting |
+| Tests on Windows | after the ninth review: see the last pull request |
+| A clean review from start to end | open, the ninth review found three faults |
+| No harm, with the new code | to be done again. Done with the code of the eighth review (`e5e37cc`): 19 calls, 87 entries, no difference, nothing left running, no connection. Except for what is waiting |
 | Package on a clean machine, every command of the README | done |
 | Action in another repository, with and without `options` | done, with 0.6.11 and with `main` at `8cb7adb` |
 | The tool is stopped in the middle, Ctrl+C with `use` | waiting for the owner's approval |
