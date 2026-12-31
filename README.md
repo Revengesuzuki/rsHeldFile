@@ -264,6 +264,7 @@ Only the first row was drawn at random from all projects. The others were picked
 - pytest leaves what a program prints out of its JUnit XML. A program that only prints its error is found more often with `pytest -rA`, or with `-o junit_logging=all`. jest-junit and Node's own JUnit reporter leave it out too, and `includeConsoleOutput` of jest-junit does not help, because it does not say which test printed what.
 - Node, Mocha and most JUnit XML files do not say which folder a test uses. A hidden rename is tied to such a test only if its error message contains the path. With Mocha, printing the path in the test is enough. For Cargo, `unittest`, Jest and Vitest the same is true if the test cannot run alone.
 - If a helper in your tests renames or deletes files, a failure can land in the wrong list.
+- Go and pytest put a number behind the name of a test to name its temp folder. If the tests have numbers in their names too, as in `TestSave/1` and `TestSave/12`, a folder can fit both. A hidden rename or delete is then not tied to a test.
 - Failures can come and go between runs. In three projects a longer `--hold` hardly changed that.
 - A held run can leave files in the project that a test could not delete, and they may stop the runner in the next run. The report then lists them. The tool never deletes files in your project.
 - Tests run up to seven times, and those that run again alone up to ten times. Whatever they do outside their temp folder happens as often.
