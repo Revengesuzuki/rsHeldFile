@@ -13,6 +13,7 @@ std::string systemText(DWORD error);           // in the language Windows runs i
 std::wstring fullPath(const std::wstring& p);  // absolute, long names, no trailing backslash
 std::string driveInfo(const std::wstring& path);   // "D: NTFS"
 bool sameDrive(const std::wstring& a, const std::wstring& b);
+bool within(const std::wstring& folder, const std::wstring& other);   // or the same; both as fullPath gives them
 std::string windowsVersion();
 
 // Deletes a folder this program made. Links inside it are removed, never followed.

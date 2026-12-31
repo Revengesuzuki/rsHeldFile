@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <utility>
 
 #include "text.hpp"
 
@@ -34,12 +35,19 @@ double sinceCreation(HANDLE h) {
     return (ticks(now) - ticks(info.ftCreationTime)) / 1e4;
 }
 
+// A file that is being deleted goes on until its last handle is closed. Nothing more can happen to it.
+bool goneSoon(HANDLE h) {
+    FILE_STANDARD_INFO info{};
+    return GetFileInformationByHandleEx(h, FileStandardInfo, &info, sizeof info) && (info.DeletePending || info.NumberOfLinks == 0);
+}
+
 }   // namespace
 
-Holder::Holder(bool allowDelete, int holdMs, std::vector<std::wstring> names)
+Holder::Holder(bool allowDelete, int holdMs, std::vector<std::wstring> names, bool tell)
     : share(FILE_SHARE_READ | FILE_SHARE_WRITE | (allowDelete ? FILE_SHARE_DELETE : 0)), holdMs(holdMs), skip(std::move(names)) {
     for (std::wstring& s : skip) CharLowerBuffW(s.data(), (DWORD)s.size());
     skipped.resize(skip.size());
+    if (tell) port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1);
 }
 
 int Holder::skippedBy(const std::wstring& path) const {
@@ -63,6 +71,7 @@ bool Holder::start(const std::vector<std::wstring>& folders, std::string& error)
                 return false;
             }
     threads.emplace_back(&Holder::work, this);
+    if (port) listener = std::thread(&Holder::listen, this);
     return true;
 }
 
@@ -92,8 +101,14 @@ void Holder::stop() {
     threads.clear();
     // Each folder has a thread and a list of its own. What happened first has to stand first.
     std::stable_sort(events.begin(), events.end(), [](const FileEvent& a, const FileEvent& b) { return a.ms < b.ms; });
-    for (Open& o : open) CloseHandle(o.handle);
+    for (Open& o : open) release(o);
     open.clear();
+    if (listener.joinable()) {
+        PostQueuedCompletionStatus(port, 0, 0, nullptr);
+        listener.join();
+    }
+    if (port) CloseHandle(port);
+    port = nullptr;
     missed += (int)waiting.size();
     waiting.clear();
 }
@@ -192,7 +207,7 @@ void Holder::found(const std::wstring& path, bool renamed) {
         if (tooMany(path)) { letThrough++; return; }
         active[path] = true;
     }
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, noFollow, nullptr);
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, port ? noFollow | FILE_FLAG_OVERLAPPED : noFollow, nullptr);
     if (h != INVALID_HANDLE_VALUE) { keep(h, path, renamed); return; }
     DWORD e = GetLastError();
     std::lock_guard g(m);
@@ -209,10 +224,23 @@ void Holder::found(const std::wstring& path, bool renamed) {
 }
 
 void Holder::keep(HANDLE h, const std::wstring& path, bool renamed) {
+    Told* t = nullptr;
+    const long long now = (long long)GetTickCount64();
+    if (port) {   // first of all, because the program may be about to rename the file
+        t = new Told;
+        t->handle = h;
+        t->path = utf8(path);
+        t->from = now;
+        std::lock_guard g(mt);
+        told.insert(t);
+        SetFileCompletionNotificationModes(h, FILE_SKIP_COMPLETION_PORT_ON_SUCCESS);
+        if (!CreateIoCompletionPort(h, port, 0, 0)) t->error = GetLastError();
+        else if (!ask(*t, false)) askLater(*t, 5);
+    }
     double delay = sinceCreation(h);
     std::lock_guard g(m);
-    files.push_back({utf8(path), delay, renamed, (long long)GetTickCount64()});
-    open.push_back({h, GetTickCount64() + holdMs});
+    files.push_back({utf8(path), delay, renamed, now});
+    open.push_back({h, (ULONGLONG)now + holdMs, t});
     active.erase(path);
     wake.notify_all();
 }
@@ -223,17 +251,17 @@ void Holder::work() {
     while (!stopping) {
         ULONGLONG now = GetTickCount64();
         while (!open.empty() && open.front().until <= now) {
-            HANDLE h = open.front().handle;
+            Open o = open.front();
             open.pop_front();
             lock.unlock();
-            CloseHandle(h);
+            release(o);
             lock.lock();
         }
         for (size_t n = waiting.size(); n-- > 0;) {
             Waiting w = waiting.front();
             waiting.pop_front();
             lock.unlock();
-            HANDLE h = CreateFileW(w.path.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, noFollow, nullptr);
+            HANDLE h = CreateFileW(w.path.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, port ? noFollow | FILE_FLAG_OVERLAPPED : noFollow, nullptr);
             DWORD e = GetLastError();
             if (h != INVALID_HANDLE_VALUE) keep(h, w.path, w.renamed);
             lock.lock();
@@ -249,4 +277,115 @@ void Holder::work() {
         else if (!open.empty()) wake.wait_for(lock, std::chrono::milliseconds(open.front().until > now ? open.front().until - now : 0));
         else wake.wait(lock, [this] { return stopping || !open.empty() || !waiting.empty(); });
     }
+}
+
+// What Windows calls an oplock tells the holder of a file that a call of somebody else would fail because of
+// its handle, and what that call wanted. The call waits for our answer, so there has to be one every time, and
+// at once. A closed handle is an answer too, but then the call would go through.
+
+void Holder::release(const Open& o) {
+    if (!o.told) {
+        CloseHandle(o.handle);
+        return;
+    }
+    std::lock_guard g(mt);
+    if (o.told->error && (!o.told->handle || !goneSoon(o.told->handle))) unheard++, refused[o.told->error]++;
+    if (o.told->handle) CloseHandle(o.told->handle);
+    o.told->handle = nullptr;
+    if (!o.told->pending) told.erase(o.told), delete o.told;   // otherwise the end of the request is still to come
+}
+
+// Asks to be told, or answers that the other call may go on. Needs mt.
+bool Holder::ask(Told& t, bool answer) {
+    t.o = {};
+    t.in = {REQUEST_OPLOCK_CURRENT_VERSION, sizeof t.in, answer ? 0u : DWORD(OPLOCK_LEVEL_CACHE_READ | OPLOCK_LEVEL_CACHE_HANDLE), DWORD(answer ? REQUEST_OPLOCK_INPUT_FLAG_ACK : REQUEST_OPLOCK_INPUT_FLAG_REQUEST)};
+    t.out = {};
+    const bool now = DeviceIoControl(t.handle, FSCTL_REQUEST_OPLOCK, &t.in, sizeof t.in, &t.out, sizeof t.out, nullptr, &t.o);
+    const DWORD e = now ? 0 : GetLastError();
+    t.pending = e == ERROR_IO_PENDING;
+    t.error = t.pending ? 0 : e;
+    return now || t.pending;
+}
+
+void Holder::askLater(Told& t, int ms) {
+    t.again = GetTickCount64() + ms;
+    PostQueuedCompletionStatus(port, 0, 1, nullptr);   // listen() may be asleep
+}
+
+// Returns true if the program writes to the file at the moment.
+bool Holder::heard(Told& t, bool ok) {
+    t.pending = false;
+    if (!t.handle) {
+        told.erase(&t);
+        delete &t;
+        return false;
+    }
+    if (!ok) {
+        t.error = GetLastError();
+        askLater(t, 5);
+        return false;
+    }
+    const long long now = (long long)GetTickCount64();
+    const REQUEST_OPLOCK_OUTPUT_BUFFER out = t.out;
+    // A write takes the right to read ahead as well. If only the right to keep the handle is asked back, the
+    // handle is in the way of the call.
+    const bool stopped = (out.OriginalOplockLevel & OPLOCK_LEVEL_CACHE_HANDLE) && (out.NewOplockLevel & (OPLOCK_LEVEL_CACHE_HANDLE | OPLOCK_LEVEL_CACHE_READ)) == OPLOCK_LEVEL_CACHE_READ;
+    if ((out.Flags & REQUEST_OPLOCK_OUTPUT_FLAG_ACK_REQUIRED) && !ask(t, true)) {
+        CloseHandle(t.handle);   // or the program would wait forever
+        t.handle = nullptr;
+        return false;
+    }
+    if (stopped) {
+        const bool said = out.Flags & REQUEST_OPLOCK_OUTPUT_FLAG_MODES_PROVIDED;
+        const DWORD a = said ? out.AccessMode : 0;
+        const StoppedCall::Kind kind = !said ? StoppedCall::Replace
+                                       : a & DELETE ? (a & SYNCHRONIZE ? StoppedCall::Rename : StoppedCall::Delete)
+                                       : a & (FILE_WRITE_DATA | FILE_APPEND_DATA) ? StoppedCall::Write : StoppedCall::Read;
+        calls.push_back({kind, now, t.from, t.from + holdMs, t.path});
+        // The call looks at the handles once more after our answer. If we asked at once, it could find us in its
+        // way again, and so on without an end.
+        t.again = now + 1;
+        return false;
+    }
+    if (!t.pending && !ask(t, false)) askLater(t, 5);
+    return true;
+}
+
+void Holder::listen() {
+    using Clock = std::chrono::steady_clock;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    // Every write ends the request, and the last write may be followed by the rename at once. To be asked again
+    // in time this thread stays awake for a moment after each of them.
+    Clock::time_point awake{};
+    for (bool last = false;;) {
+        bool waits = false;
+        const bool busy = Clock::now() < awake;
+        if (!busy) {
+            std::lock_guard g(mt);
+            const ULONGLONG now = GetTickCount64();
+            for (Told* t : told) {
+                if (!t->again) continue;
+                if (t->handle && t->again > now) { waits = true; continue; }
+                t->again = 0;
+                if (t->handle && !t->pending && !ask(*t, false)) t->again = now + 5, waits = true;
+            }
+            if (last && told.empty()) return;
+        }
+        DWORD n;
+        ULONG_PTR key = 0;
+        OVERLAPPED* o = nullptr;
+        const BOOL ok = GetQueuedCompletionStatus(port, &n, &key, &o, busy ? 0 : waits ? 1 : last ? 5000 : INFINITE);
+        if (!o) {
+            if (ok && key == 0) last = true;   // stop() has closed all handles
+            else if (!ok && last && !waits && !busy) return;
+            continue;
+        }
+        std::lock_guard g(mt);
+        if (heard(*CONTAINING_RECORD(o, Told, o), ok)) awake = Clock::now() + std::chrono::microseconds(300);
+    }
+}
+
+std::vector<StoppedCall> Holder::newCalls() {
+    std::lock_guard g(mt);
+    return std::exchange(calls, {});
 }

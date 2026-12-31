@@ -2,6 +2,12 @@
 
 Dates are the release dates. Every version runs on 64-bit Windows only.
 
+## 1.0.0 (not released yet)
+
+### Added
+
+- `rsheldfile use --watch <folder> -- <program>` starts a program, holds its new files while somebody uses it, and lists the calls that a held file stopped: which file, when, and whether the program got it done later. It needs no tests and no run to compare with, because Windows tells the holder of a file about such calls.
+
 ## 0.6.11 (31 December 2026)
 
 ### Changed

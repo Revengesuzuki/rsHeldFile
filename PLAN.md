@@ -993,10 +993,59 @@ Not tried: the same comparison on Windows and with the action, what stays behind
 
 This review found faults, so the count of clean reviews stays at zero.
 
+## 1.0.0: hold files while somebody uses a program, 31 December 2026
+
+**Is it needed?** Two web searches for the error messages turned up 15 reports about programs that people use through a window or as a tool with settings: editors, browsers and their add-ons, drawing and writing programs, file synchronisation. They show a rename or a delete of a freshly written file that failed on Windows: 12 a rename, one a delete, and in two the call is not shown. In one the developer could not reproduce it, and in one the settings were reset. Only the excerpts in the search results were read, not the whole threads, so it is not proven that another program held the file each time. One more report came from a test run, and six from libraries and command line tools. The calls in them are of the kinds in the table below. Two reports are out of reach: a rename to another drive, and Windows itself forbidding a folder to a program.
+
+**Is there a maintained tool for it?** Not one that was found. FileMeddler holds new files from a second console, was last changed in October 2023 and does not say what a held file stopped. There are tools that lock one file by hand, and a commercial profiler that can pretend a named file is locked. None of them lists the calls that failed.
+
+**How is the result judged without a plain run?** Not by guessing. A handle can carry what Windows calls an oplock of the kind read-handle. Before a call fails because of such a handle, Windows tells its owner and waits for an answer, and it says which access the call wanted. Tried on Windows Server 2025 before any code was written:
+
+| Call | Told | What Windows says about it |
+|---|---|---|
+| rename the held file | yes | access DELETE and SYNCHRONIZE |
+| delete it | yes | access DELETE |
+| rename another file onto it, also with POSIX semantics | yes | no access given |
+| rename its folder | yes | no access given |
+| open it for writing without sharing | yes | access to write |
+| write to it, overwrite it, read it | a message of another kind | |
+
+What became of the file is in the change notices. The rules, written down before the trial:
+
+- Not done later: the file was never renamed, deleted, replaced or written after the call. Exit code 1.
+- Done a moment later: it was, within 5 seconds after the holder let go.
+- Not clear: it was, but later than that. Or the program deleted the file it could not rename. Or a file with a similar name was renamed.
+- A call that went through while the file was held was not stopped. This happens with the `shared` holder.
+
+**Decisions.**
+
+- The answer to Windows has to come every time, or the program waits forever. If it cannot be given, the handle is closed.
+- After a stopped call the next request waits at least a millisecond. Windows looks at the handles once more after the answer, and an immediate request could stop the same call again and again. The first experiment hung there.
+- Every write ends the request. The tool asks again at once and stays awake for 0.3 ms after each write, because the rename may follow the last one directly.
+- `run` does not use this, so its results stay comparable with the measurements above.
+- `--watch` is required, and folders of many programs are refused. Otherwise the files of every other program on the machine would be held.
+- The temp folder of the program is a new one, as with `run`. The program is never ended by the tool.
+- Tests are not repeated in this mode, so one holder is used at a time, `strict` by default. It stops all that `shared` stops, and more.
+
+**Trial**, on a free Windows runner, 18 runs: nine programs with each holder. They were package managers and build tools that this README names, and programs of Windows itself, two of them with a window that a script opened, used with a few keys and closed. The log shows sums only, because what a single program does wrong is not published here. 4,674 files were held, 229 were missed and 422 let through.
+
+| The report said | Calls | Checked afterwards |
+|---|---|---|
+| not done later, in the watched folder | 51 | all 51 files were still there |
+| not done later, in the temp folder | 54 | not checked, the folder was gone by then |
+| done a moment later | 153 | 3 of the renamed ones existed again, made anew under the same name or not renamed; not looked into |
+| not clear | 25 | |
+
+Nine of the runs ended with exit code 1. The first trial had shown that Windows refused to tell about 635 of 4,652 files, probably because most were being written to at that moment. The tool now asks again every 5 ms, and 28 of 4,674 were left, with error 300 as the reason. In the test with 200 renames that follow a write at once, 194 were noticed at first and all 200 after the change.
+
+Nobody has used a program by hand with it yet, only scripts. Ctrl+C has not been tried either.
+
+**The same machine before and after.** 19 calls of the tool, with `run`, `check`, `use`, broken arguments, a test that is stopped by `--timeout`, a folder with 3,000 levels and a link that leads outside. They ran from a folder with a blank in its name, on a project with a Git repository, a read-only and a hidden file, links to files outside and 18 programs and libraries with the names of real ones. All 87 entries in the project, in the home and temp folders and behind the links had the same content, attributes, times and permissions afterwards. No process was left, and every file could be opened alone. The audit log of Windows has two programs that the tool started, the test program and `cmd.exe` from the system folder, none from the project, and no network connection of the tool. A download in the same minute shows up there, so the log worked. The action ran with and without `options`, and none of the 264 files in the workspace changed. Its build folders stay in `RUNNER_TEMP`.
+
 ## Next
 
 Main versions come out in order, 1.0.0, 2.0.0 and 3.0.0, and each brings one large feature that a user notices. Fixes, reviews and documents come out as 0.x. Target for the end of the work is 7 January 2027. No test is loosened for the date.
 
-1. What the fourth review did not try, see above. The measurement lacks one project with Go and one with Vitest.
-2. 1.0.0, planned: hold files while somebody uses a program by hand. Today the tool needs tests that pass. The bug reports it was made for come from people who used a program, and many programs have no test that saves a file. The tool would start any program, hold its new files, and list the renames and deletes that a held file stopped. Before any code: look for real reports that such a mode would have reproduced, and write down how the result is judged without a plain run to compare with. If that cannot be done without false alarms, choose another feature and write down why.
-3. Before each main version: tests on Windows, two reviews in a row without a finding, a trial on real projects, the comparison of files before and after with the new code, a package tried on a clean machine, and the action tried in another public repository.
+1. Before 1.0.0: what happens when the tool is stopped in the middle, and Ctrl+C with `use`. Hostile values for the `options` of the action. A review from start to end with the new code. The package on a clean machine, every command in the README, and the action in another public repository, with and without `options`.
+2. The measurement lacks one project with Go and one with Vitest. It needs a machine whose log is not public, because findings in other projects are not published here.
+3. 2.0.0 and 3.0.0: choose the feature the same way, from reports and with a test of the idea before any code.

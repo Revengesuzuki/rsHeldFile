@@ -269,3 +269,65 @@ string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {
     if (v.unchecked) out += "The last plain run gave no result for " + plural(v.unchecked, "changed test") + ", so what an earlier run left behind may be the cause there.\n";
     return printable(out);
 }
+
+const char* callName(StoppedCall::Kind kind) {
+    switch (kind) {
+    case StoppedCall::Delete: return "delete the file";
+    case StoppedCall::Rename: return "rename the file (or delete it)";
+    case StoppedCall::Replace: return "rename another file onto it (or rename its folder)";
+    case StoppedCall::Write: return "open the file for writing, alone";
+    default: return "open the file, alone";
+    }
+}
+
+int Use::exitCode() const {
+    if (std::any_of(files.begin(), files.end(), [](const StoppedFile& f) { return f.outcome == StoppedFile::Never; })) return 1;
+    return held == 0 ? 2 : 0;
+}
+
+string useReport(const Setup& s, const Use& u) {
+    string out = "\nrsheldfile " + s.version + ", " + s.windows + "\n";
+    out += u.holder + " holder, files held for " + std::to_string(s.holdMs) + " ms\n";
+    out += plural(u.held, "file") + " held in " + format("%.0f", u.seconds) + " s, " + std::to_string(u.missed) + " missed, " + std::to_string(u.letThrough) + " let through\n";
+    for (size_t i = 0; i < s.skip.size() && i < u.skipped.size(); i++)
+        out += "--skip " + s.skip[i] + (u.skipped[i] ? " left out " + plural(u.skipped[i], "file") + ".\n" : " matched no new file.\n");
+    if (u.lostEvents) out += "Windows dropped file notices " + plural(u.lostEvents, "time") + ", so some files were not held.\n";
+    if (u.unheard) out += "Windows did not tell about calls to " + plural(u.unheard, "held file") + (u.why.empty() ? "" : " (error " + u.why + ")") + ". Some that were stopped may be missing here.\n";
+
+    auto part = [&](StoppedFile::Outcome outcome, const string& title, const string& note) {
+        size_t all = 0;
+        for (const StoppedFile& f : u.files) all += f.outcome == outcome;
+        if (!all) return all;
+        out += "\n" + title + " (" + std::to_string(all) + ")\n" + (note.empty() ? "" : "  " + note + "\n");
+        size_t shown = 0;
+        for (size_t i = 0; i < u.files.size() && (s.showAll || shown < 20); i++) {
+            const StoppedFile& f = u.files[i];
+            if (f.outcome != outcome) continue;
+            shown++;
+            out += "\n  " + shorten(f.path, s) + "\n";
+            out += "    at         " + u.times[i] + "\n";
+            out += string("    a call to  ") + callName(f.kind) + "\n";
+            if (!f.how.empty()) out += "    later      " + f.how + (f.after < 100 ? ", less than 0.1 s" : ", " + format("%.1f s", f.after / 1000.0)) + " after the call\n";
+            else if (outcome == StoppedFile::Unclear) out += "    later      nothing that shows if it was tried again\n";
+        }
+        if (shown < all) out += "\n  and " + std::to_string(all - shown) + " more, shown with --all\n";
+        return all;
+    };
+    const size_t never = part(StoppedFile::Never, "STOPPED BY A HELD FILE AND NOT DONE LATER", "");
+    const size_t unclear = part(StoppedFile::Unclear, "Stopped by a held file, and not clear what the program did about it", "Not counted. Look whether the program lost something at that time.");
+    part(StoppedFile::Later, "Stopped at first, and done a moment later", "The program tried again, as it should.");
+
+    out += "\n";
+    if (u.held == 0) {
+        out += "NOT TESTED: no new file could be held in\n";
+        for (const string& f : u.folders) out += "    " + f + "\n";
+        out += "Name the folder where the program saves with --watch, and make it save something. If a copy of the program was\nrunning before, close it first: many programs hand over to it and end at once.\n";
+    } else if (never) {
+        out += plural(never, "file") + (never == 1 ? " was" : " were") + " in the way of a call that the program did not get done later.\n";
+    } else {
+        out += "No call was stopped for good.\n";
+    }
+    if (never || unclear) out += "This does not say which program made the call. Close others that use these folders before you try again.\n";
+    if (u.running) out += "The program is still running. Its temp folder stays, and you can delete it later: " + s.workFolder + "\n";
+    return printable(out);
+}

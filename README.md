@@ -20,6 +20,8 @@ FAILS ONLY WHILE A FILE IS HELD (1)
     seen at    store_test.go:12
 ```
 
+For a program without such tests there is `rsheldfile use`, which holds the new files [while you use it](#while-you-use-a-program).
+
 It runs on Windows only. Anywhere else it says so and exits with code 2.
 
 ## Which calls break
@@ -97,6 +99,40 @@ New files are held in the project folder and in a new temp folder that the tests
 
 - `--watch <folder>` adds another folder.
 - `--skip <name>` leaves files or folders alone, for example `--skip "@test_*"` when a held helper file stops the whole run. The report says how many files each name left out.
+
+## While you use a program
+
+Most reports of this kind come from people who saved a document or changed a setting, and many programs have no test for that.
+
+```
+rsheldfile use --watch "%APPDATA%\MyEditor" -- "C:\Program Files\MyEditor\editor.exe"
+```
+
+(`use` comes with version 1.0.0, which is not released yet. Until then [build the tool yourself](#getting-it). In PowerShell write `$env:APPDATA\MyEditor`.)
+
+This starts the program and holds each new file in that folder, and in the temp folder of the program. Save, change a setting, close the program. Each time a held file stops a call, a line appears at once, so you can see which click it was. The report comes when the program ends, or when you press Ctrl+C.
+
+```
+STOPPED BY A HELD FILE AND NOT DONE LATER (1)
+
+  C:\Users\me\AppData\Roaming\MyEditor\settings.json.tmp
+    at         12:01:33
+    a call to  rename the file (or delete it)
+```
+
+There is nothing to compare with here, and none is needed: Windows itself tells the holder of a file about each call that its handle stops. The tool then looks what became of the file.
+
+| The report says | Meaning | Exit code |
+|---|---|---|
+| Not done later | The file still has its old name, was not deleted, or was not replaced. | 1 |
+| Not clear | The program deleted the file, renamed another one with a similar name, or got it done more than 5 seconds later, which may be the next save. | 0 |
+| Done a moment later | The program tried again and it worked. | 0 |
+
+A file that was not deleted may be harmless litter, and a setting that was not saved is lost. The tool cannot tell them apart, so look at the list. The exit code is 2 if no new file was held.
+
+The holder is `strict` unless you say `--holder shared`. `--hold`, `--skip`, `--dir` and `--all` work as with `run`.
+
+**Try it with a copy of your data.** A program that handles a held file badly can lose what you save. Other programs that save in the same folder meet held files too, and the report does not say which program made a call. The tool therefore refuses folders that many programs share, such as your user folder or all of `%APPDATA%`. Close a copy of the program that is already running, because many programs hand over to it and end at once.
 
 ## What counts
 
@@ -187,11 +223,12 @@ Only the first row was drawn at random from all projects. The others were picked
 - Failures can come and go between runs. In three projects a longer `--hold` hardly changed that.
 - A held run can leave files in the project that a test could not delete, and they may stop the runner in the next run. The report then lists them. The tool never deletes files in your project.
 - Tests run up to seven times, and those that run again alone up to ten times. Whatever they do outside their temp folder happens as often.
+- `use` is told about most stopped calls, not all. A rename that follows the last of many small writes at once can slip through: in one test 6 of 200 did, and none of 200 after a change. Windows also refuses to tell about some files, 28 of 4,674 in a trial. The report counts those.
 - If you stop the tool before it is done, its temp folder `rsheldfile-<number>` stays in `TEMP`. You can delete it.
 - If thousands of tests fail while files are held, comparing the runs can take minutes.
 - In a command with several parts, such as `"cd app && go test"`, cmd looks for each program in the current folder first, as it always does. Only the first word of the command is safe from a program of that name in the project.
 
-The tool opens files for reading only, except for those that it saves with `--keep`. There it replaces files that an earlier run saved. It creates one temp folder and removes it at the end. On every other drive that it watches, it makes a small folder for a moment, to see if holding files works there. It runs your tests, and they can do whatever they like, so run a project that you do not trust in a virtual machine.
+The tool opens files for reading only, except for those that it saves with `--keep`. There it replaces files that an earlier run saved. It creates one temp folder and removes it at the end. With `use` that folder stays if the program is still running at the end. On every other drive that it watches, it makes a small folder for a moment, to see if holding files works there. It runs your tests, and they can do whatever they like, so run a project that you do not trust in a virtual machine.
 
 ## Related work
 
