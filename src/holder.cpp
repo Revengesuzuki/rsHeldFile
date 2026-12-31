@@ -35,6 +35,12 @@ double sinceCreation(HANDLE h) {
     return (ticks(now) - ticks(info.ftCreationTime)) / 1e4;
 }
 
+// A file that is being deleted goes on until its last handle is closed. Nothing more can happen to it.
+bool goneSoon(HANDLE h) {
+    FILE_STANDARD_INFO info{};
+    return GetFileInformationByHandleEx(h, FileStandardInfo, &info, sizeof info) && (info.DeletePending || info.NumberOfLinks == 0);
+}
+
 }   // namespace
 
 Holder::Holder(bool allowDelete, int holdMs, std::vector<std::wstring> names, bool tell)
@@ -228,7 +234,7 @@ void Holder::keep(HANDLE h, const std::wstring& path, bool renamed) {
         std::lock_guard g(mt);
         told.insert(t);
         SetFileCompletionNotificationModes(h, FILE_SKIP_COMPLETION_PORT_ON_SUCCESS);
-        if (!CreateIoCompletionPort(h, port, 0, 0) || !ask(*t, false)) unheard++;
+        if (!CreateIoCompletionPort(h, port, 0, 0) || (!ask(*t, false) && !goneSoon(h))) unheard++;
     }
     double delay = sinceCreation(h);
     std::lock_guard g(m);
@@ -305,7 +311,7 @@ void Holder::heard(Told& t, bool ok) {
         return;
     }
     if (!ok) {
-        unheard++;
+        if (!goneSoon(t.handle)) unheard++;
         return;
     }
     const long long now = (long long)GetTickCount64();
@@ -328,7 +334,7 @@ void Holder::heard(Told& t, bool ok) {
         // The call looks at the handles once more after our answer. If we asked at once, it could find us in its
         // way again, and so on without an end.
         t.again = now + 1;
-    } else if (!t.pending && !ask(t, false)) {
+    } else if (!t.pending && !ask(t, false) && !goneSoon(t.handle)) {
         unheard++;
     }
 }
@@ -336,24 +342,24 @@ void Holder::heard(Told& t, bool ok) {
 void Holder::listen() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
     for (bool last = false;;) {
-        bool soon = false;
+        bool waits = false;
         {
             std::lock_guard g(mt);
             const ULONGLONG now = GetTickCount64();
             for (Told* t : told) {
                 if (!t->again) continue;
-                if (t->handle && t->again > now) { soon = true; continue; }
+                if (t->handle && t->again > now) { waits = true; continue; }
                 t->again = 0;
-                if (t->handle && !t->pending && !ask(*t, false)) unheard++;
+                if (t->handle && !t->pending && !ask(*t, false) && !goneSoon(t->handle)) unheard++;
             }
             if (last && told.empty()) return;
         }
         DWORD n;
         ULONG_PTR key;
         OVERLAPPED* o = nullptr;
-        const BOOL ok = GetQueuedCompletionStatus(port, &n, &key, &o, soon ? 1 : last ? 5000 : INFINITE);
+        const BOOL ok = GetQueuedCompletionStatus(port, &n, &key, &o, waits ? 1 : last ? 5000 : INFINITE);
         if (!o) {
-            if (last && !soon) return;
+            if (last && !waits) return;
             if (ok) last = true;   // stop() has closed all handles
             continue;
         }

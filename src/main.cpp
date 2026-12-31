@@ -174,10 +174,10 @@ bool ofManyPrograms(const wstring& folder) {
     return false;
 }
 
-HANDLE enough = nullptr;   // set by Ctrl+C
+HANDLE interrupted = nullptr;   // set by Ctrl+C
 BOOL WINAPI onControl(DWORD what) {
     if (what != CTRL_C_EVENT && what != CTRL_BREAK_EVENT) return FALSE;
-    SetEvent(enough);
+    SetEvent(interrupted);
     return TRUE;
 }
 
@@ -397,7 +397,7 @@ int Session::use() {
     Holder holder(o.holders[0], o.holdMs, o.skip, true);
     string error;
     UserProgram program;
-    enough = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    interrupted = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     SetConsoleCtrlHandler(onControl, TRUE);
     const bool started = holder.start(outer, error);
     if (started) {
@@ -424,7 +424,7 @@ int Session::use() {
         }
         fflush(stdout);
     };
-    while (program.running() && WaitForSingleObject(enough, 100) == WAIT_TIMEOUT) hear();
+    while (program.running() && WaitForSingleObject(interrupted, 100) == WAIT_TIMEOUT) hear();
     u.running = program.running();
     u.seconds = (GetTickCount64() - begin) / 1000.0;
     holder.stop();
