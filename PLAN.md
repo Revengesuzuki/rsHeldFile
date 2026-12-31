@@ -1070,14 +1070,25 @@ All of `src` was read line by line this time, first what the fifth review left o
 
 The first two hid findings, the last two could give false ones. None of them showed in the measurements, whose projects had other names and other reports.
 
+## Seventh review from start to end, 31 December 2026
+
+All of `src`, the README, `ci.yml` and `action.yml` were read line by line. The tests were read in part only. Four faults, three of them in `use`, where the report said "not done later" and the exit code was 1 although nobody could know that:
+
+- A file that got a name which `--skip` or the list of runner files leaves alone. That rename was dropped, so the file seemed to keep its old name.
+- The folder of the file was moved or deleted after the call, for instance into the recycle bin. Such files are "not clear" now.
+- Windows dropped notices. The second try may have been among them, so this is "not clear" too.
+- JUnit XML: the text ` name=x` in the class name of a test was taken for the attribute `name`.
+
+The first was shown by a test on Windows, the others by unit tests, all of which failed before the change. A path longer than Windows allows was read past its end; no test shows that one. 64,000 rounds with random output, events and calls, under the address and undefined behaviour sanitizers, found nothing more.
+
 ## Gate for 1.0.0, 31 December 2026
 
 | What | State |
 |---|---|
 | The feature, tried on real programs | done, by scripts. Nobody used it by hand |
-| Tests on Windows | green on `main` after the sixth review, run 59 |
-| A clean review from start to end | open, the sixth review found four faults |
-| No harm, with the new code | done again after the sixth review: 87 entries, no difference, nothing left running, no connection. Except for what is waiting |
+| Tests on Windows | green after the seventh review |
+| A clean review from start to end | open, the seventh review found four faults |
+| No harm, with the new code | done after the sixth review: 87 entries, no difference, nothing left running, no connection. To be done again with the code of the seventh. Except for what is waiting |
 | Package on a clean machine, every command of the README | done |
 | Action in another repository, with and without `options` | done, with 0.6.11 and with `main` at `8cb7adb` |
 | The tool is stopped in the middle, Ctrl+C with `use` | waiting for the owner's approval |

@@ -125,7 +125,7 @@ There is nothing to compare with here, and none is needed: Windows itself tells 
 | The report says | Meaning | Exit code |
 |---|---|---|
 | Not done later | The file still has its old name, was not deleted, or was not replaced. | 1 |
-| Not clear | The program deleted the file, renamed another one with a similar name, or got it done more than 5 seconds later, which may be the next save. | 0 |
+| Not clear | The program deleted the file, renamed another one with a similar name, or got it done more than 5 seconds later, which may be the next save. Or the folder of the file was moved or deleted, or Windows dropped notices, so nobody can tell. | 0 |
 | Done a moment later | The program tried again and it worked. | 0 |
 
 A file that was not deleted may be harmless litter, and a setting that was not saved is lost. The tool cannot tell them apart, so look at the list. The exit code is 2 if no new file was held.
