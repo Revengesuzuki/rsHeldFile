@@ -15,6 +15,7 @@ Dates are the release dates. Every version runs on 64-bit Windows only.
 - If the project was in a folder with a name like `test` or `test-utils`, or had such a name itself, failures of its code in `unittest`, Jest, Vitest and Mocha were listed as the test's own. Now the names of folders in front of the project do not count, nor does that of the repository.
 - JUnit XML from Go programs such as `gotestsum` has tabs and quotes written as numbers (`&#x9;`, `&#34;`). They were not read, so the place of an error could be lost.
 - `unittest` and JUnit XML: if a test deleted a folder itself and that failed, the report could say that the program's delete did. Such a test is now listed as "cause not shown", also in Go and pytest.
+- JUnit XML: a test whose class name or title has text such as ` name=x` in it got a wrong name in the report, and could not run again alone.
 - pytest: a fixture with `autouse=True` on a line of its own was not seen as one that every test gets. If it deleted files, the delete could be taken for the program's.
 
 ## 0.6.11 (31 December 2026)

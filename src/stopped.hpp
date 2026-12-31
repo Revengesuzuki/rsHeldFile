@@ -37,5 +37,6 @@ const long long soon = 5000;
 
 // "changed" tells when a file was last written, on the clock of the events, or -1 if that was before the call or
 // the file is not there.
+// "lost": Windows dropped notices, so "not done later" cannot be told.
 // Calls that went through although the file was held are left out. A file comes once for each kind of call.
-std::vector<StoppedFile> stoppedFiles(const std::vector<StoppedCall>& calls, const std::vector<FileEvent>& events, const std::function<long long(const std::string&, const StoppedCall&)>& changed);
+std::vector<StoppedFile> stoppedFiles(const std::vector<StoppedCall>& calls, const std::vector<FileEvent>& events, const std::function<long long(const std::string&, const StoppedCall&)>& changed, bool lost = false);

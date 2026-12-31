@@ -134,6 +134,7 @@ void Holder::watch(HANDLE folder, std::wstring root, bool folderNames, HANDLE re
     std::wstring oldName;
     std::vector<FileEvent> seen;
     ULONGLONG end = 0;   // when to stop at the latest
+    auto leftAlone = [&](const std::wstring& path) { return runnerFile(path) || skippedBy(path) >= 0; };
     auto each = [&](auto&& f) {
         for (char* p = (char*)buffer.data();;) {
             auto* n = (FILE_NOTIFY_INFORMATION*)p;
@@ -173,7 +174,8 @@ void Holder::watch(HANDLE folder, std::wstring root, bool folderNames, HANDLE re
             });
         each([&](DWORD action, const std::wstring& path) {
             if (action == FILE_ACTION_RENAMED_OLD_NAME) oldName = path;
-            else if (runnerFile(path) || skippedBy(path) >= 0) return;
+            // Without a second run to compare with, a rename to such a name has to be known too. The file is not where it was.
+            else if (leftAlone(path) && (!port || action != FILE_ACTION_RENAMED_NEW_NAME || leftAlone(oldName))) return;
             else if (action == FILE_ACTION_ADDED) seen.push_back({FileEvent::Added, now.ms, utf8(path), {}, folderNames, now.order});
             else if (action == FILE_ACTION_REMOVED) seen.push_back({FileEvent::Removed, now.ms, utf8(path), {}, folderNames, now.order});
             else if (action == FILE_ACTION_RENAMED_NEW_NAME) seen.push_back({FileEvent::Renamed, now.ms, utf8(oldName), utf8(path), folderNames, now.order});
