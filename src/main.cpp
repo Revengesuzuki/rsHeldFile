@@ -444,12 +444,14 @@ int Session::use() {
     u.letThrough = holder.letThrough;
     u.lostEvents = holder.lostEvents;
     u.unheard = holder.unheard;
+    // A program that left the job may still run, and nothing shows it. So nobody's files are deleted here.
+    u.left = !u.running && !RemoveDirectoryW(temp.c_str()) && GetFileAttributesW(temp.c_str()) != INVALID_FILE_ATTRIBUTES;
     for (auto& [e, n] : holder.refused) u.why += (u.why.empty() ? "" : ", ") + std::to_string(e);
     for (auto& files : holder.skipped) u.skipped.push_back((int)files.size());
     Setup setup{RSHELDFILE_VERSION, windowsVersion(), {}, {}, o.holdMs, 1, o.showAll, utf8(work), {}, {}};
     for (const wstring& s : o.skip) setup.skip.push_back(utf8(s));
     fputs(useReport(setup, u).c_str(), stdout);
-    made = !u.running;
+    made = !u.running && !u.left;
     return u.exitCode();
 }
 

@@ -37,6 +37,12 @@ public:
     // Does this file belong to the tests, by its name or by the folders of the project that it is in?
     bool isTest(std::string_view path) const;
 
+    // Is this file in the project or its repository? A path from the project folder on is.
+    bool isOwn(std::string_view path) const;
+
+    // Does it belong to Python itself? Its library is in a folder "Lib", but a project may have one too.
+    bool isPython(std::string_view path) const;
+
     // The source line (1-based) and the two above it, from every project file that matches the
     // path from the output. In Rust the whole statement that ends there, if that is longer.
     // The lines of every project file that this path may mean.
@@ -101,6 +107,7 @@ private:
     std::map<std::string, bool> nodeDeletes;          // which of them delete files, once asked
     std::string root;
     std::string inFront;                              // normalPath of the folders that are not of the project
+    std::string own;                                  // normalPath of the project or its repository
     bool indexed = false;
     std::multimap<std::string, std::string> byName;   // lowered base name, full path
     std::multimap<std::string, std::string> nodeCode;   // the same for the JavaScript and TypeScript of the program

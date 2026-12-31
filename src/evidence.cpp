@@ -289,11 +289,6 @@ bool originFromReport(Evidence& e, string_view line, Sources& sources, std::init
     return true;
 }
 
-bool standardLibrary(string_view path) {
-    string p = normalPath(path);
-    return (contains(p, "\\lib\\") && !contains(p, "site-packages")) || p.starts_with("<frozen ");
-}
-
 bool ofTest(const Place& p, const Sources& sources) {
     string path = normalPath(p.path);
     return path.starts_with("<") || contains(path, "\\_pytest\\") || contains(path, "\\pluggy\\") || sources.isTest(path);
@@ -303,7 +298,7 @@ bool ofTest(const Place& p, const Sources& sources) {
 // a function of its own in the place of os.replace, which calls the real one. That call belongs to
 // the project if its line makes a file call and the line in the test makes none by name.
 std::optional<Place> ownFrame(std::vector<Place> frames, Sources& sources) {
-    std::erase_if(frames, [](const Place& p) { return standardLibrary(p.path); });
+    std::erase_if(frames, [&](const Place& p) { return sources.isPython(p.path); });
     if (frames.empty()) return {};
     Place last = frames.back();
     if (frames.size() < 2 || !ofTest(last, sources)) return last;
@@ -319,7 +314,7 @@ std::optional<Place> ownFrame(std::vector<Place> frames, Sources& sources) {
 
 // Does a function of the test raise the error itself, to see what the project makes of it?
 bool madeUp(const std::vector<Place>& frames, Sources& sources) {
-    auto last = std::find_if(frames.rbegin(), frames.rend(), [](const Place& p) { return !standardLibrary(p.path); });
+    auto last = std::find_if(frames.rbegin(), frames.rend(), [&](const Place& p) { return !sources.isPython(p.path); });
     if (last == frames.rend() || !ofTest(*last, sources)) return false;
     for (auto& lines : sources.files(last->path))
         if (last->line > 0 && last->line <= (int)lines.size() && trim(lines[last->line - 1]).starts_with("raise ")) return true;
@@ -420,7 +415,7 @@ bool originFromPython(Evidence& e, const std::vector<string>& lines, size_t at, 
         if (lines[i].empty() || lines[i][0] == ' ' || lines[i][0] == '>' || lines[i].starts_with("E ")) continue;
         auto p = placeIn(lines[i], {".py"});
         if (!p) continue;
-        if (!standardLibrary(p->path)) deepest.push_back(*p);
+        if (!sources.isPython(p->path)) deepest.push_back(*p);
         else if (contains(lines[i], ".py:" + std::to_string(p->line) + ": in ")) onlyLibrary = true;
         if (contains(lines[i], "Error") || contains(lines[i], "Exception")) {   // end of this traceback
             if (deepest.empty()) continue;
@@ -623,6 +618,28 @@ Sources::Sources(string folder) : root(std::move(folder)) {
     const std::u8string text = above.u8string();
     inFront = normalPath(string(text.begin(), text.end()));
     if (!inFront.empty() && !inFront.ends_with("\\")) inFront += '\\';
+    own = above == project.parent_path() ? normalPath(root) : inFront;
+    if (!own.ends_with("\\")) own += '\\';
+}
+
+bool Sources::isOwn(string_view path) const {
+    const string p = normalPath(path);
+    const bool whole = p.starts_with("\\") || (p.size() > 1 && p[1] == ':');
+    return whole ? p.starts_with(own) : !p.starts_with("..\\") && !p.starts_with("<");
+}
+
+bool Sources::isPython(string_view path) const {
+    const string p = normalPath(path);
+    if (p.starts_with("<frozen ")) return true;
+    if (!contains(p, "\\lib\\") || contains(p, "site-packages")) return false;
+    if (!isOwn(path)) return true;
+    // Python may be installed in the project folder. Its library has this file.
+    std::error_code ec;
+    for (fs::path at = fs::path(std::u8string(root.begin(), root.end())) / std::u8string(path.begin(), path.end()); at.has_relative_path(); at = at.parent_path()) {
+        const std::u8string name = at.filename().u8string();
+        if (lower(string(name.begin(), name.end())) == "lib" && fs::exists(at / "os.py", ec)) return true;
+    }
+    return false;
 }
 
 bool Sources::isTest(string_view path) const {
@@ -1499,7 +1516,7 @@ Evidence findCrash(string_view output, const std::vector<string>& held, Sources&
             auto p = placeIn(lines[j], {".go"});
             if (!p || lines[j][0] != '\t') continue;
             string path = normalPath(p->path);
-            if (contains(path, "\\src\\runtime\\") || contains(path, "\\src\\testing\\")) continue;
+            if (!sources.isOwn(path) && (contains(path, "\\src\\runtime\\") || contains(path, "\\src\\testing\\"))) continue;
             // A test may panic with an error that the project returned, so its source decides.
             if (!path.ends_with("_test.go")) decide(e, Origin::Project, *p);
             else if (!originFromReport(e, lines[j], sources, {".go"}, {})) decide(e, Origin::Test, *p);
