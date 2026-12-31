@@ -1,4 +1,4 @@
-name: trial   # what is different on the machine after the tool has run
+name: trial # what is different on the machine after the tool has run, and is the limit of a program the same each time
 on:
   push:
     branches: [trial]
@@ -23,3 +23,20 @@ jobs:
       - run: cmake -S code -B build
       - run: cmake --build build --config Release
       - run: trial\harmless.ps1 (Resolve-Path build\Release).Path
+  limit:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          path: trial
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          ref: main
+          path: code
+      - run: cmake -S code -B build
+      - run: cmake --build build --config Release --target rsheldfile
+      - run: g++ -std=c++20 -O2 -static trial/retry.cpp -o retry.exe
+      - run: python trial/limit.py build/Release/rsheldfile.exe retry.exe
