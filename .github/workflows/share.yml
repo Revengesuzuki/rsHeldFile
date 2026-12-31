@@ -1,4 +1,4 @@
-name: share
+name: share   # which calls Windows refuses for files and folders that are in use
 on:
   push:
     branches: [share-probe]
@@ -6,28 +6,14 @@ on:
 permissions:
   contents: read
 jobs:
-  share:
-    runs-on: windows-latest
-    timeout-minutes: 15
+  holds:
+    strategy:
+      matrix:
+        os: [windows-2022, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - run: .\share.ps1
-  # does the listener work on a Linux runner and with real test runners there?
-  listen:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - run: |
-          uname -r; id -u; gcc -O2 -o watch watch.c
-          mkdir t; cd t
-          printf 'import os\nf=open("p1","w"); os.unlink("p1"); f.close()\nf=open("p2","w"); f.close(); os.unlink("p2")\n' > a.py
-          ../watch python3 a.py
-          printf 'module x\n\ngo 1.21\n' > go.mod
-          printf 'package x\nimport ("os";"path/filepath";"testing")\nfunc TestLeak(t *testing.T){ f,_:=os.Create(filepath.Join(t.TempDir(),"leak.txt")); f.WriteString("x") }\nfunc TestOk(t *testing.T){ f,_:=os.Create(filepath.Join(t.TempDir(),"ok.txt")); f.Close() }\n' > x_test.go
-          ../watch go test ./...
-          docker run --rm -v "$PWD/..:/w" -w /w/t ubuntu:24.04 /w/watch rm -f nothing-here || echo "in a container: $?"
+      - run: python holds.py
