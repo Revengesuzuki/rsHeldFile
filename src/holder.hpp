@@ -10,6 +10,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -43,7 +44,8 @@ public:
     int missed = 0;       // gone, or shut to us, before we could open it
     int letThrough = 0;   // similar names in quick succession, see tooMany()
     int lostEvents = 0;   // Windows dropped change notices
-    int unheard = 0;      // files about which Windows would not tell us anything
+    int unheard = 0;              // held files about which Windows would not tell us anything in the end,
+    std::map<DWORD, int> refused; // and why
     std::vector<std::unordered_set<std::wstring>> skipped;   // for each name in "skip", the new files it left out
 
 private:
@@ -56,6 +58,7 @@ private:
         std::string path;
         long long from = 0;
         ULONGLONG again = 0;   // when to ask again, 0 if not
+        DWORD error = 0;       // why Windows does not tell us at the moment
     };
     struct Open { HANDLE handle; ULONGLONG until; Told* told; };
     struct Waiting { std::wstring path; bool renamed; ULONGLONG until; };
@@ -70,8 +73,9 @@ private:
     bool tooMany(const std::wstring& path);
     void release(const Open& o);
     bool ask(Told& t, bool answer);
+    void askLater(Told& t, int ms);
     void listen();
-    void heard(Told& t, bool ok);
+    bool heard(Told& t, bool ok);
 
     DWORD share;
     int holdMs;

@@ -292,7 +292,7 @@ string useReport(const Setup& s, const Use& u) {
     for (size_t i = 0; i < s.skip.size() && i < u.skipped.size(); i++)
         out += "--skip " + s.skip[i] + (u.skipped[i] ? " left out " + plural(u.skipped[i], "file") + ".\n" : " matched no new file.\n");
     if (u.lostEvents) out += "Windows dropped file notices " + plural(u.lostEvents, "time") + ", so some files were not held.\n";
-    if (u.unheard) out += "Windows did not tell about calls to " + plural(u.unheard, "held file") + ". Some that were stopped may be missing here.\n";
+    if (u.unheard) out += "Windows did not tell about calls to " + plural(u.unheard, "held file") + (u.why.empty() ? "" : " (error " + u.why + ")") + ". Some that were stopped may be missing here.\n";
 
     auto part = [&](StoppedFile::Outcome outcome, const string& title, const string& note) {
         size_t all = 0;

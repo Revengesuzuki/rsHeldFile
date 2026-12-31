@@ -22,6 +22,7 @@ struct Use {
     std::vector<std::string> folders;
     int held = 0, missed = 0, letThrough = 0, lostEvents = 0, unheard = 0;
     double seconds = 0;
+    std::string why;                 // the errors behind "unheard"
     bool running = false;            // the program still runs
     std::vector<int> skipped;        // files left out, for each name in Setup::skip
     std::vector<StoppedFile> files;
