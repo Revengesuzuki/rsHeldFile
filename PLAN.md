@@ -1114,9 +1114,9 @@ The measurements above were not computed again with these changes.
 | What | State |
 |---|---|
 | The feature, tried on real programs | done, by scripts. Nobody used it by hand |
-| Tests on Windows | after the tenth review: see the last pull request |
+| Tests on Windows | done with the code of the tenth review, in pull request 27 |
 | A clean review from start to end | open, the tenth review found two faults |
-| No harm, with the new code | to be done again. Done with the code of the eighth review (`e5e37cc`): 19 calls, 87 entries, no difference, nothing left running, no connection. Except for what is waiting |
+| No harm, with the new code | done with the code of the tenth review (`11dcf47`): 19 calls, 87 entries. The only difference are the files of the program in the two temp folders that `use` leaves and names. Nothing left running, no connection. Except for what is waiting |
 | Package on a clean machine, every command of the README | done |
 | Action in another repository, with and without `options` | done, with 0.6.11 and with `main` at `8cb7adb` |
 | The tool is stopped in the middle, Ctrl+C with `use` | waiting for the owner's approval |
