@@ -195,6 +195,7 @@ Results readPytest(string_view output) {
     Builder b;
     std::vector<std::pair<string, string>> sections;   // heading and text of each failure
     std::vector<size_t> collecting;                    // those of files that could not be imported
+    std::vector<string> subtests;                      // lines of the summary about failed ones
     bool inSection = false;
     for (const string& line : splitLines(output)) {
         // "____ TestX.test_y ____", with a single underscore on each side when the name is long
@@ -220,6 +221,16 @@ Results readPytest(string_view output) {
                     t.status = Status::Fail;
                     t.detail = sections[n].second;
                 }
+        // "path::name SUBFAILED[text] (i=1) [ 10%]", and "path::name [text] (i=1) SUBFAIL [ 10%]" from the plugin.
+        // In the summary the text stands in front of the name.
+        if (const size_t at = line.starts_with("SUBFAILED") ? 0 : line.find(" SUBFAIL"); at != string::npos) {
+            if (at == 0 || line.find("::", at) != string::npos) subtests.push_back(line);
+            if (at == 0) continue;
+            string id = line.substr(0, at);
+            if (line.compare(at, 10, " SUBFAILED") != 0) id.resize(std::min(id.size(), std::min(id.find(" [", id.find("::")), id.find(" (", id.find("::")))));
+            if (contains(id, "::") && id.find_first_of("[(") != 0) b.set(id, Status::Fail);
+            continue;
+        }
         for (auto [word, status] : words) {
             string id;
             if (line.starts_with(string(word) + " ")) {   // summary: "FAILED path::name - message"
@@ -239,8 +250,20 @@ Results readPytest(string_view output) {
             break;
         }
     }
+    for (const string& line : subtests)   // the text may have anything in it, so look for a name that is known
+        for (size_t at = line.find(' '); at < 2000; at = line.find(' ', at + 1)) {   // not on and on in a line of megabytes
+            const string rest = line.substr(at + 1, 4000);
+            size_t end = rest.find(" - ");
+            while (end != string::npos && !b.out.find(rest.substr(0, end))) end = rest.find(" - ", end + 1);
+            if (const TestResult* t = b.out.find(rest.substr(0, end))) { b.set(string(t->name), Status::Fail); break; }
+        }
     std::unordered_map<string, std::vector<size_t>> byHead;
-    for (size_t n = 0; n < sections.size(); n++) byHead[sections[n].first].push_back(n);
+    for (size_t n = 0; n < sections.size(); n++) {
+        const string& head = sections[n].first;
+        byHead[head].push_back(n);
+        for (size_t at = head.find(' '); at < 2000; at = head.find(' ', at + 1))   // "test_x [text] (i=1)", a subtest
+            if (at + 1 < head.size() && (head[at + 1] == '[' || head[at + 1] == '(')) byHead[head.substr(0, at)].push_back(n);
+    }
     for (TestResult& t : b.out.tests) {
         size_t cut = t.name.find("::");
         if (cut == string::npos) continue;
