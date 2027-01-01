@@ -2,6 +2,17 @@
 
 Dates are the release dates. The versions before 2.0.0 run on 64-bit Windows only.
 
+## 3.1.0 (1 January 2027)
+
+### Fixed
+
+- `limit`: if the test process ended early while files were held, or a test skipped itself, the report counted that test as one that never failed. It now says that the limit is not known, and the exit code is 2.
+- `run`: a test that passes without a holder and skips itself in every run with one was not mentioned. The report now names it. The exit code stays as it was.
+- `open`: Rust programs of more than 64 MB could be taken for C programs, and then deletes that work on Windows were reported.
+- `open`: if the helper process was killed, the message blamed the kernel.
+- Folders on a network drive could not be watched at all, because the tool asked Windows for more than it gives there.
+- An error of gRPC such as `{ code: 5, details: ... }` was read as error 5 of Windows, and an error name such as `EBUSY` was missed if the line had `errno.EBUSY` before it.
+
 ## 3.0.0 (1 January 2027)
 
 ### Added

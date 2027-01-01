@@ -1172,15 +1172,25 @@ The owner changed the rule on 1 January 2027. 1.0.0, 2.0.0 and 3.0.0 come out on
 | Hostile values for `options` of the action | in `ci.yml` |
 | Package, README, CHANGELOG | with the release |
 
-## For 3.1
+## 3.1.0, 1 January 2027
 
-- Read `unit.cpp`, `matrix.cpp`, `windows_tests.cpp` and the README from start to end again.
+The owner wants all known faults fixed in one release, no new features, at most one more release after it (3.2.0), and then the end of the work.
+
+Read: `linux_watch.cpp`, `opened.cpp`, `limit.cpp`, `main.cpp`, `report.cpp`, half of `process.cpp`, the start of `holder.cpp` and the README. The rest of `src` has not changed since the fifteenth review. No issue was open. Each fault below was shown by a test that failed before the change, except for the network drive, which Wine and Linux cannot show:
+
+- `limit` counted a test without any result as one that never fails. That was a wrong answer of a main feature.
+- A test that is skipped in all held runs was not mentioned, from the list for 3.1.
+- `open` looked for the mark of Rust in the first 64 MB of a program only, and blamed the kernel when its helper was killed.
+- `ReadDirectoryChangesW` refuses more than 64 KB on a network drive. The tool now asks again for less. The test uses the share that Windows makes of its own drive, not a second machine.
+- Two error codes that were misread.
+
+## Limits that stay
+
+- `unit.cpp` and `matrix.cpp` were not read again from start to end.
 - The measurement lacks one project with Go and one with Vitest. It needs a machine whose log is not public, because findings in other projects are not published here.
-- A test that passes in the plain runs and is skipped while files are held is not mentioned in the report.
-
-## Next
-
-2.0.0 and then 3.0.0, see below.
+- `limit` was not tried on a real project that uses pytest.
+- Ctrl+C itself was not sent in a test, only Ctrl+Break, which goes through the same function.
+- Names of tests that end in numbers can fit the folder of another test. Go and pytest give no more than the name.
 
 ## 2.0.0: find on Linux what Windows would refuse, 31 December 2026
 
