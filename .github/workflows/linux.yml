@@ -1,0 +1,22 @@
+name: linux
+on:
+  pull_request:
+    paths: ['.github/workflows/linux.yml', 'src/**', 'tests/**', 'CMakeLists.txt']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: cmake -S . -B build
+      - run: cmake --build build -j 4
+      - run: ctest --test-dir build -V
