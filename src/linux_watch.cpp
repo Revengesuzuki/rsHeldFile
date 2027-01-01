@@ -116,6 +116,21 @@ string readFile(const string& path, size_t limit) {
     return out;
 }
 
+// Which of these does a file have in it? Programs can be very large, so only a part of it is in memory.
+std::vector<bool> marksIn(const string& path, const std::vector<string>& marks) {
+    std::vector<bool> found(marks.size());
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    string part;
+    std::vector<char> b(1 << 20);
+    for (ssize_t n; fd >= 0 && (n = read(fd, b.data(), b.size())) > 0;) {
+        part.append(b.data(), n);
+        for (size_t i = 0; i < marks.size(); i++) found[i] = found[i] || contains(part, marks[i]);
+        part.erase(0, part.size() > 64 ? part.size() - 64 : 0);   // a mark may lie across the border
+    }
+    if (fd >= 0) close(fd);
+    return found;
+}
+
 // Handles that the caller of the tool left open for us, such as a pipe whose end somebody waits for
 void closeOthers(int a, int b) {
     std::vector<int> all;
@@ -299,8 +314,8 @@ private:
         stat(exe.c_str(), &s);
         auto [it, fresh] = programs.try_emplace(std::to_string(s.st_dev) + ":" + std::to_string(s.st_ino) + ":" + program);
         if (fresh) {
-            const string all = readFile(exe, 64 << 20);
-            it->second = {program, programKind(program, contains(all, "\xff Go buildinf:"), contains(all, "rustc version "))};
+            const std::vector<bool> has = marksIn(exe, {"\xff Go buildinf:", "rustc version "});
+            it->second = {program, programKind(program, has[0], has[1])};
         }
         return it->second;
     }
@@ -535,6 +550,8 @@ string watchCommand(const std::vector<string>& command, Watched& result) {
         text.erase(0, from);
     }
     close(records[0]);
+    int status = 0;
+    if (!ended && waitpid(helper, &status, 0) == helper && WIFSIGNALED(status)) return "the second rsheldfile process was killed. From then on all deletes and renames of the command fail";
     if (!ended) return "the kernel does not let this program watch another one (it needs Linux 5.19 or later, and no other watcher)";
     return {};
 }

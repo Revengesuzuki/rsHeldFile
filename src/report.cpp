@@ -263,6 +263,18 @@ string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {
         sometimes("");
     }
     if (v.stable > 0 && !runs.empty()) out += moreNames(runs[0]);
+    if (!v.skipped.empty()) {
+        const bool one = v.skipped.size() == 1;
+        out += plural(v.skipped.size(), "test") + " skipped " + (one ? "itself" : "themselves") + " in every run with a held file, so " + (one ? "it was" : "they were") + " not tested then: ";
+        size_t shown = 0;
+        for (const string& name : v.skipped) {
+            if (!s.showAll && shown == 10) break;
+            string line = name;
+            std::replace(line.begin(), line.end(), '\n', ' ');
+            out += (shown++ ? ", " : "") + line;
+        }
+        out += shown < v.skipped.size() ? " and " + std::to_string(v.skipped.size() - shown) + " more\n" : "\n";
+    }
     if (v.alone) out += plural(v.alone, "test") + " ran again alone, because the output did not show which files " + (v.alone == 1 ? "it uses" : "they use") + ".\n";
     if (v.notAlone) out += plural(v.notAlone, "more test") + " could have run alone too, but that would take too long. Run a part of the tests to see more.\n";
     if (v.renamed) out += plural(v.renamed, "test") + (v.renamed == 1 ? " was left out, because its name changes" : " were left out, because their names change") + " from run to run.\n";

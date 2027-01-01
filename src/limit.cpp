@@ -13,11 +13,14 @@ void LimitSearch::add(int hold, const Results& r) {
     done++;
     runs[hold]++;
     auto& here = seen[hold];
-    for (const string& test : tests)
-        if (const TestResult* t = r.find(test)) {
+    for (const string& test : tests) {
+        const TestResult* t = r.find(test);
+        if (!t || (t->status != Status::Pass && t->status != Status::Fail)) gaps.insert(test);
+        if (t) {
             if (t->status == Status::Pass) here[test].passed++;
             if (t->status == Status::Fail) here[test].failed++;
         }
+    }
 }
 
 std::vector<int> LimitSearch::times() const {
@@ -111,7 +114,7 @@ int LimitSearch::next() const {
 
 int Limits::exitCode() const {
     if (std::any_of(found.begin(), found.end(), [&](const Limit& l) { return l.ends.worked < options.wanted; })) return 1;
-    return stable == 0 || !held ? 2 : 0;
+    return stable == 0 || !held || silent ? 2 : 0;
 }
 
 // Not in the middle of a letter
@@ -130,7 +133,8 @@ void tellWhy(Limits& l, const LimitSearch& search, const std::vector<string>& st
     std::vector<string> failed;
     for (const string& test : steady)
         if (search.ends(test).sometimes) failed.push_back(test);
-    l.patient = int(steady.size() - failed.size());
+    l.silent = (int)std::count_if(steady.begin(), steady.end(), [&](const string& test) { return search.silent(test) && !search.ends(test).sometimes; });
+    l.patient = int(steady.size() - failed.size()) - l.silent;
     std::map<int, Verdict> verdicts;
     for (const string& test : failed) {
         if (aroundAnother(test, failed)) continue;
@@ -185,6 +189,7 @@ string limitReport(const string& version, const string& windows, const Limits& l
     if (l.stable == 0) out += "NOT TESTED: no test passed in every plain run.\n";
     else if (!l.held) out += "NOT TESTED: no file was held.\n";
     else if (l.patient) out += std::to_string(l.patient) + " of " + std::to_string(l.stable) + " tests never failed. They make no such file, or try again for longer than " + ms(l.options.most) + ".\n";
+    if (l.silent) out += std::to_string(l.silent) + (l.silent == 1 ? " test" : " tests") + " gave no result in some of these runs, so " + (l.silent == 1 ? "its limit is" : "their limits are") + " not known. rsheldfile run shows more.\n";
     if (l.letThrough) out += std::to_string(l.letThrough) + " files were let through, because several with a similar name came at once. A test that makes such files may have a shorter limit than shown.\n";
     if (l.missed) out += std::to_string(l.missed) + " files were gone before they could be held. A test that makes such files can pass because of that, and its limit may be shorter than shown.\n";
     if (l.lost) out += "Windows dropped file notices, so some files were not held.\n";

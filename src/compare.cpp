@@ -615,7 +615,7 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
 
         size_t unfinishedBefore = v.unfinished.size();
         for (const string& name : stable) {
-            size_t failed = 0, silent = 0;
+            size_t failed = 0, silent = 0, skipped = 0;
             const TestResult* sample = nullptr;
             const Run* sampleRun = nullptr;
             Evidence best;
@@ -623,6 +623,7 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
             for (size_t i = 0; i < runs.size(); i++) {
                 auto it = maps[i].find(name);
                 if (it == maps[i].end() || it->second->status == Status::Started) { silent++; continue; }
+                skipped += it->second->status == Status::Skip;
                 if (it->second->status != Status::Fail) continue;
                 failed++;
                 sample = it->second;
@@ -790,6 +791,8 @@ Verdict compare(const std::vector<Run>& plain, const std::vector<Run>& held, Sou
                 else v.unclear.push_back(c);
             } else if (silent) {
                 v.unfinished.push_back(c);
+            } else if (skipped == runs.size()) {
+                v.skipped.insert(name);
             } else if (failed) {
                 if (!best) c.hint = bestHint(sample->detail);
                 c.times = std::to_string(failed) + " of " + std::to_string(runs.size());

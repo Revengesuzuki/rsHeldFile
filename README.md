@@ -67,7 +67,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: Revengesuzuki/rsHeldFile@v3.0.0
+      - uses: Revengesuzuki/rsHeldFile@v3.1.0
         with:
           command: go test -v ./...
 ```
@@ -174,7 +174,8 @@ Limits:
 - Code that is there for Linux only, such as a test for inotify, is reported too, and so are files that a library opens in another way on Windows, where it can share them. Look what the program does there. In 22 Go modules 12 of 53 findings were wrong for that reason, all in one module that has `FILE_SHARE_DELETE` in its code for Windows. If the project's own code has that word, deletes and renames of open files are not counted any more, only shown. 17 were refused under Wine as well, and 24 could not be compared. In 19 projects in Python, Node and Rust it reported one failure, which fits the source; in 7 of them many tests did not run.
 - The name of the test is only known if Go or pytest named the temp folder after it. If the name ends in a number itself, as in `TestSave2`, it may lack that number.
 - A signal that arrives within a few microseconds after a delete began can stop it with `EINTR`, which local drives do not do otherwise. With 5,000 signals a second that happened to 1 to 6 in 100 deletes. A handler that restarts calls, as in Go, is not affected.
-- Do not kill the second `rsheldfile` process. As long as programs of the command run, their deletes and renames need it. What happens then was not tried.
+- Do not kill the second `rsheldfile` process. As long as programs of the command run, their deletes and renames need it. Without it they all fail, and the report says that it was killed.
+- It does not see deletes and renames of 32-bit programs, nor those that a program hands to `io_uring`.
 
 To build it: `cmake -S . -B build && cmake --build build`.
 
@@ -205,6 +206,8 @@ That test tries for 500 ms. Between the two ends chance decides, because Windows
 - `--runs <n>` is how often each end is seen (default: 3), and `--holder shared` tries the holder that lets others delete and rename.
 
 A program that does not wait at all fails with 20 ms, the shortest time that is tried. It may pass now and then with any time, if the tool opens the file too late. The report says so and gives no upper end.
+
+A test that gives no result in some run, because it skips itself or its process ends, has no limit that could be told. The report counts such tests, and the exit code is 2 if no other test gives up too soon.
 
 A busy machine moves the ends. In one trial a test that always failed from 1920 ms on failed from 1600 ms on while other programs used the processor.
 
@@ -300,14 +303,12 @@ Only the first row was drawn at random from all projects. The others were picked
 - A held run can leave files in the project that a test could not delete, and they may stop the runner in the next run. The report then lists them. The tool never deletes files in your project.
 - Tests run up to seven times, and those that run again alone up to ten times. Whatever they do outside their temp folder happens as often.
 - `use` is told about most stopped calls, not all. A rename that follows the last of many small writes at once can slip through: in one test 6 of 200 did, and none of 200 after a change. Windows also refuses to tell about some files, 28 of 4,674 in a trial. The report counts those.
-- If you stop the tool before it is done, its temp folder `rsheldfile-<number>` stays in `TEMP`. You can delete it.
+- If you stop the tool before it is done, `run` ends the tests with it and leaves the project alone, but its temp folder `rsheldfile-<number>` stays in `TEMP`. You can delete it.
 - `use` leaves the files in the temp folder of the program alone, as Windows would, and the report says where they are. It removes that folder only if it is empty in the end.
 - If thousands of tests fail while files are held, comparing the runs can take minutes.
 - In a command with several parts, such as `"cd app && go test"`, cmd looks for each program in the current folder first, as it always does. Only the first word of the command is safe from a program of that name in the project.
 
 The tool opens files for reading only, except for those that it saves with `--keep`. There it replaces files that an earlier run saved. It creates one temp folder and removes it at the end. With `use` that folder stays if the program is still running at the end or left files in it. On every other drive that it watches, it makes a small folder for a moment, to see if holding files works there. It runs your tests, and they can do whatever they like, so run a project that you do not trust in a virtual machine.
-
-If the tool itself is ended by force, `run` ends the tests with it and leaves the project alone, but nobody deletes its folder `rsheldfile-<number>` in the temp folder.
 
 ## Related work
 

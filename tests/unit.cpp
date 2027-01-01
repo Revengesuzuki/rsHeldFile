@@ -2452,6 +2452,39 @@ static void usedByHand() {
 }
 
 // Programs that try again for some time, and a search that has to find out for how long
+// Passes without a holder, and with one the test skips itself or gives no result at all.
+static void skippedWhileHeld() {
+    Sources none("");
+    auto run = [](string holder, std::vector<TestResult> tests) {
+        Run r;
+        r.holder = std::move(holder), r.held = 1, r.results.format = "go", r.results.tests = std::move(tests);
+        return r;
+    };
+    const Run plain = run("", {{"a", Status::Pass, ""}, {"b", Status::Pass, ""}, {"c", Status::Pass, ""}});
+    const Run one = run("strict", {{"a", Status::Pass, ""}, {"b", Status::Skip, ""}, {"c", Status::Skip, ""}}), two = run("strict", {{"a", Status::Pass, ""}, {"b", Status::Skip, ""}, {"c", Status::Pass, ""}});
+    const Verdict v = compare({plain, plain}, {one, two}, none);
+    CHECK(v.skipped.size() == 1 && v.skipped.contains("b") && v.exitCode() == 0);
+    CHECK(contains(report({}, {plain, plain, one, two}, v), "1 test skipped itself in every run with a held file, so it was not tested then: b\n"));
+    CHECK(compare({plain, plain}, {two, run("strict", plain.results.tests)}, none).skipped.empty());
+
+    // "limit": the process ends early with any held file
+    for (const bool ended : {true, false}) {
+        LimitSearch search({"a", "b"}, {});
+        std::map<int, std::vector<Run>> held;
+        while (const int hold = search.next()) {
+            held[hold].push_back(ended ? run("strict", {{"a", Status::Pass, ""}, {"b", Status::Started, ""}}) : run("strict", {{"a", Status::Pass, ""}, {"b", Status::Pass, ""}}));
+            search.add(hold, held[hold].back().results);
+        }
+        Limits l;
+        l.stable = 2, l.held = true;
+        tellWhy(l, search, {"a", "b"}, {plain, plain}, held, none, {});
+        CHECK(l.silent == (ended ? 1 : 0) && l.patient == (ended ? 1 : 2) && l.exitCode() == (ended ? 2 : 0));
+        CHECK(contains(limitReport("x", "Windows", l, false), "1 test gave no result in some of these runs, so its limit is not known. rsheldfile run shows more.\n") == ended);
+    }
+    CHECK(errorCode("raise OSError(errno.EBUSY) -> EBUSY: resource busy") == "32");
+    CHECK(errorCode("{ code: 5, details: 'no such user' }").empty() && errorCode("{ code: 5, kind: PermissionDenied }") == "5");
+}
+
 static void limits() {
     std::mt19937 random(5);
     struct Program { string name; int sure, never; };   // gets through "sure" always and through "never" never; in between chance decides
@@ -2571,6 +2604,7 @@ static void limits() {
 
 int main() {
     limits();
+    skippedWhileHeld();
     namesAround();
     namesWithBlanks();
     staysRenamed();

@@ -3,6 +3,7 @@
 // programs wait for random times and Windows wakes them up late. This part runs nothing itself.
 #pragma once
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -31,6 +32,7 @@ public:
     int next() const;    // the hold time of the next run, 0 if there is nothing more to find out
     void add(int hold, const Results& r);
     Ends ends(const std::string& test) const;
+    bool silent(const std::string& test) const { return gaps.contains(test); }   // no result in some run
     int tries() const { return done; }
     std::vector<int> times() const;
 
@@ -44,6 +46,7 @@ private:
     std::vector<std::string> tests;
     std::vector<int> ladder;   // the times that may be tried
     std::map<int, std::map<std::string, Count>> seen;   // hold time, test
+    std::set<std::string> gaps;                         // tests without a result in some run
     std::map<int, int> runs;                            // hold time
     int done = 0;
 };
@@ -59,6 +62,7 @@ struct Limits {
     std::vector<Limit> found;       // tests that some hold time made fail
     std::vector<Limit> own;         // the test's own setup or cleanup met the held file
     int stable = 0, patient = 0;    // tests that pass without a holder, and those that never failed
+    int silent = 0;                 // never failed, but gave no result in some run with a held file
     int tries = 0, letThrough = 0, missed = 0, lost = 0;
     std::vector<int> times;
     bool held = false, over = false;   // was any file held, and did the runs end before all was clear?

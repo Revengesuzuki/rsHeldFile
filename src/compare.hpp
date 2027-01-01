@@ -44,6 +44,7 @@ struct Verdict {
     std::vector<Change> unclear;          // failed in every held run, cause not shown
     std::vector<Change> unsteady;         // failed in some held runs only
     std::vector<Change> unfinished;       // passed before, gave no result while files were held
+    std::set<std::string> skipped;        // passed before, and skipped themselves in every run with a holder
     std::vector<Change> stillFailing;     // also fails afterwards without a holder
     int renamed = 0;                      // tests whose name the last plain run does not know either
     int unchecked = 0;                    // changed tests that the last plain run gave no result for

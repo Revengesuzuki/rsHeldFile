@@ -127,7 +127,10 @@ void Holder::watch(HANDLE folder, std::wstring root, bool folderNames, HANDLE re
     // Every microsecond here is a chance for the program to rename the file first.
     if (holdMs && !folderNames) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
     if (root.back() != L'\\') root += L'\\';
-    std::vector<DWORD> buffer(64 * 1024);
+    // More than 64 KB is refused on a network drive, and only after the call has seemed to work.
+    FILE_REMOTE_PROTOCOL_INFO remote{};
+    const bool network = GetFileInformationByHandleEx(folder, FileRemoteProtocolInfo, &remote, sizeof(remote));
+    std::vector<DWORD> buffer((network ? 64 : 256) * 1024 / sizeof(DWORD));
     OVERLAPPED o{};
     o.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     bool first = true;
@@ -162,9 +165,13 @@ void Holder::watch(HANDLE folder, std::wstring root, bool folderNames, HANDLE re
             GetOverlappedResult(folder, &o, &bytes, TRUE);
             break;
         }
-        if (!GetOverlappedResult(folder, &o, &bytes, FALSE) || bytes == 0) {
-            std::lock_guard g(m);
-            lostEvents++;
+        const bool failed = !GetOverlappedResult(folder, &o, &bytes, FALSE);
+        if (failed || bytes == 0) {
+            {
+                std::lock_guard g(m);
+                lostEvents++;
+            }
+            if (failed) Sleep(50);   // it may fail every time, and this thread comes before all others
             continue;
         }
         const Moment now = moment();   // before the files are held, so that no call to them is older

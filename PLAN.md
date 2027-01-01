@@ -1172,15 +1172,30 @@ The owner changed the rule on 1 January 2027. 1.0.0, 2.0.0 and 3.0.0 come out on
 | Hostile values for `options` of the action | in `ci.yml` |
 | Package, README, CHANGELOG | with the release |
 
-## For 3.1
+## 3.1.0, 1 January 2027
 
-- Read `unit.cpp`, `matrix.cpp`, `windows_tests.cpp` and the README from start to end again.
+The owner wants all known faults fixed in one release, no new features, at most one more release after it (3.2.0), and then the end of the work.
+
+Read: `linux_watch.cpp`, `opened.cpp`, `limit.cpp`, `main.cpp`, `report.cpp`, `process.cpp`, `holder.cpp`, `blocked.cpp`, `stopped.cpp`, `text.cpp`, most of `windows_util.cpp`, `tests/matrix.cpp` and the README. The rest of `src` has not changed since the fifteenth review. No issue was open. Each fault below was shown by a test that failed before the change, except for the network drive, which Wine and Linux cannot show:
+
+- `limit` counted a test without any result as one that never fails. That was a wrong answer of a main feature.
+- A test that is skipped in all held runs was not mentioned, from the list for 3.1.
+- `open` looked for the mark of Rust in the first 64 MB of a program only, and blamed the kernel when its helper was killed.
+- `ReadDirectoryChangesW` refuses more than 64 KB on a network drive. On Windows Server the call seems to work at first and then ends with error 87, and the tool asked again and again. It now asks for 64 KB there from the start. The first fix waited for an error of the call itself, and the new test showed that it did not help. The test uses the share that Windows makes of its own drive, not a second machine.
+- Two error codes that were misread.
+
+**Tested.** Windows Server 2025 with MSVC, the action with hostile options, Ubuntu 22.04 and 24.04 on x86-64 and 24.04 on ARM64. The comparison of the machine before and after 19 calls: 87 entries, no difference, nothing left running, no network connection. On Linux also with the address and undefined behaviour sanitizers.
+
+**Second audit**, before the release: all changes of this version, `main.cpp` up to the runs, `windows_util.cpp`, `limit.cpp`, `action.yml`, `linux.yml` and the README against the code. No further fault was found, so there is no 3.2.0 and the work ends here. That does not mean that there are none.
+
+## Limits that stay
+
+- `unit.cpp` was not read again from start to end.
+- On a network drive only the share of the same machine was tried, no second machine.
 - The measurement lacks one project with Go and one with Vitest. It needs a machine whose log is not public, because findings in other projects are not published here.
-- A test that passes in the plain runs and is skipped while files are held is not mentioned in the report.
-
-## Next
-
-2.0.0 and then 3.0.0, see below.
+- `limit` was not tried on a real project that uses pytest.
+- Ctrl+C itself was not sent in a test, only Ctrl+Break, which goes through the same function.
+- Names of tests that end in numbers can fit the folder of another test. Go and pytest give no more than the name.
 
 ## 2.0.0: find on Linux what Windows would refuse, 31 December 2026
 
