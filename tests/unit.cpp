@@ -6,6 +6,7 @@
 #include <fstream>
 
 #include "../src/compare.hpp"
+#include "../src/opened.hpp"
 #include "../src/report.hpp"
 #include "../src/stopped.hpp"
 #include "../src/text.hpp"
@@ -2388,6 +2389,41 @@ static void stopped() {
     CHECK(of(calls, events).size() == 100000);
 }
 
+static void openedOnLinux() {
+    CHECK(programKind("/usr/bin/python3.13", false, false) == "python" && programKind("/usr/bin/python3.13 (deleted)", false, false) == "python");
+    CHECK(programKind("/opt/node22/bin/node", false, true) == "node" && programKind("/tmp/x.test", true, false) == "go" && programKind("/t/deps/a-1f", false, true) == "rust");
+    CHECK(programKind("/usr/bin/rm", false, false) == "c" && programKind("/usr/bin/nodejs-like", false, false) == "c" && programKind("/usr/bin/php8.3", false, false) == "other");
+    auto of = [](OpenedFile::Call call, const char* opener, const char* caller) { return onWindows({call, "/a", {}, "x", opener, "y", caller, false}); };
+    using O = OpenedFile;
+    for (const char* k : {"python", "go", "c", "ruby"}) CHECK(of(O::Delete, k, "c").error == 32 && of(O::Rename, k, "rust").result == OnWindows::Fails && of(O::Replace, k, "rust").error == 5);
+    for (const char* k : {"node", "rust"}) CHECK(of(O::Delete, k, "c").result == OnWindows::Works && of(O::Rename, k, "c").result == OnWindows::Works && of(O::Replace, k, "go").error == 5 && of(O::Replace, k, "rust").result == OnWindows::Works && of(O::Folder, k, k).error == 5);
+    CHECK(of(O::Delete, "java", "java").result == OnWindows::Unknown && of(O::Folder, "java", "java").result == OnWindows::Fails);
+    // The project opens files on Windows so that others may delete them. That helps no replaced file and no folder.
+    auto sharing = [](OpenedFile::Call call) { return onWindows({call, "/a", {}, "x", "go", "y", "go", false}, true).result; };
+    CHECK(sharing(OpenedFile::Delete) == OnWindows::Unknown && sharing(OpenedFile::Rename) == OnWindows::Unknown && sharing(OpenedFile::Replace) == OnWindows::Fails && sharing(OpenedFile::Folder) == OnWindows::Fails);
+    CHECK(leaveOut("/dev/shm/sem.x") && leaveOut("/tmp/a.db-shm") && leaveOut("/p/.git/index.lock") && !leaveOut("/tmp/a.db"));
+    // Measured on Windows Server 2022 and 2025
+    auto used = [](OpenedFile::Call call, OpenedFile::Use use) { return onWindows({call, "/a", {}, "x", "node", "y", "node", false, use}); };
+    CHECK(used(O::Delete, O::Current).error == 32 && used(O::Rename, O::Current).error == 32 && used(O::Folder, O::Current).error == 5);
+    CHECK(used(O::Delete, O::Runs).error == 5 && used(O::Replace, O::Runs).error == 5 && used(O::Rename, O::Runs).result == OnWindows::Works && used(O::Delete, O::Runs).result == OnWindows::Fails);
+    CHECK(used(O::Delete, O::Locked).result == OnWindows::Unknown && used(O::Folder, O::Locked).result == OnWindows::Fails);
+    CHECK(used(O::Delete, O::Mapped).result == OnWindows::Unknown && used(O::Replace, O::Mapped).result == OnWindows::Works);
+    CHECK(testIn("/tmp/TestSave2345/001/a") == "TestSave" && testIn("/tmp/pytest-of-me/pytest-3/test_save_a_0/x/b") == "test_save_a_" && testIn("/tmp/TestSave/001/a").empty() && testIn("/w/Test1/a").empty() && testIn("/tmp/pytest-of-me/pytest-3").empty() && testIn("").empty());
+    // The name of a test may end in a number itself. Go's own has ten digits at most, pytest counts from 0 and cuts names at 30.
+    CHECK(testIn("/tmp/TestSave21234567890/001/a") == "TestSave2" && testIn("/tmp/TestSave23999999999/001/a") == "TestSave2" && testIn("/tmp/TestSave25999999999/001/a") == "TestSave25" && testIn("/tmp/TestSave1234567890/001/a") == "TestSave");
+    CHECK(testIn("/tmp/pytest-of-me/pytest-3/test_load20/a") == "test_load2 or test_load" && testIn("/tmp/pytest-of-me/pytest-3/test_load0/a") == "test_load" && testIn("/tmp/pytest-of-me/pytest-3/popen-gw1/test_load0/a") == "test_load");
+    CHECK(testIn("/tmp/pytest-of-me/pytest-3/test_" + string(25, 'a') + "20/a") == "test_" + string(25, 'a'));
+    Watched w;
+    CHECK(w.code() == 2 && contains(openedReport("9", w), "NOT TESTED"));
+    w.calls = 5;
+    CHECK(w.code() == 0);
+    for (int i = 0; i < 3; i++) w.files.push_back({O::Delete, "/tmp/TestA" + std::to_string(100 + i) + "/001/f.txt", {}, "/t/x.test", "go", "/t/x.test", "go", true});
+    w.files.push_back({O::Delete, "/tmp/n", {}, "/usr/bin/node", "node", "/usr/bin/node", "node", true});
+    w.files.push_back({O::Rename, "/tmp/a\n::error::x", "/tmp/b", "/usr/bin/php", "other", "/usr/bin/rm", "c", false});
+    const std::string r = openedReport("9", w);
+    CHECK(w.code() == 1 && contains(r, "STILL IN USE (1)") && contains(r, "2 more with a similar name") && !contains(r, "/tmp/n\n") && contains(r, "depends on how") && !contains(r, "\n::error::"));
+}
+
 static void usedByHand() {
     Setup setup{"9", "Windows", {}, {}, 200, 1, false, "C:\\T\\rsheldfile-1", {}, {"*.log"}};
     Use u;
@@ -2419,6 +2455,7 @@ int main() {
     staysRenamed();
     stopped();
     usedByHand();
+    openedOnLinux();
     commands();
     tooMuch();
     largeInput();
