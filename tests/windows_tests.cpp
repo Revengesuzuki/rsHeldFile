@@ -537,6 +537,12 @@ int wmain(int argc, wchar_t** argv) {
     std::wstring first = work / L"new", second = first;   // a killed run may have left the first name behind
     CHECK(makeNewFolder(first) && makeNewFolder(second) && second == first + L"-2");
 
+    // A network drive, here the share that Windows makes of each drive for administrators
+    const std::wstring share = L"\\\\localhost\\" + work.wstring().substr(0, 1) + L"$" + work.wstring().substr(2);
+    if (fs::exists(share)) {
+        Answer shared = call(L"check --dir \"" + share + L"\"", L"");
+        CHECK(shared.code == 0 && shared.text.find("Holding files works on") != std::string::npos);
+    } else puts("no share of this drive, so no network drive was tried");
     Answer a = call(L"check " + in, L"");
     CHECK(a.code == 0);
     CHECK(a.has("Holding files works on"));

@@ -78,7 +78,20 @@ P
 FEW=500 open -- python3 many.py; expect "nor if four processes delete at the same time" 0 '^interrupted few$' '^interrupted [0-9]'
 echo "interrupted of 3000 in each of four processes:" $(awk '/^count/ {print $2}' out.txt)
 # If the helper cannot start its second thread, it does the work with one. Before, it ended, and every delete failed.
+# The helper process is killed: say so, and do not blame the kernel
+"$tool" open -- sh -c 'sleep 2; echo b >b; rm b' >out.txt 2>&1 </dev/null & waiting=$!
+sleep 0.7; kill -9 "$(pgrep -P $waiting)"; wait $waiting; last=$?
+expect "helper killed" 2 'NOT TESTED: the second rsheldfile process was killed' 'kernel'
+sleep 2; rm -f b
 if command -v cc >/dev/null; then
+    # A large Rust program has its mark far behind the start
+    echo '#include <fcntl.h>
+#include <unistd.h>
+int main(void) { open("large", O_CREAT | O_RDWR, 0600); return unlink("large"); }' >large.c; cc -w -o large-program large.c
+    head -c 80000000 /dev/zero >>large-program; echo 'rustc version 1.90.0' >>large-program
+    open -- ./large-program
+    expect "large Rust program" 0 'Nothing in use was deleted'
+    rm large-program
     echo 'int pthread_create(void) { return 11; }' >nothread.c; cc -w -shared -fPIC -fno-builtin -o nothread.so nothread.c
     LD_PRELOAD=$PWD/nothread.so "$tool" open -- env -u LD_PRELOAD sh -c 'touch q w && rm q && rm w' >out.txt 2>&1 </dev/null; last=$?
     expect "no second thread" 0 '^2 deletes'
