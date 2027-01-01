@@ -1,0 +1,49 @@
+name: network probe
+on:
+  push:
+    branches: [trial]
+    paths: [.github/workflows/probe.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - shell: pwsh
+        run: |
+          Add-Type -TypeDefinition @'
+          using System; using System.IO; using System.Threading; using System.Runtime.InteropServices;
+          public static class P {
+            [DllImport("kernel32", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr CreateFileW(string n, uint a, uint s, IntPtr x, uint d, uint f, IntPtr t);
+            [DllImport("kernel32", SetLastError=true)] static extern bool ReadDirectoryChangesW(IntPtr h, IntPtr b, uint n, bool t, uint f, IntPtr r, IntPtr o, IntPtr c);
+            [DllImport("kernel32", SetLastError=true)] static extern bool GetOverlappedResult(IntPtr h, IntPtr o, out uint n, bool w);
+            [DllImport("kernel32")] static extern bool CloseHandle(IntPtr h);
+            public static void Watch(string dir, int size, string tag) {
+              IntPtr h = CreateFileW(dir, 1, 7, IntPtr.Zero, 3, 0x42000000, IntPtr.Zero);
+              IntPtr b = Marshal.AllocHGlobal(size);
+              var e = new ManualResetEvent(false);
+              var o = new NativeOverlapped { EventHandle = e.SafeWaitHandle.DangerousGetHandle() };
+              IntPtr p = Marshal.AllocHGlobal(Marshal.SizeOf(o)); Marshal.StructureToPtr(o, p, false);
+              bool ok = ReadDirectoryChangesW(h, b, (uint)size, true, 1, IntPtr.Zero, p, IntPtr.Zero);
+              int err = ok ? 0 : Marshal.GetLastWin32Error();
+              bool early = ok && e.WaitOne(300);
+              string f = Path.Combine(dir, tag + size + ".txt");
+              File.WriteAllText(f, "x");
+              var t = System.Diagnostics.Stopwatch.StartNew();
+              bool done = ok && e.WaitOne(8000);
+              uint n = 0; int err2 = 0;
+              if (done && !GetOverlappedResult(h, p, out n, false)) err2 = Marshal.GetLastWin32Error();
+              Console.WriteLine("PROBE " + tag + " size=" + size + " started=" + ok + " error=" + err + " endedBeforeTheFile=" + early + " ended=" + done + " after=" + t.ElapsedMilliseconds + "ms bytes=" + n + " error2=" + err2);
+              foreach (uint flags in new uint[] { 0, 0x00200000, 0x40200000 }) {
+                IntPtr g = CreateFileW(f, 0x80000000, 7, IntPtr.Zero, 3, flags, IntPtr.Zero);
+                Console.WriteLine("PROBE   open flags=" + flags.ToString("x") + " error=" + (g == new IntPtr(-1) ? Marshal.GetLastWin32Error() : 0));
+                if (g != new IntPtr(-1)) CloseHandle(g);
+              }
+              CloseHandle(h);
+            }
+          }
+          '@
+          $d = "$env:RUNNER_TEMP\probe"; mkdir $d | Out-Null
+          $s = '\\localhost\' + $d.Substring(0,1) + '$' + $d.Substring(2)
+          foreach ($n in 262144, 65536, 32768, 16384, 4096) { [P]::Watch($d, $n, 'disk'); [P]::Watch($s, $n, 'share') }
