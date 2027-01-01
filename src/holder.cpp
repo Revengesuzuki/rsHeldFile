@@ -146,6 +146,11 @@ void Holder::watch(HANDLE folder, std::wstring root, bool folderNames, HANDLE re
     for (;;) {
         ResetEvent(o.hEvent);
         if (!ReadDirectoryChangesW(folder, buffer.data(), (DWORD)(buffer.size() * sizeof(DWORD)), TRUE, folderNames ? FILE_NOTIFY_CHANGE_DIR_NAME : FILE_NOTIFY_CHANGE_FILE_NAME, nullptr, &o, nullptr)) {
+            const size_t small = 64 * 1024 / sizeof(DWORD);   // more than 64 KB is refused on a network drive
+            if (first && GetLastError() == ERROR_INVALID_PARAMETER && buffer.size() > small) {
+                buffer.resize(small);
+                continue;
+            }
             if (first) stopping = true;
             if (first) SetEvent(ready);
             break;

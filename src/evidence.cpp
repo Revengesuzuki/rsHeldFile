@@ -620,11 +620,13 @@ string errorCode(string_view line) {
         const string_view before = string_view(l).substr(at < 20 ? 0 : at - 20, std::min<size_t>(at, 20));
         const auto ends = [&](string_view word) { return before.ends_with(word) || (before.ends_with(" ") && before.substr(0, before.size() - 1).ends_with(word)); };
         if ((contains(before, "exit") && !before.ends_with("{ ")) || ends("return") || ends("returned") || ends("status")) continue;   // "exit code: 5", which a program chose itself
+        if (contains(string_view(l).substr(at, 24), ", details:")) continue;   // an error of gRPC, which has codes of its own
         if (string n = numberAfter(string_view(l).substr(at), "code:"); !n.empty()) return n;
     }
     if (string n = goSyntaxCode(l); !n.empty()) return n;
     for (auto& [text, code] : errorTexts())
-        if (size_t at = l.find(text); at != string::npos && (at == 0 || !isWord(l[at - 1])) && !string_view(l).substr(0, at).ends_with("errno.")) return code;
+        for (size_t at = 0; (at = l.find(text, at)) != string::npos; at++)
+            if ((at == 0 || !isWord(l[at - 1])) && !string_view(l).substr(0, at).ends_with("errno.")) return code;
     return {};
 }
 
