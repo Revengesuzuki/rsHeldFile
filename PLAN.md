@@ -1302,3 +1302,27 @@ A loop with fixed waits has the same limit in each run. One with random waits ha
 Wine had shown a sharp limit for fixed waits. Windows has none, probably because its `Sleep` may take up to 16 ms longer than asked. Only a loop that looks at the clock has one. Tests that run at the same time moved the ends by one step at most.
 
 What follows for `limit`: it gives both ends for every test, never one number. A search that halves the range can be led astray by one lucky run between the two ends, so each end needs several runs before it is told. The feature stays, because "always worked up to 220 ms" is the answer that somebody with such a loop needs. Not tried: a real project, and a machine under load.
+
+**The code, 31 December 2026**, on the branch `next-3`. After two plain runs the tests run with files held for 200 ms, which `--hold` changes, and for 3,200 ms. Then the search halves the steps between the longest time that worked and the shortest that failed, and the same at the upper end. All tests share one ladder of times, each a fifth longer than the one before. The first version gave every test times of its own and needed all 40 runs for six programs with different limits, the ladder needs at most 34. Each end is told after three runs. If the runs do not suffice, the report says that the numbers are not sure. That always happens if chance decides over a wide range.
+
+`compare()` says which file it was and whether the cleanup of the test failed. The exit code is 1 if a test gives up before the time given with `--hold`.
+
+In 300 simulated rounds no end was wrong. Under Wine three small programs with fixed waits got the limits that they have, in 23 runs. On a free Windows runner (Windows Server 2025) the Windows test has three programs that save 26 times: the one that does not try again always worked up to 40 ms and always failed from 50 ms, the one that tries for 120 ms from 120 to 200 ms, the one that tries for a second from 920 to 1110 ms.
+
+**Real projects, 31 December 2026**, under Wine. The tests of four Go packages were built for Windows and run with `limit`, one after the other. They were picked because two of them rename with a loop that tries for 2 seconds, and two do not try again.
+
+- The loop has random waits. Its tests always worked up to 1110 or 1330 ms and always failed from 1920 or 2300 ms. So a file that is held for 1.6 seconds can stop a program that tries for two, because the last wait may be a long one. Nobody sees that in the source at once.
+- Two runs of `run` with `--hold` at the ends of one package agreed: no failure at 1110 ms, one at 2300 ms.
+- In one of these packages three tests failed from 20 ms on, though others got through 1330 ms: one of its two renames has no loop. That is what the feature is for.
+- In the packages without a loop 13 tests failed, 12 of them with 20 ms already, the shortest time that is tried.
+- 8 to 22 runs, in 17 seconds to 3 minutes.
+
+**At the same time.** A Go test with eight subtests that try for 100, 250, 500 and 1000 ms, two of each, got 120, 260, 450 and 920 ms as the last time that always worked, and 150, 310, 530 (once 640) and 1110 ms as the first that always failed. With `t.Parallel()` in all eight the numbers were the same.
+
+**Under load**, with three loops on two processors, the loop of 2 seconds always failed from 1600 ms instead of 1920 ms in one test, and one test moved to "the test's own cleanup". The file that is shown came from one run only, so that could change from one call to the next. Now all runs with the same hold time are compared together, and the test counts as the project's if one of them shows that. If chance decided and the first run had passed, the report had no file at all. That is repaired too. Both shown by a test that failed.
+
+**Rust, 31 December 2026**, under Wine. The tests of three crates that replace files by renaming were built for Windows. One held no file. In the other two 25 of 37 and 4 of 5 tests failed, and nothing in their source tries again. The first report was misleading: "failed at times from 20 ms, always failed from 640 ms" looks like a program with some patience. In truth these programs rename right after the last write, and the tool opens the file a moment too late now and then, with any hold time. The search looked for an upper end that does not exist, and used up all 40 runs. Now a test that fails with the shortest time gets no upper end, the report says why, and it counts the files that were missed. The same project needs 8 runs instead of 40. Shown by a test that failed.
+
+**Two faults found on the way**, each now with a test: a Go test with subtests was listed beside them, and a long line of output could be cut inside a letter.
+
+The numbers help, so the feature stays. Not tried: a real project on Windows itself, other runners than Go and Cargo, and a project whose files are let through because their names are alike. Those are counted and make a limit look longer.

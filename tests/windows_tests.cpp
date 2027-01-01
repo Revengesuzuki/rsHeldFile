@@ -770,6 +770,17 @@ int wmain(int argc, wchar_t** argv) {
     notices(L"folders", 50);
     notices(L"swapped", 20);   // not under Wine, which loses new folders once a renamed one is deleted
 
+    // How long may a file be held? The tests of the sample try again by the clock.
+    a = call(L"limit " + in, sample + L" limits");
+    CHECK(a.code == 1 && a.has("2 of 5 tests never failed"));
+    found = section(a.text, "GIVES UP BEFORE 200 ms");
+    CHECK(count(found, "  no patience\n") == 1 && count(found, "  tries for 120 ms\n    always worked  up to 1") == 1 && count(found, "always worked") == 2);
+    found = section(a.text, "Gets through 200 ms");
+    CHECK(count(found, "  tries for a second\n    always worked  up to 9") == 1 && count(found, "always worked") == 1 && !a.has("not sure"));
+    a = call(L"limit --hold 100 --most 500 --runs 1 " + in, sample + L" limits");
+    CHECK(a.code == 1 && count(section(a.text, "GIVES UP BEFORE 100 ms"), "always worked") == 1 && !a.has("tries for a second"));
+    CHECK(call(L"limit " + in, sample + L" quiet").code == 2 && call(L"limit --most 100 " + in, sample + L" limits").code == 2);
+
     byHand();
     stoppedEarly();
     languages();
