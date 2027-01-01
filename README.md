@@ -67,7 +67,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: Revengesuzuki/rsHeldFile@v2.0.0
+      - uses: Revengesuzuki/rsHeldFile@v3.0.0
         with:
           command: go test -v ./...
 ```
@@ -177,6 +177,36 @@ Limits:
 - Do not kill the second `rsheldfile` process. As long as programs of the command run, their deletes and renames need it. What happens then was not tried.
 
 To build it: `cmake -S . -B build && cmake --build build`.
+
+## How long a program endures
+
+A program that tries again has a limit too, and most people pick that number by feel. `limit` measures it.
+
+```
+rsheldfile limit -- go test -v ./...
+```
+
+After two plain runs the tests run again and again, with files held for a longer or a shorter time. For each test that fails at some point the report gives both ends:
+
+```
+Gets through 200 ms, but not through any time (1)
+
+  TestSave/tries500
+    always worked  up to 450 ms
+    failed at times from 530 ms
+    always failed  from 640 ms
+```
+
+That test tries for 500 ms. Between the two ends chance decides, because Windows wakes a program up late and some programs wait for random times. Each end is told after three runs, and the steps are about a fifth apart, so the numbers are no exact measurement.
+
+- `--hold <ms>` is the time that you want your program to get through (default: 200). A test that gives up sooner comes first in the report, and the exit code is 1.
+- `--most <ms>` is the longest time that is tried (default: 3200).
+- `--tries <n>` limits the runs with held files (default: 40). A project whose tests all have the same limit needs about 20, so use a part of the tests that runs in seconds.
+- `--runs <n>` is how often each end is seen (default: 3), and `--holder shared` tries the holder that lets others delete and rename.
+
+A program that does not wait at all fails with 20 ms, the shortest time that is tried. It may pass now and then with any time, if the tool opens the file too late. The report says so and gives no upper end.
+
+A busy machine moves the ends. In one trial a test that always failed from 1920 ms on failed from 1600 ms on while other programs used the processor.
 
 ## What counts
 
