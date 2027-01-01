@@ -65,12 +65,30 @@ jobs:
         uses: ./
         with:
           command: build\Release\sample.exe
+      # options are never carried out, and "--" does not get another command in
+      - if: github.event_name == 'workflow_dispatch'
+        id: dashes
+        continue-on-error: true
+        uses: ./
+        with:
+          command: build\Release\sample.exe
+          options: --runs 1 -- hostname
+      - if: github.event_name == 'workflow_dispatch'
+        id: hostile
+        continue-on-error: true
+        uses: ./
+        with:
+          command: build\Release\sample.exe
+          options: --hold $(New-Item hostile.txt) ; New-Item hostile.txt | & "hostname" `hostname
       - if: github.event_name == 'workflow_dispatch'
         run: |
           if ('${{ steps.action.outputs.exit-code }}' -ne '1' -or '${{ steps.plain.outputs.exit-code }}' -ne '1') { throw 'the action did not report the failures in the sample' }
+          if ('${{ steps.dashes.outputs.exit-code }}' -ne '2' -or '${{ steps.hostile.outputs.exit-code }}' -ne '2') { throw 'the action took options that make no sense' }
+          if (Test-Path hostile.txt) { throw 'the options were carried out' }
+          if (Get-ChildItem $env:RUNNER_TEMP -Filter 'rsheldfile-build-*') { throw 'the action left its build folder' }
           $where = @(Get-Content "$env:RUNNER_TEMP\stand-in\where.txt")
           $where
-          if ($where.Count -ne 4 -or ($where -like "$env:GITHUB_WORKSPACE*")) { throw 'the action did not build in a folder of its own' }
+          if ($where.Count -ne 6 -or ($where -like "$env:GITHUB_WORKSPACE*")) { throw 'the action did not build in a folder of its own' }
           mkdir dist | Out-Null
           Copy-Item build\Release\rsheldfile.exe, LICENSE, NOTICE, README.md dist
       - if: github.event_name == 'workflow_dispatch'

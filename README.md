@@ -67,7 +67,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: Revengesuzuki/rsHeldFile@v0.6.11
+      - uses: Revengesuzuki/rsHeldFile@v1.0.0
         with:
           command: go test -v ./...
 ```
@@ -108,7 +108,7 @@ Most reports of this kind come from people who saved a document or changed a set
 rsheldfile use --watch "%APPDATA%\MyEditor" -- "C:\Program Files\MyEditor\editor.exe"
 ```
 
-(`use` comes with version 1.0.0, which is not released yet. Until then [build the tool yourself](#getting-it). In PowerShell write `$env:APPDATA\MyEditor`.)
+(In PowerShell write `$env:APPDATA\MyEditor`.)
 
 This starts the program and holds each new file in that folder, and in the temp folder of the program. Save, change a setting, close the program. Each time a held file stops a call, a line appears at once, so you can see which click it was. The report comes when the program ends, or when you press Ctrl+C.
 
@@ -232,6 +232,8 @@ Only the first row was drawn at random from all projects. The others were picked
 - In a command with several parts, such as `"cd app && go test"`, cmd looks for each program in the current folder first, as it always does. Only the first word of the command is safe from a program of that name in the project.
 
 The tool opens files for reading only, except for those that it saves with `--keep`. There it replaces files that an earlier run saved. It creates one temp folder and removes it at the end. With `use` that folder stays if the program is still running at the end or left files in it. On every other drive that it watches, it makes a small folder for a moment, to see if holding files works there. It runs your tests, and they can do whatever they like, so run a project that you do not trust in a virtual machine.
+
+If the tool itself is ended by force, `run` ends the tests with it and leaves the project alone, but nobody deletes its folder `rsheldfile-<number>` in the temp folder.
 
 ## Related work
 

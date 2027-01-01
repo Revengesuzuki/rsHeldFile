@@ -2,7 +2,7 @@
 
 Dates are the release dates. Every version runs on 64-bit Windows only.
 
-## 1.0.0 (not released yet)
+## 1.0.0 (1 January 2027)
 
 ### Added
 
@@ -29,6 +29,9 @@ Dates are the release dates. Every version runs on 64-bit Windows only.
 - If one test makes a file with a random name and deletes it, and another gives a file such a name with a rename and keeps it, the kept file could be shown as one that the program failed to delete.
 - If Windows dropped file notices, a hidden delete could still be counted as one that did not happen, although the notice about it may have been among them. The same goes for a rename whose new name stands in the output, and for the list of files that a run left in the project. Now such a test is listed as "cause not shown", as with other hidden renames.
 - `exit code: 5` or `exited with code: 32` in the output was taken for Windows' error 5 or 32. A program chooses that number itself.
+- pytest 9 and the plugin `pytest-subtests`: a subtest that failed was not seen, neither one of the `subtests` fixture nor one of `self.subTest` in `unittest`. pytest lists the test around it as passed in some of these cases, so the tool did too and could report that nothing failed. Now the test counts as failed, with the text of its subtests. JUnit XML was read correctly before.
+- The action: `--` in `options` is refused, because the rest of the options would have been run as the test command. The folder that the tool is built in is deleted at the end, and the build leaves no MSBuild behind. A `~~~~~~` in the report no longer ends the block in the job summary.
+- `return code: 5` and `status code: 5` were taken for Windows' error 5 too, as `exit code: 5` above.
 - A word that `cmd` handles itself, such as `echo` or `call`, started a program of that name if the current folder or `PATH` had one.
 - pytest: the temp folder of a test was not recognised if its function has letters outside of ASCII in its name. If the name ends in such a letter and a parameter with `::` follows, the text of the failure was not read either.
 
