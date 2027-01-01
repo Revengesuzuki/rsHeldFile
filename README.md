@@ -22,7 +22,7 @@ FAILS ONLY WHILE A FILE IS HELD (1)
 
 For a program without such tests there is `rsheldfile use`, which holds the new files [while you use it](#while-you-use-a-program).
 
-It runs on Windows only. Anywhere else it says so and exits with code 2.
+On Linux there is `rsheldfile open`, which lists files that your tests [delete or rename while they are still in use](#on-linux). Windows would refuse that. Everything else runs on Windows only.
 
 ## Which calls break
 
@@ -46,7 +46,7 @@ The usual repair is to try again for a short time when a call fails with 5 or 32
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/install-light.webp"><img align="right" width="110" src="docs/images/art/install-dark.webp" alt=""></picture>
 
-The release page has a zip for 64-bit Windows with one program in it. It needs no installation. The program is not signed, so Windows may warn you the first time.
+The release page has a zip for 64-bit Windows and an archive for Linux on x86-64, each with one program in it. It needs no installation. The program is not signed, so Windows may warn you the first time.
 
 To build it yourself you need CMake 3.20 and a C++20 compiler, nothing else.
 
@@ -67,7 +67,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: Revengesuzuki/rsHeldFile@v1.0.0
+      - uses: Revengesuzuki/rsHeldFile@v2.0.0
         with:
           command: go test -v ./...
 ```
@@ -133,6 +133,50 @@ A file that was not deleted may be harmless litter, and a setting that was not s
 The holder is `strict` unless you say `--holder shared`. `--hold`, `--skip`, `--dir` and `--all` work as with `run`.
 
 **Try it with a copy of your data.** A program that handles a held file badly can lose what you save. Other programs that save in the same folder meet held files too, and the report does not say which program made a call. The tool therefore refuses folders that many programs share, such as your user folder or all of `%APPDATA%`. Close a copy of the program that is already running, because many programs hand over to it and end at once.
+
+## On Linux
+
+Linux lets a program delete or rename a file that is still open. Windows does not, so a test that forgets to close a file passes on Linux and fails on Windows. This finds such places without a Windows machine:
+
+```
+rsheldfile open -- go test ./...
+```
+
+```
+WINDOWS WOULD REFUSE THIS, IT IS STILL IN USE (1)
+  Close the file first, or leave the folder.
+
+  /tmp/TestLeak1845/001/leak.txt
+    deleted while it was open, error 32 on Windows
+    test       TestLeak, by the name of the folder
+    open in    /tmp/go-build22/b001/x.test (go)
+    call by    the same process
+```
+
+It works with any command. The kernel tells the tool about each delete and rename before it happens, and the tool looks who has the file open. Every call then goes on as it is.
+
+What Windows refuses was measured on Windows Server 2022 and 2025. It depends on the use:
+
+| The file or folder | delete | rename | replace | rename a folder above |
+|---|---|---|---|---|
+| open in Python, Go, C, C++ or Ruby | 32 | 32 | 5 | 5 |
+| open in Node or Rust | works | works | 5 | 5 |
+| a program that runs, or a loaded library | 5 | works | 5 | works |
+| the current folder of a program | 32 | 32 | | 5 |
+
+If a file has more than one name (hard links), only the one that it was opened with is in the way.
+
+These are listed as hints and do not count: files open in Java, PHP and other languages that were not measured, because it depends on how they were opened there. Files that the program has locked with `flock` or `fcntl`: such a program needs other code for them on Windows. Files that are closed but still mapped into memory, which only Server 2022 refuses to delete.
+
+Limits:
+
+- It needs Linux 5.19 or later on x86-64 or ARM64, and no rights. `sudo` does not work in the watched command, and neither does a program that watches others in the same way.
+- Code that is there for Linux only, such as a test for inotify, is reported too, and so are files that a library opens in another way on Windows, where it can share them. Look what the program does there. In 22 Go modules 12 of 53 findings were wrong for that reason, all in one module that has `FILE_SHARE_DELETE` in its code for Windows. If the project's own code has that word, deletes and renames of open files are not counted any more, only shown. 17 were refused under Wine as well, and 24 could not be compared. In 19 projects in Python, Node and Rust it reported one failure, which fits the source; in 7 of them many tests did not run.
+- The name of the test is only known if Go or pytest named the temp folder after it. If the name ends in a number itself, as in `TestSave2`, it may lack that number.
+- A signal that arrives within a few microseconds after a delete began can stop it with `EINTR`, which local drives do not do otherwise. With 5,000 signals a second that happened to 1 to 6 in 100 deletes. A handler that restarts calls, as in Go, is not affected.
+- Do not kill the second `rsheldfile` process. As long as programs of the command run, their deletes and renames need it. What happens then was not tried.
+
+To build it: `cmake -S . -B build && cmake --build build`.
 
 ## What counts
 
