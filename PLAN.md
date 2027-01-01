@@ -1224,17 +1224,51 @@ Lock files were wrong at first, because programs have other code for them on Win
 
 **Signals again.** The 10 of 3,000 were measured with one process. With four that delete at the same time, 1,600 to 1,900 of 3,000 deletes in each ended with `EINTR`, because the helper looked at the files of one call while the others waited unseen. Now one thread does nothing but receive the calls. With four processes 94 to 111 of 12,000 deletes were interrupted, with twelve 264 to 350 of 33,000 to 36,000, with one 19 to 46 of 3,000. All that with 5,000 signals a second and a handler that does not restart calls. Zero is not possible in this way: the kernel lets a signal through until the call was received. Two other ways were tried and were worse: several threads that take turns, and a thread that stays awake for 50 to 500 microseconds.
 
+**One caller, 31 December 2026.** With one process the second thread made it worse: on a runner with Ubuntu 24.04 106 of 3,000 deletes were interrupted, and the test allows 100. Now the thread that receives the calls looks at the files itself, as long as no two calls come at the same time. While it looks it goes on asking for others, and if one came, the second thread takes over until 1,000 calls in a row came one by one. The test runs with 5,000 signals a second. Interrupted of 3,000 deletes, on GitHub's runners:
+
+| | One process, five runs | Four processes at the same time, each |
+|---|---|---|
+| Ubuntu 22.04 | 4 to 12 | 1 to 5 |
+| Ubuntu 24.04 | 32 to 45 | 57 to 137 |
+| Ubuntu 24.04, ARM | 35 to 63 | 140 to 220 |
+
+A second round gave 3 to 12, 1 to 5 and 53 to 73 with one process, and 2 to 5, 22 to 35 and 122 to 165 with four.
+
+In the container it was 27 to 36 before and 8 to 12 after with one process, and the same as before with two, four and twelve. A single thread that asks for others while it looks was tried too, and with two processes 300 to 400 were interrupted.
+
+**If the second thread cannot be started**, for instance because the user has too many already, the helper ended, and then every delete and rename of the command failed. Now it does the work with one thread. Shown by a test that failed.
+
+**One of two names**, measured on Windows Server 2022 and 2025 (`names.py` on the branch `share-probe`):
+
+| | delete | rename | replace |
+|---|---|---|---|
+| open, the name that it was opened with | 32 | 32 | 5 |
+| open, another name of the same file | works | works | works |
+| a running program, either name | works, but 5 on 2022 if it is not deleted with POSIX semantics | works | works |
+
+So another name of an open file was a false alarm, and is left out now. Shown by a test that failed. A running program with more than one name was left out before.
+
 **Python, Node and Rust, 31 December 2026.** 19 projects, most of which work with files, not picked for their result: 9 in Python, 5 in Rust and 5 in Node. Five more in Rust did not build here. In 7 of them many tests failed or did not run here, also because something was missing, so they say little. One finding, a Rust test that deletes the folder it stands in. The source agrees. One hint, a lock file in Python. No false alarm was found, but these projects also show little that could be one. Whether something was missed is not known. Three modules of Go were run too: 12 hints in one, nothing in the others.
 
-**The same machine before and after, on Linux.** 11 calls of the tool, with wrong arguments, a program that does not exist, a command that fails and one that leaves something behind. The files, rights, times and links in the project, home and temp folder were the same, except for the time of the temp folder, in which the test had made a file. No socket was opened, and the tool wrote no file. The thread sanitizer reported nothing. That was in a container, not on a runner.
+**The same machine before and after, on Linux.** 11 calls of the tool, with wrong arguments, a program that does not exist, a command that fails and one that leaves something behind. The files, rights, times and links in the project, home and temp folder were the same, except for the time of the temp folder, in which the test had made a file. No socket was opened, and the tool wrote no file. The thread sanitizer reported nothing. That was in a container. The runners came later, see below.
 
 **Which test it was** is told if Go or pytest named the temp folder after the test. For others nothing shows it.
+
+The twelfth review of `main` led to a fault here too: a test whose name ends in a number was shown under another name, `test_load2` as `test_load` and `TestSave2` as `TestSave`. Now Go's number is cut off at the ten digits it can have, and for pytest both names are given if both are possible. In Go `TestSave2` is still shown as `TestSave` if Go's number has nine digits or fewer, about one time in four. All code of this branch was read for that, so its next review has to be a clean one.
 
 **False alarms looked for:** SQLite, `tempfile`, `multiprocessing`, Git, `sed`, `sort` and GCC delete or rename open files only in `/dev/shm` and, with SQLite, a `-shm` file. Both are left out.
 
 **Traps found.** A process keeps the filter for its whole life, and if nobody listens, its deletes fail. So a helper process listens until the last one has ended. A delete that a program made three seconds after the command had ended still worked. What happens if somebody kills the helper itself was not tried. `sudo` does not work in the watched command.
 
-**Open:** the tests for Windows on this branch with the newest code. One of two names of a running program, on Windows. The action on Linux, which needs a change in `action.yml`. A clean review.
+The tests for Windows are green with the newest code of this branch, and so are those for Linux on the three runners.
+
+**Review of the Linux part, 31 December 2026.** `linux_watch.cpp`, `opened.cpp` and the start of `main.cpp` were read line by line, with the two threads and `inFull`. One fault, shown by a test that failed before the change: the helper process kept every handle that the caller of the tool had left open. If the command left a program behind, somebody who waited for the end of such a pipe waited as long as that program ran. Now the helper closes them. The comparison of the machine before and after is a part of `linux_tests.sh` now. It found no difference on the three runners of GitHub, 12 calls each. Still not tried: the helper killed by somebody, and signals to stop the tool.
+
+**Open:** the action on Linux, which needs a change in `action.yml`. A clean review.
+
+**After the thirteenth review** of `main`, 31 December 2026: `linux_watch.cpp`, `opened.cpp`, the part of `main.cpp` for Linux and the README section were read once more and nothing was found. `linux_tests.sh` and `linux.yml` were not read again, and `main` had a fault in the code that both branches share, so this is no clean round.
+
+**After the fourteenth review** of `main`, 31 December 2026: all of the Linux part was read, this time with `linux_tests.sh`, `linux.yml` and the tests in `unit.cpp`. Nothing was found there. `main` had two faults in code that both branches share, so the count of clean rounds stays at 0.
 
 ## 3.0.0: how long a program endures, chosen on 31 December 2026
 

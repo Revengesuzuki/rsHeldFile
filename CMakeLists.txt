@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(rsheldfile VERSION 1.0.0 LANGUAGES CXX)
+project(rsheldfile VERSION 2.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -15,7 +15,7 @@ else()
   add_compile_options(-Wall -Wextra)
 endif()
 
-add_library(core STATIC src/text.cpp src/results.cpp src/evidence.cpp src/blocked.cpp src/compare.cpp src/stopped.cpp src/report.cpp)
+add_library(core STATIC src/text.cpp src/results.cpp src/evidence.cpp src/blocked.cpp src/compare.cpp src/stopped.cpp src/opened.cpp src/report.cpp)
 
 add_executable(rsheldfile src/main.cpp)
 target_compile_definitions(rsheldfile PRIVATE RSHELDFILE_VERSION="${PROJECT_VERSION}")
@@ -27,10 +27,18 @@ if(WIN32)
   endif()
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_sources(rsheldfile PRIVATE src/linux_watch.cpp)
+endif()
+
 enable_testing()
 add_executable(unit tests/unit.cpp)
 target_link_libraries(unit PRIVATE core)
 add_test(NAME unit COMMAND unit)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_test(NAME linux COMMAND bash ${CMAKE_SOURCE_DIR}/tests/linux_tests.sh $<TARGET_FILE:rsheldfile>)
+endif()
 
 if(WIN32)
   add_executable(sample tests/sample.cpp)

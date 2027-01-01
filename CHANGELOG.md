@@ -1,6 +1,12 @@
 # Changelog
 
-Dates are the release dates. Every version runs on 64-bit Windows only.
+Dates are the release dates. The versions before 2.0.0 run on 64-bit Windows only.
+
+## 2.0.0 (1 January 2027)
+
+### Added
+
+- `rsheldfile open -- <test command>` runs on Linux. It lists files and folders that the tests delete, rename or replace while a program still has them open, runs them or has them as its current folder, because Windows would refuse that. It needs no Windows machine and no rights. If the project's own code for Windows has `FILE_SHARE_DELETE`, deletes and renames of open files are only a hint, because such files may be open to others there.
 
 ## 1.0.0 (1 January 2027)
 
