@@ -270,6 +270,8 @@ string report(const Setup& s, const std::vector<Run>& runs, const Verdict& v) {
     return printable(out);
 }
 
+string shortPaths(const string& s, const Setup& setup) { return shorten(s, setup); }
+
 const char* callName(StoppedCall::Kind kind) {
     switch (kind) {
     case StoppedCall::Delete: return "delete the file";

@@ -36,4 +36,5 @@ const char* callName(StoppedCall::Kind kind);
 
 // Names and messages may come from the tests. The text as one line that can neither move the cursor nor
 // give GitHub Actions a command. The report has been through the same.
+std::string shortPaths(const std::string& s, const Setup& setup);   // "%TEMP%" for the temp folder of any run
 std::string printableLine(std::string s);

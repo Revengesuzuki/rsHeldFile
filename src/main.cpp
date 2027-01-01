@@ -25,7 +25,7 @@ int main(int argc, char** argv) {
         "\n"
         "  --all   list everything instead of the first 20 per group\n"
         "\n"
-        "The other commands, run, use and check, work on Windows only.\n"
+        "The other commands, run, use, limit and check, work on Windows only.\n"
         "Exit codes: 0 nothing found, 1 at least one such file, 2 no full answer\n";
     if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) return fputs(usage, stdout), 0;
     if (argc > 1 && !strcmp(argv[1], "--version")) return puts("rsheldfile " RSHELDFILE_VERSION), 0;
@@ -44,7 +44,7 @@ int main(int argc, char** argv) {
         fputs(openedReport(RSHELDFILE_VERSION, w).c_str(), stdout);
         return w.code();
     }
-    if (argc > 1 && strcmp(argv[1], "run") && strcmp(argv[1], "use") && strcmp(argv[1], "check")) return fprintf(stderr, "rsheldfile: unknown command %s\n\n%s", argv[1], usage), 2;
+    if (argc > 1 && strcmp(argv[1], "run") && strcmp(argv[1], "use") && strcmp(argv[1], "limit") && strcmp(argv[1], "check")) return fprintf(stderr, "rsheldfile: unknown command %s\n\n%s", argv[1], usage), 2;
     if (argc < 2) return fputs(usage, stderr), 2;
 #else
     (void)argc, (void)argv;
@@ -63,6 +63,7 @@ int main(int argc, char** argv) {
 
 #include "compare.hpp"
 #include "holder.hpp"
+#include "limit.hpp"
 #include "process.hpp"
 #include "report.hpp"
 #include "selfcheck.hpp"
@@ -81,6 +82,7 @@ const char* usage =
     "\n"
     "  rsheldfile run [options] -- <test command>\n"
     "  rsheldfile use --watch <folder> [options] -- <program>\n"
+    "  rsheldfile limit [options] -- <test command>    how long may a file be held before a test fails?\n"
     "  rsheldfile check [--dir <folder>]     only test whether holding works on this drive\n"
     "\n"
     "Options\n"
@@ -99,6 +101,11 @@ const char* usage =
     "  --keep <folder>               save the output, the JUnit XML and the held files of every run there\n"
     "  --all                         list every test instead of the first 20 per group\n"
     "\n"
+    "\"limit\" takes the options of run. --hold is the time that a program should get through (default: 200),\n"
+    "--holder is shared or strict (default: strict), and --runs is how often each end is seen (default: 3).\n"
+    "  --most <ms>                   no file is held longer (default: 3200)\n"
+    "  --tries <n>                   runs with files held, at most (default: 40)\n"
+    "\n"
     "\"use\" takes --watch (the folder where the program saves), --holder shared or strict (default: strict),\n"
     "--hold, --skip, --dir and --all. It ends when the program does, or with Ctrl+C.\n"
     "\n"
@@ -107,7 +114,7 @@ const char* usage =
 struct Options {
     string command;   // "run", "use" or "check"
     std::vector<bool> holders;   // allow delete?
-    int holdMs = 200, runs = 2, timeout = 1800;
+    int holdMs = 200, runs = 2, timeout = 1800, most = 3200, tries = 40;
     wstring dir = L".", junit, keep;
     string format = "auto";
     bool showAll = false;
@@ -126,10 +133,12 @@ int number(const wstring& s, int min, int max) {
 string parse(int argc, wchar_t** argv, Options& o) {
     if (argc < 2) return "no command given";
     o.command = utf8(argv[1]);
-    if (o.command != "run" && o.command != "use" && o.command != "check") return "unknown command " + o.command;
+    if (o.command != "run" && o.command != "use" && o.command != "limit" && o.command != "check") return "unknown command " + o.command;
     const bool use = o.command == "use";
-    if (use) o.holders = {false};
+    const bool limit = o.command == "limit";
+    if (use || limit) o.holders = {false};
     else o.holders = {true, false};
+    if (limit) o.runs = 3;
     for (int i = 2; i < argc; i++) {
         wstring a = argv[i];
         if (a == L"--") {
@@ -143,10 +152,14 @@ string parse(int argc, wchar_t** argv, Options& o) {
         if (a == L"--holder") {
             if (v == L"shared") o.holders = {true};
             else if (v == L"strict") o.holders = {false};
-            else if (use) return "--holder is shared or strict";
+            else if (use || limit) return "--holder is shared or strict";
             else if (v != L"both") return "--holder is shared, strict or both";
         } else if (a == L"--hold") {
             if ((o.holdMs = number(v, 1, 60000)) < 0) return "--hold is a number of milliseconds from 1 to 60000";
+        } else if (limit && a == L"--most") {
+            if ((o.most = number(v, 100, 60000)) < 0) return "--most is a number of milliseconds from 100 to 60000";
+        } else if (limit && a == L"--tries") {
+            if ((o.tries = number(v, 2, 1000)) < 0) return "--tries is a number from 2 to 1000";
         } else if (a == L"--runs") {
             if ((o.runs = number(v, 1, 20)) < 0) return "--runs is a number from 1 to 20";
         } else if (a == L"--timeout") {
@@ -164,7 +177,8 @@ string parse(int argc, wchar_t** argv, Options& o) {
             if (std::find(std::begin(known), std::end(known), o.format) == std::end(known)) return "unknown format " + o.format;
         } else return "unknown option " + utf8(a);
     }
-    if (o.command == "run" && o.test.empty()) return "no test command given (it goes after --)";
+    if (limit && o.holdMs >= o.most) return "--most has to be longer than --hold";
+    if ((o.command == "run" || limit) && o.test.empty()) return "no test command given (it goes after --)";
     if (use && o.test.empty()) return "no program given (it goes after --)";
     if (use && o.watch.empty()) return "use needs --watch and the folder where the program saves its files";
     return {};
@@ -241,6 +255,7 @@ public:
 private:
     string prepare();
     int use();
+    int limit();
     bool covered(const wstring& folder) const {
         return std::any_of(watched.begin(), watched.end(), [&](const wstring& w) { return within(folder, w); });
     }
@@ -249,6 +264,7 @@ private:
     void save(const Run& r) const;
 
     const Options& o;
+    int holdMs = o.holdMs;   // of the next run
     wstring project, work, junit, keep;
     std::vector<wstring> watched;   // without the temp folder, which is new in every run
     bool made = false, alone = false;   // alone: only one test runs
@@ -292,7 +308,7 @@ bool Session::run(int holderIndex, Run& r, string& error, const std::vector<wstr
     if (flags.find(L"-count") == wstring::npos) vars.push_back({L"GOFLAGS", flags + (flags.empty() ? L"" : L" ") + L"-count=1"});   // no cached results
 
     // The plain runs are watched too, to know which renames work there.
-    Holder holder(holderIndex >= 0 && o.holders[holderIndex], holderIndex >= 0 ? o.holdMs : 0, o.skip);
+    Holder holder(holderIndex >= 0 && o.holders[holderIndex], holderIndex >= 0 ? holdMs : 0, o.skip);
     if (holderIndex >= 0) r.holder = holderName(o.holders[holderIndex]);
     std::vector<wstring> folders = watched;
     if (!covered(temp)) folders.push_back(temp);
@@ -324,7 +340,7 @@ bool Session::run(int holderIndex, Run& r, string& error, const std::vector<wstr
     std::vector<double> delays;
     for (const HeldFile& f : holder.files) {
         r.heldPaths.push_back(f.path);
-        r.record.holds.push_back({f.path, f.from, f.from + o.holdMs});
+        r.record.holds.push_back({f.path, f.from, f.from + holdMs});
         if (!f.renamed && f.delayMs >= 0 && f.delayMs < 10000) delays.push_back(f.delayMs);   // a copy may keep the old time
     }
     std::sort(delays.begin(), delays.end());
@@ -497,6 +513,48 @@ int Session::use() {
     return u.exitCode();
 }
 
+// The same tests again and again, with files held for longer or shorter times.
+int Session::limit() {
+    string error;
+    auto broken = [&] {
+        fprintf(stderr, "NOT TESTED: %s\n", printableLine(error).c_str());
+        return 2;
+    };
+    auto step = [&](int holder, Run& into, const string& what) {
+        printf("%s...\n", what.c_str());
+        fflush(stdout);
+        return run(holder, into, error, o.test);
+    };
+    std::vector<Run> plain(2);
+    for (Run& r : plain)
+        if (!step(-1, r, "Plain run")) return broken();
+    std::vector<string> steady;
+    for (const TestResult& t : plain[0].results.tests)
+        if (const TestResult* again = plain[1].results.find(t.name); t.status == Status::Pass && again && again->status == Status::Pass) steady.push_back(t.name);
+    Limits l;
+    l.options = {o.holdMs, o.most, o.runs, o.tries};
+    l.stable = (int)steady.size();
+    LimitSearch search(steady, l.options);
+    std::map<int, std::vector<Run>> held;   // hold time, the runs with it, to see which file it was
+    while ((holdMs = search.next()) > 0) {
+        Run r;
+        if (!step(0, r, "Files held for " + std::to_string(holdMs) + " ms")) return broken();
+        l.held = l.held || r.held > 0;
+        l.letThrough += r.letThrough, l.missed += r.missed, l.lost += r.lostEvents;
+        if (!r.held) {   // nothing to find out
+            l.tries = 1, l.times = {holdMs};
+            break;
+        }
+        search.add(holdMs, r.results);
+        held[holdMs].push_back(std::move(r));
+    }
+    if (l.held) l.tries = search.tries(), l.times = search.times(), l.over = search.tries() >= o.tries;
+    Sources sources(utf8(project));
+    tellWhy(l, search, steady, plain, held, sources, {RSHELDFILE_VERSION, {}, {}, {}, 0, 0, false, utf8(work), utf8(project), {}});
+    fputs(limitReport(RSHELDFILE_VERSION, windowsVersion(), l, o.showAll).c_str(), stdout);
+    return l.exitCode();
+}
+
 int Session::go() {
     if (string problem = prepare(); !problem.empty()) {
         fprintf(stderr, "NOT TESTED: %s\n", printableLine(problem).c_str());
@@ -507,6 +565,7 @@ int Session::go() {
         return 0;
     }
     if (o.command == "use") return use();
+    if (o.command == "limit") return limit();
     Setup setup{RSHELDFILE_VERSION, windowsVersion(), driveInfo(project), driveInfo(work), o.holdMs, o.runs, o.showAll, utf8(work), utf8(project), {}};
     for (const wstring& s : o.skip) setup.skip.push_back(utf8(s));
     std::vector<Run> plain, held;
