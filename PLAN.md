@@ -1184,6 +1184,10 @@ Read: `linux_watch.cpp`, `opened.cpp`, `limit.cpp`, `main.cpp`, `report.cpp`, `p
 - `ReadDirectoryChangesW` refuses more than 64 KB on a network drive. On Windows Server the call seems to work at first and then ends with error 87, and the tool asked again and again. It now asks for 64 KB there from the start. The first fix waited for an error of the call itself, and the new test showed that it did not help. The test uses the share that Windows makes of its own drive, not a second machine.
 - Two error codes that were misread.
 
+**Tested.** Windows Server 2025 with MSVC, the action with hostile options, Ubuntu 22.04 and 24.04 on x86-64 and 24.04 on ARM64. The comparison of the machine before and after 19 calls: 87 entries, no difference, nothing left running, no network connection. On Linux also with the address and undefined behaviour sanitizers.
+
+**Second audit**, before the release: all changes of this version, `main.cpp` up to the runs, `windows_util.cpp`, `limit.cpp`, `action.yml`, `linux.yml` and the README against the code. No further fault was found, so there is no 3.2.0 and the work ends here. That does not mean that there are none.
+
 ## Limits that stay
 
 - `unit.cpp` was not read again from start to end.
