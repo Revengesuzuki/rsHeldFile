@@ -2,10 +2,15 @@
 // windows_tests <rsheldfile.exe> <sample.exe>
 #include "../src/windows_util.hpp"
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <sstream>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -157,34 +162,51 @@ static void byHand() {
     write(fs::path(dir) / "do it.cmd", "@echo the script ran\r\n");
     CHECK(call(L"use --watch \"" + dir + L"\"", L"\"" + dir + L"\\do it.cmd\"").has("the script ran"));
 
-    // the end does not wait for other programs that go on in the folder
+    // The end does not wait for other programs that go on in the folder. The tool stops after 50 ms without a new
+    // file, or after two seconds. On some machines a single file takes 50 to 500 ms to make, also when this tool does
+    // not run at all. So an early end is right only if there was such a silence, and that is looked up here.
     dir = fresh(L"app noisy");
     {
-        std::wstring line = sample + L" noisy \"" + dir + L"\"";
-        STARTUPINFOW si{};
-        si.cb = sizeof si;
-        PROCESS_INFORMATION pi{};
-        const bool started = CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi);
-        CHECK(started);
+        std::atomic<bool> stop = false;
+        std::mutex m;
+        std::vector<double> times;   // when each file was made
+        auto now = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+        std::thread other([&] {
+            const double end = now() + 25000;
+            for (int i = 0; !stop && now() < end; i++) {
+                CloseHandle(CreateFileW((dir + L"\\noise" + std::to_wstring(i)).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr));
+                const double made = now();
+                {
+                    std::lock_guard g(m);
+                    times.push_back(made);
+                }
+                while (now() < made + 5) {}   // Sleep can take 15 ms longer
+            }
+        });
         Sleep(500);
-        auto files = [&] { return (int)std::distance(fs::directory_iterator(dir), fs::directory_iterator()); };
-        int made = 0;
-        for (int i = 0; i < 3 && made <= 100; i++) {   // again if the other program was asleep for 50 ms, which is an end too
-            const int already = files();
-            const ULONGLONG from = GetTickCount64();
+        bool whole = false;   // did the tool meet a new file every few milliseconds until it gave up?
+        for (int i = 0; i < 6 && !whole; i++) {
+            const double from = now();
             call(L"use --watch \"" + dir + L"\"", sample + L" quiet");
-            const ULONGLONG took = GetTickCount64() - from;
-            made = files() - already;
-            printf("ended after %llu ms, %d files made meanwhile\n", took, made);
-            CHECK(took < 10000);
+            const double to = now();
+            Sleep(600);   // the file after the silence has to be there too
+            std::lock_guard g(m);
+            double silence = 0;
+            int made = 0;
+            for (size_t k = 1; k < times.size(); k++) {
+                if (times[k] < from || times[k - 1] > to) continue;
+                made += times[k] <= to;
+                silence = std::max(silence, times[k] - times[k - 1]);
+            }
+            if (!times.empty() && times.back() < to) silence = std::max(silence, now() - times.back());
+            printf("ended after %.0f ms, %d files made meanwhile, none for %.0f ms\n", to - from, made, silence);
+            whole = made > 100 && to - from >= 2000;
+            CHECK(to - from < 10000);
+            CHECK(whole || silence >= 40);   // a wait may end a little early
         }
-        CHECK(made > 100);
-        if (started) {
-            CHECK(WaitForSingleObject(pi.hProcess, 0) == WAIT_TIMEOUT);
-            WaitForSingleObject(pi.hProcess, 60000);
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
-        }
+        if (!whole) puts("This machine makes files too slowly to show that the tool gives up after two seconds.");
+        stop = true;
+        other.join();
     }
 
     // a link to a folder of many programs is that folder
@@ -207,6 +229,76 @@ static void byHand() {
     }
     a = call(L"use --watch C:\\", sample + L" quiet");
     CHECK(a.code == 2 && a.has("many programs save in"));
+}
+
+// The tool is stopped in the middle, with Ctrl+C or by force.
+static void stoppedEarly() {
+    auto start = [](std::wstring line, DWORD flags) {
+        STARTUPINFOW si{};
+        si.cb = sizeof si;
+        si.dwFlags = STARTF_USESTDHANDLES;
+        SECURITY_ATTRIBUTES inherit{sizeof inherit, nullptr, TRUE};
+        si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        si.hStdOutput = si.hStdError = CreateFileW((work / L"stopped.txt").c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, CREATE_ALWAYS, 0, nullptr);
+        PROCESS_INFORMATION pi{};
+        CHECK(CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, flags, nullptr, nullptr, &si, &pi));
+        CloseHandle(si.hStdOutput);
+        if (pi.hThread) CloseHandle(pi.hThread);
+        return pi;
+    };
+    auto comes = [](const fs::path& p) {
+        for (int i = 0; i < 1000 && !fs::exists(p); i++) Sleep(10);
+        return fs::exists(p);
+    };
+    auto printed = [] {
+        std::stringstream s;
+        s << std::ifstream(work / L"stopped.txt", std::ios::binary).rdbuf();
+        return s.str();
+    };
+
+    // "use" gives its report, and the program goes on. Ctrl+Break, because Ctrl+C cannot be sent to one group only.
+    // The tool handles both in the same place.
+    fs::path dir = work / L"app stopped";
+    fs::create_directories(dir);
+    PROCESS_INFORMATION pi = start(L"\"" + tool + L"\" use --watch \"" + dir.wstring() + L"\" -- " + sample + L" goes-on \"" + dir.wstring() + L"\"", CREATE_NEW_PROCESS_GROUP);
+    CHECK(comes(dir / L"ready"));
+    CHECK(GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pi.dwProcessId));
+    CHECK(WaitForSingleObject(pi.hProcess, 8000) == WAIT_OBJECT_0);
+    DWORD code = 99;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    const std::string text = printed();
+    printf("\nuse, stopped with Ctrl+Break (exit %lu)\n%s", code, text.c_str());
+    const char* stays = "Its temp folder stays, and you can delete it later: ";
+    CHECK(code == 0 && text.find("The program is still running.") != std::string::npos);
+    CHECK(!fs::exists(dir / L"went on"));
+    CHECK(comes(dir / L"went on") && fs::file_size(dir / L"going.json.tmp") == 4);
+    Sleep(500);
+    if (const size_t at = text.find(stays); at != std::string::npos) {
+        const fs::path left = text.substr(at + strlen(stays), text.find_first_of("\r\n", at) - at - strlen(stays));
+        CHECK(left.filename().string().starts_with("rsheldfile-") && fs::exists(left / "1" / "in-use.txt"));
+        removeTree(left.wstring());
+    }
+
+    // "run" is ended by force. The tests end with it, the project stays as it was, and nothing holds its files.
+    fs::path project = work / L"cut off";
+    fs::create_directories(project);
+    write(project / "mine.txt", "mine");
+    pi = start(L"\"" + tool + L"\" run --runs 1 --dir \"" + project.wstring() + L"\" -- " + sample + L" goes-on \"" + project.wstring() + L"\"", 0);
+    CHECK(comes(project / L"ready"));
+    TerminateProcess(pi.hProcess, 1);
+    WaitForSingleObject(pi.hProcess, 5000);
+    const fs::path folder = work.parent_path() / (L"rsheldfile-" + std::to_wstring(pi.dwProcessId));
+    CloseHandle(pi.hProcess);
+    Sleep(13000);
+    CHECK(!fs::exists(project / L"went on"));
+    std::stringstream mine;
+    mine << std::ifstream(project / "mine.txt").rdbuf();
+    CHECK(mine.str() == "mine");
+    CHECK(MoveFileExW((project / L"going.json.tmp").c_str(), (project / L"going.json").c_str(), 0));
+    CHECK(fs::exists(folder));   // nobody was left to delete it, and the README says so
+    CHECK(removeTree(folder.wstring()));
+    CHECK(call(L"run --runs 1 --dir \"" + project.wstring() + L"\"", sample).code == 1);
 }
 
 // Nested folders, too long for a path without "\\\\?\\" in front
@@ -679,6 +771,7 @@ int wmain(int argc, wchar_t** argv) {
     notices(L"swapped", 20);   // not under Wine, which loses new folders once a renamed one is deleted
 
     byHand();
+    stoppedEarly();
     languages();
 
     // nothing of ours stays behind

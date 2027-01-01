@@ -78,7 +78,7 @@ static void pytest() {
 _________________________ ERROR at teardown of test_td _________________________
 >       shutil.rmtree("x")
 test_a.py:10: 
-=================================== FAILURES ===================================
+==================================== FAILURES ====================================
 ________________________________ TestC.test_in _________________________________
 E   FileNotFoundError: gone
 test_a.py:3: FileNotFoundError
@@ -86,7 +86,7 @@ ________________________________ test_p[c - d] _________________________________
 E   AssertionError: no
 test_a.py:5: AssertionError
 ==================================== PASSES ====================================
-=========================== short test summary info ============================
+============================ short test summary info =============================
 PASSED test_a.py::test_p[a b]
 PASSED test_a.py::test_ok
 PASSED test_a.py::test_td
@@ -118,6 +118,37 @@ FAILED test_a.py::test_p[c - d] - AssertionError: no
     // a parameter with "::" in it, such as an address: the heading has it as it is
     r = readPytest("____ TestNet.test_save[::1] ____\ntests\\test_x.py:4: PermissionError\n==== short ====\nFAILED tests/test_x.py::TestNet::test_save[::1] - x\n");
     CHECK(r.tests.size() == 1 && contains(r.tests[0].detail, "test_x.py:4"));
+}
+
+// pytest 9 and the plugin pytest-subtests give each failed subtest a line, a heading and a summary of its own.
+// The test around it may have passed.
+static void pytestSubtests() {
+    const std::string texts =
+        "===== FAILURES =====\n____ test_s [msg] (i=0) ____\nE   PermissionError: [WinError 5] first\ntests\\test_a.py:5: PermissionError\n"
+        "____ test_s ____\ncontains 1 failed subtest\n"
+        "____ T.test_u [a :: b] (i=1) ____\nE   PermissionError: [WinError 32] second\ntests\\test_a.py:10: PermissionError\n"
+        "____ T.test_v (<subtest>) ____\nE   assert 0\ntests\\test_a.py:12: AssertionError\n===== short test summary info =====\n";
+    const std::string lines =
+        "tests/test_a.py::test_s SUBFAILED[msg] (i=0)   [ 25%]\ntests/test_a.py::test_s FAILED   [ 25%]\ntests/test_a.py::T::test_u SUBFAILED[a :: b] (i=1)   [ 50%]\ntests/test_a.py::T::test_u PASSED   [ 50%]\n"
+        "tests/test_a.py::T::test_v SUBFAILED(<subtest>)   [ 75%]\ntests/test_a.py::T::test_v PASSED   [ 75%]\ntests/test_a.py::T::test_w SUBPASSED(i=1)   [100%]\ntests/test_a.py::T::test_w PASSED   [100%]\n";
+    const std::string summary =
+        "PASSED tests/test_a.py::T::test_u\nPASSED tests/test_a.py::T::test_v\nPASSED tests/test_a.py::T::test_w\nSUBFAILED[msg] (i=0) tests/test_a.py::test_s - PermissionError: [WinError 5] first\n"
+        "FAILED tests/test_a.py::test_s - contains 1 failed subtest\nSUBFAILED[a :: b] (i=1) tests/test_a.py::T::test_u - PermissionError: a - b\nSUBFAILED(<subtest>) tests/test_a.py::T::test_v\n";
+    const std::string plugin =
+        "tests/test_a.py::test_s [msg] (i=0) SUBFAIL   [ 25%]\ntests/test_a.py::test_s PASSED   [ 25%]\ntests/test_a.py::T::test_u PASSED   [ 50%]\ntests/test_a.py::T::test_v PASSED   [ 75%]\ntests/test_a.py::T::test_w PASSED   [100%]\n" + texts +
+        "[msg] (i=0) SUBFAIL tests/test_a.py::test_s - PermissionError: [WinError 5] first\n[a :: b] (i=1) SUBFAIL tests/test_a.py::T::test_u - PermissionError: x\n(<subtest>) SUBFAIL tests/test_a.py::T::test_v - assert 0\n";
+    for (const std::string& text : {lines + texts, texts + summary, lines + texts + summary, plugin}) {
+        const Results r = readPytest(text);
+        CHECK(r.tests.size() == 4);
+        const TestResult *s = r.find("tests/test_a.py::test_s"), *u = r.find("tests/test_a.py::T::test_u"), *v = r.find("tests/test_a.py::T::test_v"), *w = r.find("tests/test_a.py::T::test_w");
+        CHECK(s && s->status == Status::Fail && contains(s->detail, "[WinError 5] first"));
+        CHECK(u && u->status == Status::Fail && contains(u->detail, "[WinError 32] second") && !contains(u->detail, "first"));
+        CHECK(v && v->status == Status::Fail && contains(v->detail, "assert 0"));
+        CHECK(w && w->status == Status::Pass && w->detail.empty());
+    }
+    // A parameter may look like the text of a subtest.
+    const Results r = readPytest("a_test.py::test_p[x [y] (z)] PASSED [ 50%]\na_test.py::test_p[x] PASSED [ 90%]\n____ test_p[x [y] (z)] ____\na_test.py:3: in f\n==== short ====\n");
+    CHECK(r.tests.size() == 2 && r.tests[1].detail.empty() && !r.tests[0].detail.empty());
 }
 
 static void tap() {
@@ -323,7 +354,8 @@ static void codes() {
     CHECK(errorCode("[WinError 3] The system cannot find the path") == "");
     CHECK(errorCode("exit code: 1") == "");
     // the number that a program ended with is no error of Windows
-    for (const char* line : {"exit code: 5", "app.exe exited with code: 32", "{ exitCode: 5 }", "Exit status code: 5"}) CHECK(errorCode(line) == "");
+    for (const char* line : {"exit code: 5", "app.exe exited with code: 32", "{ exitCode: 5 }", "Exit status code: 5", "return code: 5", "returncode: 32", "tool returned code: 5", "status code: 5"}) CHECK(errorCode(line) == "");
+    CHECK(errorCode("CreateFile returned error code: 5") == "5");
     CHECK(errorCode("exit code: 5, Os { code: 32, kind: Uncategorized }") == "32" && errorCode("on exit: Os { code: 5, kind: PermissionDenied }") == "5");
     addErrorText("32", "Dosya ba\xC5\x9Fka bir i\xC5\x9Flem taraf\xC4\xB1ndan kullan\xC4\xB1ld\xC4\xB1\xC4\x9F\xC4\xB1ndan.\r\n");
     CHECK(errorCode("rename a b: Dosya ba\xC5\x9Fka bir i\xC5\x9Flem taraf\xC4\xB1ndan kullan\xC4\xB1ld\xC4\xB1\xC4\x9F\xC4\xB1ndan.") == "32");
@@ -1767,8 +1799,11 @@ static void hidden() {
     auto pytest = [&](const char* text) { Run r = run("strict", {}, {}); r.heldPaths = {vfile}; r.results = readPytest(text); return r; };
     asUsual = pytest("tests/test_a.py::test_one PASSED [ 50%]\ntests/test_b.py::test_two PASSED [100%]\n");
     asUsual.holder.clear();
-    v = compare({asUsual, asUsual}, {pytest("tests/test_b.py::test_two PASSED [100%]\n==== ERRORS ====\n____ ERROR collecting tests/test_a.py ____\ntests\\test_a.py:3: in <module>\n    CONFIG = conf.load()\nsrc\\conf.py:9: in load\n    os.replace(tmp, path)\nE   PermissionError: [WinError 32] in use: 'C:\\\\t\\\\r1\\\\conf.json.tmp'\n==== short test summary info ====\nERROR tests/test_a.py - PermissionError: [WinError 32]\nERROR something else\n")}, src);
+    v = compare({asUsual, asUsual}, {pytest("tests/test_b.py::test_two PASSED [100%]\n==== ERRORS ====\n____ ERROR collecting tests/test_a.py ____\ntests\\test_a.py:3: in <module>\n    CONFIG = conf.load()\nsrc\\conf.py:9: in load\n    os.replace(tmp, path)\nE   PermissionError: [WinError 32] in use: 'C:\\\\t\\\\r1\\\\conf.json.tmp'\n===== short test summary info =====\nERROR tests/test_a.py - PermissionError: [WinError 32]\nERROR something else\n")}, src);
     CHECK(v.unfinished.empty() && v.findings.size() == 1 && v.findings[0].test == "tests/test_a.py::test_one" && v.findings[0].evidence.where == "src\\conf.py:9");
+    // and for a subtest that failed while the test around it passed, as pytest 9 prints it
+    v = compare({asUsual, asUsual}, {pytest("tests/test_a.py::test_one SUBFAILED[new] (i=1) [ 50%]\ntests/test_a.py::test_one PASSED [ 50%]\ntests/test_b.py::test_two PASSED [100%]\n==== FAILURES ====\n____ test_one [new] (i=1) ____\ntests\\test_a.py:3: \n_ _ _ _\nsrc\\conf.py:9: in load\n    os.replace(tmp, path)\nE   PermissionError: [WinError 32] in use: 'C:\\\\t\\\\r1\\\\conf.json.tmp' -> 'C:\\\\t\\\\r1\\\\conf.json'\n==== short test summary info ====\nSUBFAILED[new] (i=1) tests/test_a.py::test_one - PermissionError: x\n")}, src);
+    CHECK(v.findings.size() == 1 && v.findings[0].test == "tests/test_a.py::test_one" && v.findings[0].evidence.where == "src\\conf.py:9");
     // only a clue: the output names a held file
     v = compare(plain, {run("shared", {{"a", F, "expected C:\\t\\3 to have no db.json\n"}, {"b", P, ""}}, {})}, src);
     CHECK(v.unclear.size() == 1 && v.unclear[0].clue.empty());
@@ -2054,9 +2089,9 @@ static void largeInput() {
     for (int i = 0; i < 100000; i++) nested += "x\n";
     CHECK(seconds([&] { readCargo(nested); }) < 5);
 
-    std::string text = "==== FAILURES ====\n";
+    std::string text = "===== FAILURES =====\n";
     for (int i = 0; i < 100000; i++) text += "____ test_" + std::to_string(i) + " ____\na.py:1: Error\n";
-    text += "==== short test summary info ====\n";
+    text += "===== short test summary info =====\n";
     for (int i = 0; i < 100000; i++) text += "FAILED a.py::test_" + std::to_string(i) + "\n";
     Results many;
     CHECK(seconds([&] { many = readPytest(text); }) < 5);
@@ -2390,6 +2425,7 @@ int main() {
     goText();
     goJson();
     pytest();
+    pytestSubtests();
     tap();
     tapOutput();
     cargo();
